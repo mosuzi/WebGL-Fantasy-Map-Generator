@@ -43,7 +43,9 @@ export function createObjectDetailsPanel(documentRef, manager, callbacks = {}) {
   app.use(pinia);
   app.mount(root);
 
+  const isOpen = () => !record.panel.classList.contains("hidden");
   return {
+    isOpen,
     show(selection, editingObject = null) {
       if (!selection?.object) {
         panelState.object = null;
@@ -59,10 +61,7 @@ export function createObjectDetailsPanel(documentRef, manager, callbacks = {}) {
         return;
       }
       suppressNextViewOpenFor = null;
-      manager.open("object-details", {focus: !editingObject && !record.panel.contains(documentRef.activeElement)});
-    },
-    clear() {
-      manager.close("object-details");
+      if (!isOpen()) manager.open("object-details", {focus: !editingObject && !record.panel.contains(documentRef.activeElement)});
     },
     unmount() {
       app.unmount();

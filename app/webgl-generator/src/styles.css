@@ -2479,6 +2479,18 @@ body:has(.label-path-editor[open]) .floating-panel { visibility: hidden; }
   display: none;
 }
 
+.floating-panel[data-window-collapsed="true"] {
+  min-height: 0;
+}
+
+.floating-panel[data-window-collapsed="true"] > .floating-panel-body[hidden] {
+  display: none;
+}
+
+.floating-panel[data-window-collapsed="true"] > .floating-panel-header {
+  border-bottom: 0;
+}
+
 .floating-panel[data-panel-id="development-panel"] {
   max-height: min(76%, calc(100% - 96px), var(--floating-panel-available-height, calc(100% - 96px)));
 }
@@ -2517,13 +2529,15 @@ body:has(.label-path-editor[open]) .floating-panel { visibility: hidden; }
   white-space: nowrap;
 }
 
-.floating-panel-header-actions {
+.floating-panel-header-actions,
+.ui-window-actions {
   display: inline-flex;
   align-items: center;
   flex: 0 0 auto;
   gap: var(--editor-icon-gap);
 }
 
+.ui-window-toggle,
 .floating-panel-history-button,
 .floating-panel-close {
   width: var(--editor-icon-hit);
@@ -2537,6 +2551,30 @@ body:has(.label-path-editor[open]) .floating-panel { visibility: hidden; }
   line-height: 1;
 }
 
+.ui-window-toggle {
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
+}
+
+.ui-window-toggle::before {
+  content: "";
+  box-sizing: border-box;
+  width: 11px;
+  height: 11px;
+  border-bottom: 1.5px solid currentColor;
+}
+
+.ui-window-toggle[aria-expanded="false"]::before {
+  border: 1.5px solid currentColor;
+  border-radius: 1px;
+}
+
+.ui-window-toggle:focus-visible {
+  outline: 2px solid var(--panel-accent);
+  outline-offset: -2px;
+}
+
 .ui-close-button {
   font-family: Arial, sans-serif;
   font-size: var(--editor-icon-size);
@@ -2544,6 +2582,7 @@ body:has(.label-path-editor[open]) .floating-panel { visibility: hidden; }
   line-height: 1;
 }
 
+.ui-window-toggle:hover,
 .floating-panel-history-button:hover,
 .floating-panel-close:hover {
   background: var(--panel-surface-alt);
@@ -5329,11 +5368,17 @@ body:has(.label-path-editor[open]) .floating-panel { visibility: hidden; }
 
 .project-export-panel-header {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--editor-icon-hit);
+  grid-template-columns: minmax(0, 1fr) repeat(2, var(--editor-icon-hit));
   align-items: center;
   gap: 8px;
   cursor: move;
   user-select: none;
+}
+
+.project-export-content {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
 }
 
 .project-export-panel-header.dragging,
@@ -8879,7 +8924,7 @@ input.ui-switch-native {
 
 .ui-tree-display-header {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto var(--editor-icon-hit);
+  grid-template-columns: minmax(0, 1fr) auto repeat(2, var(--editor-icon-hit));
   align-items: center;
   gap: 10px;
   min-height: 38px;
@@ -8887,6 +8932,14 @@ input.ui-switch-native {
   padding: 0 8px 0 12px;
   cursor: move;
   user-select: none;
+}
+
+.ui-tree-display-panel[data-window-collapsed="true"] {
+  height: auto;
+}
+
+:is(.ui-tree-display-panel,.heightmap-import-workbench,.ui-secondary-action-panel)[data-window-collapsed="true"] > header {
+  border-bottom: 0;
 }
 
 .ui-tree-display-header:active {

@@ -471,6 +471,7 @@
       v-if="workbenchOpen"
       ref="workbenchRef"
       class="heightmap-import-workbench"
+      :data-window-collapsed="workbenchCollapsed"
       :style="workbenchStyle"
       tabindex="-1"
       role="dialog"
@@ -480,10 +481,13 @@
     >
       <header class="heightmap-workbench-header" @pointerdown="startWorkbenchDrag">
         <strong id="heightmap-workbench-title">高度图导入工作台</strong>
-        <ElButton class="ui-icon-action ui-close-button heightmap-workbench-close" aria-label="关闭高度图导入工作台" @click="closeImportWorkbench">×</ElButton>
+        <div class="ui-window-actions">
+          <UiWindowToggle v-model="workbenchCollapsed" controls="heightmap-workbench-content" />
+          <ElButton class="ui-icon-action ui-close-button heightmap-workbench-close" aria-label="关闭高度图导入工作台" @pointerdown.stop @click="closeImportWorkbench">×</ElButton>
+        </div>
       </header>
 
-      <div class="heightmap-workbench-body">
+      <div id="heightmap-workbench-content" v-show="!workbenchCollapsed" class="heightmap-workbench-body">
         <div class="heightmap-preview-card">
           <canvas ref="previewCanvas" class="heightmap-preview-canvas" :class="{empty: !previewStats}"></canvas>
           <div v-if="!previewStats" class="heightmap-preview-placeholder">选择本地图片后预览</div>
@@ -807,6 +811,7 @@ import {formatHeight, formatNumber} from "../../display-units.js";
 import {useDebugMode} from "../composables/use-debug-mode.js";
 import {useUnitPreferences} from "../composables/use-unit-preferences.js";
 import {useManagedOverlay} from "../composables/use-managed-overlay.js";
+import UiWindowToggle from "./base/UiWindowToggle.vue";
 import {BRUSH_RADIUS_ID, HEIGHT_BRUSH_STRENGTH, normalizeBrushRadius, normalizeBrushStrength, readBrushRadiusContract} from "../../../runtime/brush-radius-contract.js";
 import {beginDirectManipulationSession} from "../../../runtime/direct-manipulation-session.js";
 
@@ -977,6 +982,7 @@ const heightmapUnassignedHeight = ref(0);
 const heightmapUnassignedStrategy = ref("fixed-height");
 const workbenchOpen = ref(false);
 const workbenchRef = ref(null);
+const workbenchCollapsed = ref(false);
 const previewCanvas = ref(null);
 const heightBandCanvas = ref(null);
 const heightDifferenceCanvas = ref(null);
@@ -1006,8 +1012,10 @@ let latestHeightBandSamples = null;
 
 useManagedOverlay(workbenchRef, workbenchOpen, {
   id: "heightmap-import-workbench",
+  collapsed: workbenchCollapsed,
   onClose: () => closeImportWorkbench()
 });
+watch(workbenchOpen, open => { if (!open) workbenchCollapsed.value = false; });
 
 const activePreviewState = computed(() => {
   const candidates = [

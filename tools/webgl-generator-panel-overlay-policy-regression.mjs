@@ -4,8 +4,6 @@ import {readFile} from "node:fs/promises";
 
 import {OverlayRegistry} from "../app/webgl-generator/src/ui/overlay-registry.js";
 import {
-  chooseLastOpenMainPanel,
-  chooseLaterOpenedPanelRole,
   chooseRemainingPanelLeft,
   constrainPanelRuntimePosition,
   normalizePanelPositionState,
@@ -50,6 +48,9 @@ class FakeElement extends EventTarget {
   hasAttribute(name) {
     return this.attributes.has(name);
   }
+  contains(node) {
+    return node === this;
+  }
   setAttribute(name, value) {
     this.attributes.set(name, String(value));
   }
@@ -81,9 +82,6 @@ function keyEvent(key, patch = {}) {
 
 assert.equal(panelsCanCoexist(1280, 820, 320), true, "1280 宽视口应容纳主面板与对象详情");
 assert.equal(panelsCanCoexist(720, 600, 320), false, "窄视口不应强行叠放主面板与对象详情");
-assert.equal(chooseLastOpenMainPanel([{id: "state", openedAt: 10}, {id: "city", openedAt: 20}], null), "city");
-assert.equal(chooseLastOpenMainPanel([{id: "state", openedAt: 10}, {id: "city", openedAt: 20}], "state"), "state");
-assert.equal(chooseLastOpenMainPanel([], "state"), null);
 assert.equal(normalizePanelPositionState({left: 180, top: 96}, {left: 24, top: 24}).positionMode, "manual", "旧面板坐标必须迁移为手动偏好");
 assert.deepEqual(
   resolvePanelRegistrationPosition({role: "main", persistOpen: true, savedState: null, defaults: {left: 500, top: 136}}),
@@ -98,9 +96,6 @@ assert.deepEqual(
 assert.equal(chooseRemainingPanelLeft({hostWidth: 1280, protectedLeft: 8, protectedWidth: 560, movingWidth: 320}), 952, "自动详情必须避让左侧手动主面板");
 assert.equal(panelDragHasMoved(100, 80, 100, 80), false, "仅点按不得写入手动偏好");
 assert.equal(panelDragHasMoved(100, 80, 120, 90), true, "有效拖动必须写入手动偏好");
-assert.equal(chooseLaterOpenedPanelRole(1, 2), "detail", "缩窄后必须保留序号更大的详情");
-assert.equal(chooseLaterOpenedPanelRole(2, 1), "main", "缩窄后必须保留序号更大的主面板");
-assert.equal(chooseLaterOpenedPanelRole(0, 0), "detail", "同序号必须使用稳定详情优先规则");
 let viewportRestores = 0;
 const fakeScrolledWindow = {scrollX: 0, scrollY: 124.44, scrollTo: () => viewportRestores++};
 assert.equal(restoreManagedPanelViewportOrigin(fakeScrolledWindow), true, "受管面板必须恢复 document viewport 原点");
@@ -127,7 +122,7 @@ handle.show();
 assert.equal(focusDocument.activeElement, panel, "打开浮层后焦点没有进入浮层");
 assert.equal(panel.dataset.overlayKind, "fixed");
 assert.equal(panel.dataset.overlayRole, "advanced");
-assert.equal(panel.getAttribute("data-keyboard-exclusive"), "true");
+assert.equal(panel.getAttribute("data-keyboard-exclusive"), null);
 assert.equal(panel.dataset.overlayOpen, "true");
 assert(Number(panel.style.zIndex) >= 900, "浮层没有使用统一层级");
 focusDocument.dispatchEvent(keyEvent("Escape", {repeat: true}));
@@ -143,7 +138,7 @@ focusDocument.dispatchEvent(keyEvent("Escape"));
 assert.equal(closeRequests, 0, "框架 popup 展开时 managed overlay 抢先关闭");
 focusDocument.frameworkPopups = [];
 const modalEscape = keyEvent("Escape");
-Object.defineProperty(modalEscape, "target", {value: {closest: selector => selector === "dialog[open]" ? {} : null}});
+Object.defineProperty(modalEscape, "target", {value: {closest: selector => selector === "dialog:modal" ? {} : null}});
 focusDocument.dispatchEvent(modalEscape);
 assert.equal(closeRequests, 0, "原生对话框内的 Escape 不得关闭底层登记面板");
 assert.equal(modalEscape.defaultPrevented, false, "保留原生对话框的关闭行为");
@@ -161,7 +156,11 @@ let secondaryCloseRequests = 0;
 const mainHandle = registry.register("main-panel", mainPanel, {kind: "panel", role: "main", onRequestClose: () => mainCloseRequests++});
 const secondaryHandle = registry.register("secondary", secondary, {kind: "fixed", role: "advanced", onRequestClose: () => secondaryCloseRequests++});
 mainHandle.show({focus: false});
-secondaryHandle.show({focus: false});
+secondaryHandle.show({focus: false, returnFocus: mainPanel});
+const separate = new FakeElement(focusDocument, "separate");
+const separateHandle = registry.register("separate", separate, {kind: "fixed"});
+separateHandle.show({focus: false, returnFocus: trigger});
+assert.equal(secondary.dataset.overlayOpen, "true", "打开另一个二级窗口时原窗口继续打开");
 mainHandle.activate();
 assert(Number(secondary.style.zIndex) > Number(mainPanel.style.zIndex), "父面板再次激活时不得盖住已打开的二级浮层");
 for (let index = 0; index < 610; index++) mainHandle.activate();
@@ -172,6 +171,7 @@ assert.equal(secondaryCloseRequests, 1, "fixed / secondary 浮层必须先于主
 assert.equal(mainCloseRequests, 0, "首次 Escape 不得同时关闭主面板");
 focusDocument.dispatchEvent(keyEvent("Escape"));
 assert.equal(mainCloseRequests, 1, "第二次 Escape 才能关闭主面板");
+assert.equal(separate.dataset.overlayOpen, "true", "Escape 逐层关闭时保留其它窗口");
 
 const [managerSource, detailsSource, developmentSource, controlSource, heightSource, treeSource, styleSource, browserRegressionSource] = await Promise.all([
   readFile(new URL("../app/webgl-generator/src/ui/panel-manager.js", import.meta.url), "utf8"),
@@ -184,13 +184,13 @@ const [managerSource, detailsSource, developmentSource, controlSource, heightSou
   readFile(new URL("./webgl-generator-panel-overlay-browser-regression.mjs", import.meta.url), "utf8")
 ]);
 
-for (const signature of ["closeOtherMainPanels(id)", "resolvePanelCoexistence(id)", "lastMainStorageKey", "chooseLastOpenMainPanel", "positionMode", "preferredLeft", "commitManualPosition", "openSequence"]) {
+for (const signature of ["getSavedOpenPanelIds()", "placeNewPanel(record", "setCollapsed(id", "positionMode", "preferredLeft", "commitManualPosition"]) {
   assert(managerSource.includes(signature), `主面板策略缺少 ${signature}`);
 }
 assert.match(managerSource, /positionMode:\s*record\.positionMode[\s\S]{0,120}?left:\s*Math\.round\(record\.preferredLeft\)/, "持久化必须保存偏好而非临时 DOM 坐标");
 assert.match(managerSource, /if \(record\.positionMode === PANEL_POSITION_MANUAL\)[\s\S]{0,160}?applyPreferredPosition\(record\)[\s\S]{0,80}?return/, "手动面板必须跳过工具栏自动避让");
-assert.match(managerSource, /chooseLaterOpenedPanelRole\(main\.openSequence, detail\.openSequence\)[\s\S]{0,180}?this\.close/, "resize 不可共存时必须关闭较早打开者");
-assert.match(browserRegressionSource, /keyboard\.press\("Shift\+C"\)[\s\S]{0,180}?visibleMainPanelIds/, "城市面板重开必须使用真实 Shift+C 路径并验证唯一主面板");
+assert.doesNotMatch(managerSource, /closeOtherMainPanels|chooseLastOpenMainPanel|restoreReturnParent/, "主窗口与详情必须独立开关");
+assert.match(browserRegressionSource, /keyboard\.press\("Shift\+C"\)[\s\S]{0,280}?visibleMainPanelIds/, "浏览器必须使用真实 Shift+C 打开共存窗口");
 assert.match(browserRegressionSource, /setViewportSize\(\{width: 720[\s\S]{0,500}?object-details/, "浏览器回归必须覆盖桌面共存缩窄后保留对象详情");
 assert.doesNotMatch(browserRegressionSource, /locator\(`#\$\{triggerId\}`\)\.click/, "浏览器回归不得强点隐藏的面板入口");
 assert.match(browserRegressionSource, /keyboard\.press\("Shift\+H"\)[\s\S]*重设海底[\s\S]*windowScroll/, "浏览器回归必须真实展开高度面板详情并检查 document viewport");
@@ -204,15 +204,15 @@ assert.match(styleSource, /\.development-load-trace li,[\s\S]{0,180}?white-space
 assert.match(styleSource, /#runtime-stats \.development-generation-log dd[\s\S]{0,500}?overflow:\s*auto[\s\S]{0,300}?white-space:\s*pre/, "生成日志必须按条保留单行并局部滚动");
 for (const [source, id] of [[controlSource, "project-export"], [heightSource, "heightmap-import-workbench"], [treeSource, "tree-display"]]) {
   assert(source.includes("useManagedOverlay"), `${id} 没有接入统一浮层注册表`);
-  assert(source.includes(`id: "${id}"`), `${id} 缺少稳定浮层 id`);
+  assert(source.includes(id), `${id} 缺少浮层 id`);
 }
 for (const legacyZIndex of ["z-index: 980", "z-index: 940", "z-index: 850"]) assert(!styleSource.includes(legacyZIndex), `仍保留固定浮层硬编码层级 ${legacyZIndex}`);
 assert.equal((styleSource.match(/var\(--managed-overlay-z-index, 900\)/g) || []).length, 3, "三个固定高级浮层没有共享层级变量");
 
 console.log(JSON.stringify({
   ok: true,
-  panelPolicy: {main: 1, optionalDetails: 1, narrowViewport: "runtime-open-sequence-wins", manualPosition: "preferred-first"},
-  persistence: "last-main-and-position-preference",
+  panelPolicy: {multipleWindows: true, narrowViewport: "clamp-without-closing", manualPosition: "preferred-first"},
+  persistence: "all-open-windows-and-position-preference",
   fixedOverlays: ["project-export", "heightmap-import-workbench", "tree-display"],
   focusReturn: true,
   escapeClose: true

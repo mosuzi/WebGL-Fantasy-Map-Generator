@@ -78,6 +78,7 @@
           v-show="exportPanelOpen"
           ref="exportPanelRef"
           class="project-export-panel"
+          :data-window-collapsed="exportPanelCollapsed"
           :style="exportPanelStyle"
           tabindex="-1"
           role="dialog"
@@ -86,8 +87,10 @@
         >
           <div class="project-export-panel-header" :class="{dragging: exportPanelDragging}" @pointerdown="startExportPanelDrag">
             <strong id="project-export-panel-title">导出</strong>
+            <UiWindowToggle v-model="exportPanelCollapsed" controls="project-export-content" />
             <button type="button" class="ui-close-button project-export-panel-close" aria-label="关闭导出面板" @pointerdown.stop @click="closeExportPanel">×</button>
           </div>
+          <div id="project-export-content" v-show="!exportPanelCollapsed" class="project-export-content">
           <strong class="project-export-section-label">快速导出</strong>
           <div class="project-export-action-grid">
             <UiButton id="export-map-image" variant="secondary" @click="closeExportPanel">图片</UiButton>
@@ -174,6 +177,7 @@
           </section>
             </div>
           </details>
+          </div>
         </section>
       </Teleport>
     </div>
@@ -758,6 +762,7 @@ import UiTabs from "./base/UiTabs.vue";
 import {BrushFilled, Lock, Setting, Unlock} from "@element-plus/icons-vue";
 import {useDraggableFloatingPanel} from "../composables/use-draggable-floating-panel.js";
 import {useManagedOverlay} from "../composables/use-managed-overlay.js";
+import UiWindowToggle from "./base/UiWindowToggle.vue";
 import {useDebugMode} from "../composables/use-debug-mode.js";
 import {visualThemeOptions} from "../../../renderer/themes.js";
 import {LABEL_FONT_FAMILIES, LABEL_STYLE_TYPES, LOCAL_LABEL_FONT_ID, hasVisibleLabelShadow, normalizeLocalFontFamilyName, resolveLabelStyle} from "../../../runtime/label-style-registry.js";
@@ -809,6 +814,7 @@ const startupTabsReady = new Promise((resolve, reject) => {
 let startupTabsCancelled = false;
 defineExpose({startupTabsReady});
 const exportPanelOpen = ref(false);
+const exportPanelCollapsed = ref(false);
 const saveFilenameSettingsOpen = ref(false);
 const selectedMapTemplateId = ref("");
 const exportAnchorRef = ref(null);
@@ -829,12 +835,16 @@ const {
 });
 useManagedOverlay(exportPanelRef, exportPanelOpen, {
   id: "project-export",
+  collapsed: exportPanelCollapsed,
   onClose: () => {
     exportPanelOpen.value = false;
   }
 });
 watch(exportPanelOpen, open => {
-  if (!open) stopExportPanelDrag();
+  if (!open) {
+    exportPanelCollapsed.value = false;
+    stopExportPanelDrag();
+  }
 });
 const climateLatitudeMode = ref("auto");
 const climateLatitudeCenter = ref(0);
@@ -1364,13 +1374,6 @@ function openExportPanelAtUsablePosition() {
   else positionExportPanel();
 }
 
-function handleExportPanelOutsideClick(event) {
-  if (!exportPanelOpen.value) return;
-  const target = event.target;
-  if (exportPanelRef.value?.contains(target) || exportAnchorRef.value?.contains(target)) return;
-  closeExportPanel();
-}
-
 function handleExportPanelReposition() {
   if (exportPanelOpen.value) constrainExportPanel();
 }
@@ -1654,7 +1657,6 @@ watch(regenerationScopeOptions, options => {
 });
 
 onMounted(() => {
-  document.addEventListener("click", handleExportPanelOutsideClick, true);
   document.addEventListener("webgl-generator-sync-climate-options", handleClimateOptionsSync);
   document.addEventListener("webgl-generator-visual-themes-changed", handleVisualThemesChanged);
   document.addEventListener("webgl-generator-label-styles-changed", handleLabelStylesChanged);
@@ -1677,7 +1679,6 @@ onMounted(() => {
 onBeforeUnmount(() => {
   startupTabsCancelled = true;
   resolveStartupTabsReady();
-  document.removeEventListener("click", handleExportPanelOutsideClick, true);
   document.removeEventListener("webgl-generator-sync-climate-options", handleClimateOptionsSync);
   document.removeEventListener("webgl-generator-visual-themes-changed", handleVisualThemesChanged);
   document.removeEventListener("webgl-generator-label-styles-changed", handleLabelStylesChanged);

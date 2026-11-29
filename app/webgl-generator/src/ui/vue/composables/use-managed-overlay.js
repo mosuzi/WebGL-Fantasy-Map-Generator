@@ -1,7 +1,7 @@
 import {nextTick, onBeforeUnmount, watch} from "vue";
 import {getOverlayRegistry} from "../../overlay-registry.js";
 
-export function useManagedOverlay(elementRef, openSource, {id, onClose} = {}) {
+export function useManagedOverlay(elementRef, openSource, {id, onClose, focus = true, collapsed} = {}) {
   let handle = null;
   const readOpen = typeof openSource === "function" ? openSource : () => Boolean(openSource?.value);
 
@@ -10,6 +10,7 @@ export function useManagedOverlay(elementRef, openSource, {id, onClose} = {}) {
       releaseHandle({restoreFocus: true});
       return;
     }
+    const returnFocus = elementRef.value?.ownerDocument.activeElement || globalThis.document?.activeElement;
     await nextTick();
     const element = elementRef.value;
     if (!element) return;
@@ -21,8 +22,10 @@ export function useManagedOverlay(elementRef, openSource, {id, onClose} = {}) {
       role: "advanced",
       onRequestClose: () => onClose?.()
     }) || null;
-    handle?.show();
+    handle?.show({focus, returnFocus});
   }, {flush: "post"});
+
+  if (collapsed) watch(collapsed, () => handle?.reflow(), {flush: "post"});
 
   onBeforeUnmount(() => releaseHandle({restoreFocus: false}));
 

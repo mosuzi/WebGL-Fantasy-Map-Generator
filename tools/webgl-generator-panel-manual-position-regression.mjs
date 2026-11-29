@@ -4,7 +4,6 @@ import {readFile} from "node:fs/promises";
 
 import {
   PanelManager,
-  chooseLaterOpenedPanelRole,
   chooseRemainingPanelLeft,
   constrainPanelRuntimePosition,
   normalizePanelPositionState,
@@ -94,15 +93,12 @@ const restored = constrainPanelRuntimePosition({
 });
 assert.deepEqual(restored, preferred, "视口恢复后必须能从原偏好坐标恢复");
 const farLeft = constrainPanelRuntimePosition({left: -1000, top: -100, hostWidth: 500, hostHeight: 300, panelWidth: 320, headerHeight: 44});
-assert.deepEqual(farLeft, {left: -256, top: 8}, "最小钳制必须保留可操作标题区域而非强制完整回正");
+assert.deepEqual(farLeft, {left: -232, top: 8}, "最小钳制必须保留还原和关闭按钮的操作区");
 
 assert.equal(chooseRemainingPanelLeft({hostWidth: 1280, protectedLeft: 8, protectedWidth: 560, movingWidth: 320}), 952, "手动主面板在左侧时详情应移到右侧");
 assert.equal(chooseRemainingPanelLeft({hostWidth: 1280, protectedLeft: 712, protectedWidth: 560, movingWidth: 320}), 8, "手动主面板在右侧时详情应移到左侧");
 assert.equal(chooseRemainingPanelLeft({hostWidth: 1280, protectedLeft: 360, protectedWidth: 560, movingWidth: 320}), 8, "手动主面板在中央时详情应选择可容纳的剩余侧");
 assert.equal(chooseRemainingPanelLeft({hostWidth: 1280, protectedLeft: 8, protectedWidth: 320, movingWidth: 560, prefer: "right"}), 712, "手动详情在左侧时自动主面板应移到右侧");
-assert.equal(chooseLaterOpenedPanelRole(2, 1), "main", "主面板序号更大时必须保留主面板");
-assert.equal(chooseLaterOpenedPanelRole(1, 2), "detail", "详情序号更大时必须保留详情");
-assert.equal(chooseLaterOpenedPanelRole(0, 0), "detail", "初始化或同序号必须稳定保留详情");
 
 assert.equal(panelDragHasMoved(100, 80, 100, 80), false, "仅点按不得切换手动模式");
 assert.equal(panelDragHasMoved(100, 80, 100.2, 80.2), false, "亚阈值抖动不得切换手动模式");
@@ -129,8 +125,6 @@ const manager = Object.create(PanelManager.prototype);
 manager.panels = new Map();
 manager.readPanelState = () => ({positionMode: "manual", left: 120, top: 88, openedAt: 11});
 manager.writePanelState = (id, state) => writes.push({id, state});
-manager.readLastMainPanelId = () => null;
-manager.writeLastMainPanelId = () => {};
 const runtimePanel = {
   classList: {contains: name => name === "hidden" ? false : false},
   style: {left: "860px", top: "244px", width: "560px"},
@@ -167,16 +161,14 @@ manager.savePanelState("object-details");
 assert.deepEqual([writes[0].state.left, writes[0].state.top], [48, 72], "persistOpen:false 详情仍应保存位置偏好");
 assert.equal(Object.hasOwn(writes[0].state, "open"), false, "persistOpen:false 详情不得写 open");
 
-assert.equal(runNarrowReflow({mainSequence: 1, detailSequence: 2}), "main-panel", "桌面共存缩窄后必须关闭较早打开的主面板");
-assert.equal(runNarrowReflow({mainSequence: 3, detailSequence: 2}), "object-details", "桌面共存缩窄后必须关闭较早打开的详情");
-assert.equal(runNarrowReflow({mainSequence: 0, detailSequence: 0}), "main-panel", "同序号必须按稳定规则关闭主面板");
-assertReturnParentLifecycle();
+assertWindowLifecycle();
+assertReflowKeepsWindows();
 
 const managerSource = await readFile(new URL("../app/webgl-generator/src/ui/panel-manager.js", import.meta.url), "utf8");
 const appSource = await readFile(new URL("../app/webgl-generator/src/runtime/app.js", import.meta.url), "utf8");
 const dragSource = sourceBetween(managerSource, "function installDrag", "function writePanelRuntimePosition");
 const saveSource = sourceBetween(managerSource, "  savePanelState(id) {", "  readPanelState(id");
-const toolbarSource = sourceBetween(managerSource, "keepPanelClearOfToolbar(record)", "visiblePanelByRole(role)");
+const toolbarSource = sourceBetween(managerSource, "  keepPanelClearOfToolbar(record) {", "  writePanelState(id, state) {");
 assert.match(dragSource, /onCommit:[\s\S]*panelDragHasMoved[\s\S]*commitManualPosition/, "pointerup 必须只在实际位移后提交手动偏好");
 assert.match(dragSource, /onRollback:[\s\S]*startLeft[\s\S]*startTop[\s\S]*reflowPanels/, "取消必须恢复拖动开始位置并重排");
 assert.match(dragSource, /pointercancel[\s\S]*session\.cancel\("pointercancel"/, "pointercancel 必须走统一回滚");
@@ -185,16 +177,12 @@ assert.match(saveSource, /preferredLeft[\s\S]*preferredTop/, "持久化必须读
 assert.doesNotMatch(saveSource, /parseFloat\(record\.panel\.style\.(left|top)\)/, "持久化不得从运行时 DOM 反推偏好");
 assert.match(toolbarSource, /PANEL_POSITION_MANUAL[\s\S]*applyPreferredPosition[\s\S]*return/, "手动面板必须跳过工具栏强制避让");
 assert.match(toolbarSource, /PANEL_INITIAL_PLACEMENT_LEFT[\s\S]*preferredLeft[\s\S]*preferredTop[\s\S]*reachableOnly:\s*true/, "首次左侧面板必须保持左侧安全落点并只做可达钳制");
-assert.match(managerSource, /ResizeObserverCtor[\s\S]{0,500}?reflowPanels\(\)/, "ResizeObserver 只能触发运行时重排");
+assert.match(managerSource, /ResizeObserverCtor[\s\S]{0,500}?requestReflow\(\)/, "ResizeObserver 只能请求一次统一的运行时重排");
 assert.match(managerSource, /if \(panel\.style\.left !== left\)[\s\S]{0,100}?if \(panel\.style\.top !== top\)/, "运行时 style 写入必须保持幂等");
-assert.match(managerSource, /record\.openSequence = \+\+this\.openSequence/, "每次 open 必须更新仅运行时序号");
-assert.match(managerSource, /chooseLaterOpenedPanelRole\(main\.openSequence, detail\.openSequence\)[\s\S]{0,180}?restoreFocus: false/, "缩窄重排必须按打开序号关闭较早面板");
+assert.doesNotMatch(sourceBetween(managerSource, "  reflowPanels() {", "  dockPanelPair(main, detail) {"), /this\.close/, "缩窄重排不能关闭窗口");
 assert.match(managerSource, /panel\.addEventListener\("pointerdown"[\s\S]{0,180}?restoreManagedPanelViewportOrigin/, "受管面板 pointerdown 必须恢复 document viewport 原点");
 assert.match(managerSource, /reflowPanels\(\) \{[\s\S]{0,100}?restoreManagedPanelViewportOrigin/, "reflow 必须兜底恢复 document viewport 原点");
-assert.match(managerSource, /closeOtherMainPanels[\s\S]*restoreParent:\s*false/, "主面板互相替换不得触发父面板恢复");
-assert.match(managerSource, /clearReturnParents\(\)[\s\S]*returnParentId = null/, "地图替换必须能清除待恢复父面板");
-assert.match(appSource, /CONTROL_PANEL_CHILD_OPEN_HANDLERS[\s\S]*wrapControlPanelChildOpeners/, "控制面板次级入口没有统一建立父面板上下文");
-assert.match(appSource, /refreshRuntimeAfterMapLoad[\s\S]{0,180}?clearReturnParents/, "地图载入没有取消旧父面板恢复关系");
+assert.match(appSource, /CONTROL_PANEL_CHILD_OPEN_HANDLERS[\s\S]*wrapControlPanelChildOpeners/, "控制面板次级入口必须使用统一启动安全区");
 
 console.log(JSON.stringify({
   ok: true,
@@ -207,77 +195,69 @@ console.log(JSON.stringify({
   viewportRestore: {constrained, restored}
 }, null, 2));
 
-function runNarrowReflow({mainSequence, detailSequence}) {
-  const main = {openSequence: mainSequence, panel: {offsetWidth: 600}};
-  const detail = {openSequence: detailSequence, panel: {offsetWidth: 320}};
-  const closed = [];
-  const resizeManager = Object.create(PanelManager.prototype);
-  resizeManager.host = {clientWidth: 720, getBoundingClientRect: () => ({width: 720})};
-  resizeManager.visiblePanelByRole = role => role === "main" ? main : detail;
-  resizeManager.panelIdForRecord = record => record === main ? "main-panel" : "object-details";
-  resizeManager.close = id => closed.push(id);
+function assertReflowKeepsWindows() {
+  const resizeManager = createPanelLifecycleManager(["state", "details"]);
+  const touched = [];
+  resizeManager.reflowPanels = PanelManager.prototype.reflowPanels;
+  resizeManager.constrain = panel => touched.push(panel);
+  for (const id of resizeManager.panels.keys()) resizeManager.open(id);
   resizeManager.reflowPanels();
-  assert.equal(closed.length, 1, "缩窄重排必须只关闭一个面板");
-  return closed[0];
+  assert.equal(touched.length, 2);
+  assert.equal(resizeManager.openRecords().length, 2);
 }
 
-function assertReturnParentLifecycle() {
+function assertWindowLifecycle() {
   const manager = createPanelLifecycleManager(["generation-panel", "height-panel", "state-panel"]);
   const generation = manager.panels.get("generation-panel");
   const height = manager.panels.get("height-panel");
   const state = manager.panels.get("state-panel");
 
   manager.open("generation-panel");
-  manager.withReturnParent("generation-panel", () => manager.open("height-panel"));
-  assert.equal(generation.panel.classList.contains("hidden"), true, "打开次级面板必须暂时隐藏控制面板");
-  assert.equal(height.returnParentId, "generation-panel", "次级面板没有记录控制面板父关系");
+  manager.withLaunchGeometry({safeTop: 108}, () => manager.open("height-panel"));
+  assert.equal(generation.panel.classList.contains("hidden"), false, "打开另一个窗口时控制面板继续存在");
+  assert.equal(height.panel.dataset.launchSafeTop, "108");
+  manager.open("state-panel");
+  assert.equal(manager.openRecords().length, 3);
+  manager.setCollapsed("state-panel", true);
+  assert.equal(state.body.hidden, true);
+  assert.equal(state.headerButtons.toggle.getAttribute("aria-expanded"), "false");
+  manager.open("state-panel");
+  assert.equal(state.collapsed, true, "再次激活保持折叠状态");
+  manager.setCollapsed("state-panel", false);
+  assert.equal(state.body.hidden, false);
   manager.close("height-panel", {fromRegistry: true});
-  assert.equal(generation.panel.classList.contains("hidden"), false, "关闭次级面板没有恢复控制面板");
-  assert.equal(manager.overlayShows.at(-1).options.focus, false, "Escape 返回父面板时不得用延迟聚焦覆盖 registry 的 returnFocus");
-
-  manager.withReturnParent("generation-panel", () => manager.open("height-panel"));
-  manager.open("state-panel");
-  assert.equal(height.returnParentId, null, "次级面板互相替换后仍残留父关系");
-  manager.close("state-panel");
-  assert.equal(generation.panel.classList.contains("hidden"), true, "直接打开的面板关闭后不应幽灵重开控制面板");
-
-  manager.open("generation-panel");
-  manager.withReturnParent("generation-panel", () => manager.open("height-panel"));
-  manager.clearReturnParents();
-  manager.close("height-panel");
-  assert.equal(generation.panel.classList.contains("hidden"), true, "地图替换清理后仍恢复了旧控制面板");
-
-  manager.open("state-panel");
-  assert.equal(state.returnParentId, null, "无控制面板来源的直开不应建立父关系");
-  manager.close("state-panel");
-  assert.equal(generation.panel.classList.contains("hidden"), true, "直开面板关闭后不应恢复控制面板");
+  assert.deepEqual(manager.openRecords(), [generation, state]);
+  manager.readPanelState = id => id === "height-panel" ? {open: false} : {open: true, openedAt: id === "state-panel" ? 1 : 2};
+  assert.deepEqual(manager.getSavedOpenPanelIds(), ["state-panel", "generation-panel"]);
 }
 
 function createPanelLifecycleManager(ids) {
   const manager = Object.create(PanelManager.prototype);
   manager.documentRef = {activeElement: null, defaultView: {scrollX: 0, scrollY: 0}};
   manager.panels = new Map();
-  manager.openSequence = 0;
-  manager.returnParentContext = null;
   manager.overlayShows = [];
   manager.overlayRegistry = {
     show(id, options) {
       manager.overlayShows.push({id, options});
     },
-    hide() {}
+    hide() {},
+    activate() {}
   };
   manager.applyPreferredPosition = () => {};
-  manager.resolvePanelCoexistence = () => {};
-  manager.startHeaderRefresh = () => {};
-  manager.stopHeaderRefresh = () => {};
+  manager.placeNewPanel = () => {};
+  manager.constrain = () => {};
   manager.savePanelState = () => {};
   manager.reflowPanels = () => {};
   for (const id of ids) {
     manager.panels.set(id, {
       panel: fakePanelClassList(),
+      body: {hidden: false},
+      headerButtons: {toggle: {attributes: new Map(),
+        setAttribute(key, value) {this.attributes.set(key, value);},
+        getAttribute(key) {return this.attributes.get(key);},
+        focus() {}}},
+      persistOpen: true,
       role: "main",
-      returnParentId: null,
-      openSequence: 0,
       overlayId: `panel:${id}`,
       onClose() {}
     });
@@ -288,6 +268,7 @@ function createPanelLifecycleManager(ids) {
 function fakePanelClassList() {
   const classes = new Set(["hidden"]);
   return {
+    dataset: {},
     classList: {
       add: value => classes.add(value),
       remove: value => classes.delete(value),
