@@ -1,7 +1,15 @@
 <template>
   <UiButton id="open-map-search" class="map-search-open" variant="secondary" aria-label="搜索地图内容" @click="openSearch">搜索</UiButton>
-  <dialog ref="dialog" class="map-search-dialog" aria-modal="true" aria-label="搜索地图内容" @close="stop" @keydown.esc="stop">
-    <header><strong>搜索地图内容</strong><button class="map-search-close" aria-label="关闭搜索" title="关闭搜索" @click="dialog.close()">×</button></header>
+  <Teleport to="body">
+  <dialog ref="dialog" class="map-search-dialog" :open="searchOpen" :style="panelStyle" :data-window-collapsed="collapsed" aria-label="搜索地图内容" @wheel.stop>
+    <header @pointerdown="startDrag">
+      <strong>搜索地图内容</strong>
+      <div class="ui-window-actions">
+        <UiWindowToggle v-model="collapsed" controls="map-search-content" />
+        <button class="map-search-close" aria-label="关闭搜索" title="关闭搜索" @pointerdown.stop @click="closeSearch">×</button>
+      </div>
+    </header>
+    <div id="map-search-content" v-show="!collapsed">
     <div class="map-search-filters">
       <input ref="input" v-model="query" aria-label="地图搜索关键词" placeholder="名称、编号、标签或备注正文" @compositionstart="composing = true" @compositionend="composing = false; schedule()" @keydown="navigate" />
       <select v-model="type" aria-label="搜索内容类型"><option value="">全部类型</option><option v-for="item in SEARCH_TYPES" :key="item.type" :value="item.type">{{ item.label }}</option></select>
@@ -17,17 +25,25 @@
       <strong>{{ detail.item.name }}</strong><p>{{ detail.item.text }}</p><pre v-if="detail.item.body">{{ detail.item.body }}</pre>
       <UiButton v-if="detail.locatable" class="ui-icon-action" title="定位到地图" aria-label="定位到地图" @click="locateSelected"><ElIcon aria-hidden="true"><Location /></ElIcon></UiButton><p v-else>此内容没有可用位置，可以在此阅读。</p>
     </section>
+    </div>
   </dialog>
+  </Teleport>
 </template>
 
 <script setup>
 import {Location} from "@element-plus/icons-vue";
 import {ref, computed, watch, onBeforeUnmount, nextTick} from "vue";
 import UiButton from "./base/UiButton.vue";
+import UiWindowToggle from "./base/UiWindowToggle.vue";
 import {useDebugMode} from "../composables/use-debug-mode.js";
+import {useManagedOverlay} from "../composables/use-managed-overlay.js";
+import {useDraggableFloatingPanel} from "../composables/use-draggable-floating-panel.js";
 const debugEnabled = useDebugMode();
 import {MAP_SEARCH_CHANGED, MAP_SEARCH_EVENT, SEARCH_TYPES} from "../../../runtime/map-content-search.js";
 const dialog = ref(null), input = ref(null), query = ref(""), type = ref(""), page = ref(0), selected = ref(0), busy = ref(false), error = ref(""), detail = ref(null);
+const searchOpen = ref(false), collapsed = ref(false);
+const {panelStyle, startDrag, stopDrag} = useDraggableFloatingPanel(dialog, {defaultWidth: 680, defaultHeight: 320, margin: 12});
+const searchOverlay = useManagedOverlay(dialog, searchOpen, {id: "map-content-search", onClose: closeSearch, focus: false, collapsed});
 const result = ref({items: [], total: 0, page: 0, pages: 1});
 const hasSearchCriteria = computed(() => !!query.value.trim() || !!type.value);
 let composing = false, timer, sequence = 0;
@@ -40,14 +56,14 @@ async function run() {
   }
   const ticket = ++sequence; busy.value = true;
   const response = await request({query: query.value, type: type.value, page: page.value});
-  if (ticket !== sequence || !dialog.value?.open) return;
+  if (ticket !== sequence || !searchOpen.value) return;
   busy.value = false; error.value = response.error || "";
   if (response.stale) return schedule();
   if (response.error) return;
   if (result.value.binding !== response.binding) detail.value = null;
   result.value = response; page.value = response.page; selected.value = Math.min(selected.value, Math.max(0, response.items.length - 1));
 }
-function schedule() { if (composing || !dialog.value?.open) return; clearTimeout(timer); timer = setTimeout(run, 180); }
+function schedule() { if (composing || !searchOpen.value) return; clearTimeout(timer); timer = setTimeout(run, 180); }
 watch([query, type], () => { page.value = 0; selected.value = 0; detail.value = null; schedule(); });
 async function select(index) {
   selected.value = index;
@@ -62,7 +78,7 @@ async function select(index) {
 async function locateSelected() {
   const response = await request({action: "locate", key: detail.value.item.key, binding: result.value.binding});
   if (response.stale || response.error) { detail.value = null; return run(); }
-  dialog.value.close();
+  closeSearch();
 }
 function navigate(event) {
   if (composing || event.isComposing) return;
@@ -70,10 +86,20 @@ function navigate(event) {
   if (event.key === "Enter") { event.preventDefault(); select(selected.value); }
 }
 function openSearch() {
-  dialog.value.showModal();
-  document.addEventListener(MAP_SEARCH_CHANGED, schedule);
-  run();
-  nextTick(() => input.value.focus());
+  collapsed.value = false;
+  if (!searchOpen.value) {
+    searchOpen.value = true;
+    document.addEventListener(MAP_SEARCH_CHANGED, schedule);
+    run();
+  } else {
+    searchOverlay.activate();
+  }
+  nextTick(() => input.value?.focus({preventScroll: true}));
+}
+function closeSearch() {
+  searchOpen.value = false;
+  stopDrag();
+  stop();
 }
 function stop() {
   ++sequence;
@@ -84,12 +110,13 @@ onBeforeUnmount(stop);
 </script>
 
 <style scoped>
-.map-search-dialog{width:min(680px,calc(100vw - 32px));max-height:85vh;box-sizing:border-box;padding:16px;border: 1px solid var(--panel-border);border-radius:12px;color: var(--panel-text);background: var(--panel-surface);overflow:auto}
-.map-search-dialog::backdrop{background:#172b4d55}
-.map-search-dialog header,.map-search-filters,.map-search-pages{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.map-search-dialog header{justify-content:space-between;margin-bottom:12px}
+.map-search-dialog{position:fixed;top:64px;margin:0;width:min(680px,calc(100vw - 32px));max-height:85vh;box-sizing:border-box;padding:12px 16px 16px;border:1px solid var(--panel-border);border-radius:12px;color:var(--panel-text);background:var(--panel-surface);overflow:auto}
+.map-search-dialog header,.map-search-filters,.map-search-pages{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.map-search-dialog header{justify-content:space-between;margin-bottom:12px;cursor:move;flex-wrap:nowrap}
+.map-search-dialog[data-window-collapsed="true"]{padding-block:4px}
+.map-search-dialog[data-window-collapsed="true"] header{margin-bottom:0}
 .map-search-dialog input{flex:1;min-width:160px}.map-search-dialog :is(input,select,button){font:inherit;min-height:32px;border: 1px solid var(--panel-border);border-radius:6px;padding:5px 9px;background: var(--panel-surface);color:inherit}
-.map-search-dialog header .map-search-close{width:var(--editor-icon-hit);height:var(--editor-icon-hit);min-height:0;padding:0;border:0;border-radius:0;background:transparent;font-size:var(--editor-icon-size);line-height:1}
-.map-search-dialog header .map-search-close:hover{background:var(--panel-surface-alt)}
+.map-search-dialog header :is(.map-search-close,.ui-window-toggle){width:var(--editor-icon-hit);height:var(--editor-icon-hit);min-height:0;padding:0;border:0;border-radius:0;background:transparent;font-size:var(--editor-icon-size);line-height:1}
+.map-search-dialog header :is(.map-search-close,.ui-window-toggle):hover{background:var(--panel-surface-alt)}
 .map-search-dialog button{cursor:pointer}.map-search-dialog button:disabled{opacity:.5;cursor:default}.map-search-dialog :is(button,input,select):focus-visible{outline: 2px solid var(--panel-accent);outline-offset:2px}
 .map-search-results{list-style:none;padding:0;margin:8px 0;max-height:35vh;overflow:auto}.map-search-results button{display:flex;flex-direction:column;text-align:left;width:100%;gap:4px;margin-bottom:5px;overflow-wrap:anywhere}.map-search-results .selected{background: var(--panel-accent-soft);border-color:var(--panel-accent)}small{color:var(--panel-muted)}.map-search-detail{border-top: 1px solid var(--panel-border);margin-top:12px;padding-top:12px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;max-height:25vh;overflow:auto}
 </style>

@@ -49,25 +49,25 @@ async function runViewportCase(browserInstance, viewport) {
       const noteId = "panel-overlay-audit-note";
       const created = window.webglGeneratorApi.edit.notes.createStandalone({id: noteId, name: "浮层审计备注", body: "用于验证对象详情共存", packCell});
       if (!created?.ok) throw new Error(created?.error?.message || "无法创建浮层审计备注");
+      window.webglGeneratorApi.selection.clear();
       return {noteId};
     });
 
     await page.locator("#open-generation-panel").click();
     await page.waitForSelector('.floating-panel[data-panel-id="generation-panel"]:not(.hidden)');
+    await verifyWindowToggle(page.locator('[data-panel-id="generation-panel"]'), ".floating-panel-body");
     await page.evaluate(noteId => {
       const result = window.webglGeneratorApi.selection.select({kind: "note", id: noteId});
       if (!result?.ok) throw new Error(result?.error?.message || "备注选择失败");
     }, fixture.noteId);
     await page.waitForSelector('.floating-panel[data-panel-id="object-details"]:not(.hidden)');
     const coexistence = await inspectPanelCoexistence(page);
+    assert.equal(coexistence.main.length, 1, `${viewport.label} 应保留原主面板`);
+    assert.equal(coexistence.details.length, 1, `${viewport.label} 应允许对象详情共存`);
     if (viewport.width >= 1000) {
-      assert.equal(coexistence.main.length, 1, `${viewport.label} 应保留一个主面板`);
-      assert.equal(coexistence.details.length, 1, `${viewport.label} 应允许对象详情共存`);
       assert.equal(coexistence.overlap, false, `${viewport.label} 主面板与对象详情发生重叠`);
-    } else {
-      assert.equal(coexistence.main.length, 0, `${viewport.label} 空间不足时旧主面板应让位`);
-      assert.equal(coexistence.details.length, 1, `${viewport.label} 最后打开的对象详情应保持可达`);
     }
+    await page.locator('[data-panel-id="object-details"]').focus();
     await page.keyboard.press("Escape");
     await page.waitForSelector('.floating-panel[data-panel-id="object-details"]', {state: "hidden"});
 
@@ -75,14 +75,29 @@ async function runViewportCase(browserInstance, viewport) {
     await page.waitForSelector('.floating-panel[data-panel-id="state-panel"]:not(.hidden)');
     await page.keyboard.press("Shift+C");
     await page.waitForSelector('.floating-panel[data-panel-id="city-panel"]:not(.hidden)');
+    await page.evaluate(noteId => {
+      const api = window.webglGeneratorApi;
+      const map = window.__webglGeneratorApp.map;
+      const state = map.politics.states.find(item => item?.i && !item.removed);
+      api.selection.clear();
+      for (const target of [{kind: "note", id: noteId}, {kind: "state", id: state.i}]) {
+        const result = api.selection.select(target);
+        if (!result?.ok) throw Error(result?.error?.message || "选择失败");
+      }
+    }, fixture.noteId);
+    await page.locator('[data-panel-id="object-details"]:not(.hidden)').waitFor();
     const switchedMain = await visibleMainPanelIds(page);
-    assert.deepEqual(switchedMain, ["city-panel"], `${viewport.label} 打开新主面板后旧主面板仍可见`);
+    assert.deepEqual([...switchedMain].sort(), ["city-panel", "generation-panel", "state-panel"]);
+    await verifyWindowToggle(page.locator('[data-panel-id="city-panel"]'), ".floating-panel-body");
+    await closeOtherTestWindows(page, ["city-panel"]);
     const manualPosition = await verifyManualPanelPosition(page, {
       panelId: "city-panel",
       noteId: fixture.noteId,
       viewport
     });
+    await closeOtherTestWindows(page, []);
     const heightViewportOrigin = viewport.width >= 1000 ? await verifyHeightPanelViewportOrigin(page, viewport) : null;
+    await closeOtherTestWindows(page, []);
 
     await page.locator("#open-generation-panel").click();
     await page.waitForSelector('.floating-panel[data-panel-id="generation-panel"]:not(.hidden)');
@@ -102,11 +117,25 @@ async function runViewportCase(browserInstance, viewport) {
     await page.waitForSelector('[data-overlay-id="project-export"]:not([style*="display: none"])');
     const exportOverlay = await inspectFixedOverlay(page, "project-export");
     assertSafeOverlay(exportOverlay, viewport, "导出浮层");
-    assert.equal(exportOverlay.keyboardExclusive, "true", `${viewport.label} managed dialog 未阻断普通全局快捷键`);
+    assert.equal(exportOverlay.keyboardExclusive, null);
     assert.equal(exportOverlay.overlayOpen, "true", `${viewport.label} managed dialog 缺少打开态`);
+    await page.locator("#open-map-search").click();
+    const searchWindow = page.locator('[data-overlay-id="map-content-search"]');
+    await searchWindow.waitFor();
+    const query = searchWindow.getByRole("textbox", {name: "地图搜索关键词"});
+    await query.fill("文化");
+    await verifyWindowToggle(searchWindow, "#map-search-content");
+    assert.equal(await query.inputValue(), "文化");
+    assert.equal(await page.locator('[data-overlay-id="project-export"]').isVisible(), true);
+    await page.keyboard.press("Escape");
+    await searchWindow.waitFor({state: "hidden"});
+    assert.equal(await page.locator('[data-overlay-id="project-export"]').isVisible(), true);
     await page.keyboard.press("Shift+H");
-    await page.waitForTimeout(80);
-    assert.equal(await page.locator('.floating-panel[data-panel-id="height-panel"]:not(.hidden)').count(), 0, `${viewport.label} managed dialog 打开时仍触发面板快捷键`);
+    await page.locator('.floating-panel[data-panel-id="height-panel"]:not(.hidden)').waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator('.floating-panel[data-panel-id="height-panel"]').waitFor({state:"hidden"});
+    const exportWindow = page.locator('[data-overlay-id="project-export"]');
+    await verifyWindowToggle(exportWindow, ".project-export-content");
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => document.querySelector('[data-overlay-id="project-export"]')?.getAttribute("aria-hidden") === "true" || document.querySelector(".project-export-panel")?.style.display === "none");
     assert.equal(await page.evaluate(() => document.activeElement?.id), "open-export-panel", `${viewport.label} 导出浮层关闭后焦点没有返回入口`);
@@ -127,20 +156,32 @@ async function runViewportCase(browserInstance, viewport) {
     await page.getByText("应用会替换当前地图并清空撤销历史。请先保存当前地图。", {exact: true}).waitFor();
     const workbenchOverlay = await inspectFixedOverlay(page, "heightmap-import-workbench");
     assertSafeOverlay(workbenchOverlay, viewport, "高度图工作台");
+    await verifyWindowToggle(page.locator('[data-overlay-id="heightmap-import-workbench"]'), ".heightmap-workbench-body");
     await page.keyboard.press("Escape");
     await page.waitForSelector('[data-overlay-id="heightmap-import-workbench"]', {state: "detached"});
 
     await page.evaluate(() => document.getElementById("open-culture-panel")?.click());
     await page.waitForSelector('.floating-panel[data-panel-id="culture-panel"]:not(.hidden)');
     await page.locator('.floating-panel[data-panel-id="culture-panel"] .inheritance-tree-open').click();
-    await page.waitForSelector('[data-overlay-id="tree-display"]');
-    const treeOverlay = await inspectFixedOverlay(page, "tree-display");
+    const treeWindow = page.locator('[data-overlay-id^="tree-display:"]');
+    await treeWindow.waitFor();
+    const treeOverlay = await inspectFixedOverlay(page, await treeWindow.getAttribute("data-overlay-id"));
     assertSafeOverlay(treeOverlay, viewport, "树状总览");
+    await verifyWindowToggle(treeWindow, ".ui-tree-display-viewport");
     await page.keyboard.press("Escape");
-    await page.waitForSelector('[data-overlay-id="tree-display"]', {state: "detached"});
+    await treeWindow.waitFor({state: "detached"});
+    const culturePanel = page.locator('[data-panel-id="culture-panel"]');
+    await culturePanel.locator('tr[data-row-key^="n:"]:not([data-row-key="n:0"]) td[data-column-key="name"]').first().click();
+    await culturePanel.locator('[data-action-id="CulturePanel:expansion"]').click();
+    const secondary = page.locator('[data-overlay-id="ui-action-dock:CulturePanel"]');
+    await secondary.waitFor();
+    await verifyWindowToggle(secondary, ".ui-secondary-action-body");
+    await page.keyboard.press("Escape");
+    await secondary.waitFor({state:"detached"});
 
+    await closeOtherTestWindows(page, []);
     await page.evaluate(() => {
-      localStorage.setItem("webgl-generator-panel:state-panel", JSON.stringify({left: 400, top: 128, width: 560, open: true, openedAt: 10}));
+      localStorage.setItem("webgl-generator-panel:state-panel", JSON.stringify({left: 400, top: 128, width: 560, open: true, collapsed: true, openedAt: 10}));
       localStorage.setItem("webgl-generator-panel:city-panel", JSON.stringify({left: 410, top: 132, width: 560, open: true, openedAt: 20}));
       localStorage.setItem("webgl-generator-panel:last-main", "city-panel");
     });
@@ -148,9 +189,11 @@ async function runViewportCase(browserInstance, viewport) {
     await waitForReady(page);
     await page.waitForSelector('.floating-panel[data-panel-id="city-panel"]:not(.hidden)');
     const restoredMain = await visibleMainPanelIds(page);
-    assert.deepEqual(restoredMain, ["city-panel"], `${viewport.label} 持久化恢复没有只保留最后主面板`);
+    assert.deepEqual([...restoredMain].sort(), ["city-panel", "state-panel"]);
     const migratedState = await page.evaluate(() => JSON.parse(localStorage.getItem("webgl-generator-panel:state-panel")));
-    assert.equal(migratedState.open, false, `${viewport.label} 旧的多开持久化状态没有收口`);
+    assert.equal(migratedState.open, true);
+    assert.equal(migratedState.collapsed, true);
+    assert.equal(await page.locator('[data-panel-id="state-panel"] .floating-panel-body').isVisible(), false);
 
     assert.deepEqual(consoleErrors, [], `${viewport.label} 出现控制台错误`);
     assert.deepEqual(pageErrors, [], `${viewport.label} 出现页面错误`);
@@ -158,6 +201,30 @@ async function runViewportCase(browserInstance, viewport) {
   } finally {
     await context.close();
   }
+}
+
+async function closeOtherTestWindows(page, keep) {
+  await page.evaluate(ids => {
+    for (const node of document.querySelectorAll(".floating-panel:not(.hidden)")) {
+      if (!ids.includes(node.dataset.panelId)) window.__webglGeneratorApp.panelManager.close(node.dataset.panelId, {restoreFocus:false});
+    }
+  }, keep);
+}
+
+async function verifyWindowToggle(window, bodySelector) {
+  const body = window.locator(bodySelector);
+  const toggle = window.getByRole("button", {name: "最小化窗口", exact: true});
+  const before = await body.elementHandle();
+  const height = (await window.boundingBox()).height;
+  await toggle.click();
+  assert.equal(await body.isVisible(), false);
+  assert.ok((await window.boundingBox()).height < height);
+  const restore = window.getByRole("button", {name: "还原窗口", exact: true});
+  assert.equal(await restore.getAttribute("aria-expanded"), "false");
+  await restore.press("Enter");
+  await body.waitFor();
+  assert.equal(await before.evaluate(element => element.isConnected), true);
+  assert.equal(await toggle.getAttribute("aria-expanded"), "true");
 }
 
 async function verifyHeightPanelViewportOrigin(page, viewport) {
@@ -288,9 +355,9 @@ async function verifyManualPanelPosition(page, {panelId, noteId, viewport}) {
     assertPanelPositionNear(withDetails.preference, target, viewport, "对象详情共存偏好");
 
     await page.setViewportSize({width: 720, height: viewport.height});
-    await page.waitForSelector(panelSelector, {state: "hidden"});
+    await page.waitForSelector(`${panelSelector}:not(.hidden)`);
     narrowed = await inspectPanelCoexistence(page);
-    assert.deepEqual(narrowed.main, [], `${viewport.label} 缩窄后较早打开的城市面板必须关闭`);
+    assert.deepEqual(narrowed.main.map(item => item.id), [panelId]);
     assert.deepEqual(narrowed.details.map(item => item.id), ["object-details"], `${viewport.label} 缩窄后必须保留后打开的对象详情`);
     const narrowedPreference = await readPanelPositionState(page, panelId);
     assertPanelPositionNear(narrowedPreference.preference, target, viewport, "缩窄关闭后的偏好");

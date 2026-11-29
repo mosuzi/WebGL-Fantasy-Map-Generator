@@ -388,7 +388,7 @@ function definitions() {
         step("可见入口", FILES.control, ["managementGroup", "open-state-panel", "open-city-panel"]),
         step("DOM 接线", FILES.panelBindings, ["handlers.onOpenStatePanel", "handlers.onOpenCityPanel"]),
         step("runtime 打开", FILES.runtime, ["onOpenStatePanel", "openSelectionAwarePanel", "state.panels.state.open"]),
-        step("面板管理", FILES.panelManager, ["open(id", "closeOtherMainPanels"]),
+        step("面板管理", FILES.panelManager, ["open(id", "placeNewPanel"]),
         step("绑定表", FILES.selectionPolicy, ["SELECTION_PANEL_BINDINGS", "panelId"]),
         step("路由判定", FILES.selectionPolicy, ["panelOpen", "UPDATE_OPEN_PANEL"]),
         step("runtime 路由", FILES.runtime, ["routeSelectionToPanel", "state.panels.objectDetails.clear()"]),

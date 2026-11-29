@@ -1,6 +1,8 @@
 import {hasOpenFrameworkPopup} from "../runtime/keyboard-shortcuts.js";
 
 const registries = new WeakMap();
+const BASE_Z_INDEX = 900;
+const TITLEBAR_Z_OFFSET = 300;
 
 export function getOverlayRegistry(documentRef = globalThis.document) {
   if (!documentRef) return null;
@@ -16,7 +18,7 @@ export class OverlayRegistry {
   constructor(documentRef) {
     this.documentRef = documentRef;
     this.entries = new Map();
-    this.nextZIndex = 900;
+    this.nextZIndex = BASE_Z_INDEX;
     this.handleKeydown = event => this.closeTopmost(event);
     this.handleResize = () => this.reflowFixedOverlays();
     documentRef.addEventListener("keydown", this.handleKeydown, true);
@@ -29,6 +31,7 @@ export class OverlayRegistry {
     const kind = options.kind === "fixed" ? "fixed" : "panel";
     const role = String(options.role || kind);
     const pointerHandler = options.activateOnPointerDown === false ? null : () => this.activate(id);
+    const focusHandler = event => { if (!element.contains(event.relatedTarget)) this.activate(id); };
     const entry = {
       id,
       element,
@@ -38,15 +41,16 @@ export class OverlayRegistry {
       zIndex: 0,
       returnFocus: null,
       onRequestClose: typeof options.onRequestClose === "function" ? options.onRequestClose : null,
-      pointerHandler
+      pointerHandler,
+      focusHandler
     };
     element.dataset.overlayId = id;
     element.dataset.overlayKind = kind;
     element.dataset.overlayRole = role;
     element.dataset.overlayOpen = "false";
-    if (kind === "fixed") element.setAttribute("data-keyboard-exclusive", "true");
     if (!element.hasAttribute("tabindex")) element.setAttribute("tabindex", "-1");
-    if (pointerHandler) element.addEventListener("pointerdown", pointerHandler);
+    if (pointerHandler) element.addEventListener("pointerdown", pointerHandler, true);
+    if (kind === "fixed") element.addEventListener("focusin", focusHandler);
     this.entries.set(id, entry);
     return {
       show: options => this.show(id, options),
@@ -61,12 +65,6 @@ export class OverlayRegistry {
     const entry = this.entries.get(id);
     if (!entry) return false;
     const returnFocus = options.returnFocus ?? this.documentRef.activeElement;
-    if (entry.kind === "fixed") {
-      for (const other of this.entries.values()) {
-        if (other.id === id || other.kind !== "fixed" || !other.open) continue;
-        this.requestClose(other.id, {restoreFocus: false});
-      }
-    }
     entry.returnFocus = isRestorableFocusTarget(returnFocus) ? returnFocus : null;
     entry.open = true;
     entry.element.dataset.overlayOpen = "true";
@@ -102,38 +100,43 @@ export class OverlayRegistry {
     const entry = this.entries.get(id);
     if (!entry) return false;
     this.assignZIndex(entry);
-    if (entry.kind === "panel") {
-      const fixedOverlays = [...this.entries.values()]
-        .filter(other => other.open && other.kind === "fixed")
-        .sort((left, right) => left.zIndex - right.zIndex);
-      for (const overlay of fixedOverlays) this.assignZIndex(overlay);
-    }
+    const children = [...this.entries.values()]
+      .filter(other => other.open && other.kind === "fixed" && entry.element.contains(other.returnFocus))
+      .sort((a, b) => a.zIndex - b.zIndex);
+    for (const child of children) this.assignZIndex(child);
     return true;
   }
 
   assignZIndex(entry) {
     // 框架下拉候选使用更高的独立层级；长会话中将已打开浮层压回受管区间。
-    if (this.nextZIndex >= 1500) this.rebaseOpenLayers();
+    if (this.nextZIndex >= BASE_Z_INDEX + TITLEBAR_Z_OFFSET) this.rebaseOpenLayers();
     entry.zIndex = this.nextZIndex++;
-    entry.element.style.zIndex = String(entry.zIndex);
-    entry.element.style.setProperty("--managed-overlay-z-index", String(entry.zIndex));
+    this.writeZIndex(entry);
+  }
+
+  writeZIndex(entry) {
+    // 收起的标题栏保持可点击，Esc 仍遵循窗口的激活顺序。
+    const titlebarOffset = entry.element.dataset.windowCollapsed === "true" ? TITLEBAR_Z_OFFSET : 0;
+    const value = String(entry.zIndex + titlebarOffset);
+    entry.element.style.zIndex = value;
+    entry.element.style.setProperty("--managed-overlay-z-index", value);
   }
 
   rebaseOpenLayers() {
     const openEntries = [...this.entries.values()]
       .filter(entry => entry.open)
-      .sort((left, right) => Number(left.kind === "fixed") - Number(right.kind === "fixed") || left.zIndex - right.zIndex);
-    this.nextZIndex = 900;
+      .sort((left, right) => left.zIndex - right.zIndex);
+    this.nextZIndex = BASE_Z_INDEX;
     for (const entry of openEntries) {
       entry.zIndex = this.nextZIndex++;
-      entry.element.style.zIndex = String(entry.zIndex);
-      entry.element.style.setProperty("--managed-overlay-z-index", String(entry.zIndex));
+      this.writeZIndex(entry);
     }
   }
 
   reflow(id) {
     const entry = this.entries.get(id);
     if (!entry?.open || entry.kind !== "fixed") return false;
+    this.writeZIndex(entry);
     placeFixedOverlay(entry.element, this.documentRef);
     return true;
   }
@@ -148,7 +151,8 @@ export class OverlayRegistry {
     const entry = this.entries.get(id);
     if (!entry) return false;
     if (entry.open) this.hide(id, {restoreFocus});
-    if (entry.pointerHandler) entry.element.removeEventListener("pointerdown", entry.pointerHandler);
+    if (entry.pointerHandler) entry.element.removeEventListener("pointerdown", entry.pointerHandler, true);
+    if (entry.kind === "fixed") entry.element.removeEventListener("focusin", entry.focusHandler);
     this.entries.delete(id);
     return true;
   }
@@ -173,13 +177,10 @@ export class OverlayRegistry {
       || event.target?.closest?.(".ui-inline-input, .ui-inline-choice select, .ui-inline-color")
       || hasOpenFrameworkPopup(this.documentRef)
       // 原生模态对话框位于所有登记面板之上，由浏览器处理其 Esc。
-      || event.target?.closest?.("dialog[open]")
+      || event.target?.closest?.("dialog:modal")
     ) return;
     const openEntries = [...this.entries.values()].filter(entry => entry.open);
-    const topmost = (openEntries.some(entry => entry.kind === "fixed")
-      ? openEntries.filter(entry => entry.kind === "fixed")
-      : openEntries
-    ).sort((a, b) => b.zIndex - a.zIndex)[0];
+    const topmost = openEntries.sort((a, b) => b.zIndex - a.zIndex)[0];
     if (!topmost) return;
     event.preventDefault();
     if (typeof event.stopImmediatePropagation === "function") event.stopImmediatePropagation();
@@ -212,15 +213,7 @@ export function placeFixedOverlay(element, documentRef, safeArea = {}) {
   const rect = element.getBoundingClientRect();
   const width = Math.min(rect.width || element.offsetWidth || 320, viewportWidth - safe.left - safe.right);
   const height = Math.min(rect.height || element.offsetHeight || 220, viewportHeight - safe.top - safe.bottom);
-  const mainPanel = documentRef.querySelector('.floating-panel[data-panel-role="main"]:not(.hidden)');
-  const mainRect = mainPanel?.getBoundingClientRect?.();
-  let left = clamp(Number.parseFloat(element.style.left), safe.left, viewportWidth - width - safe.right, (viewportWidth - width) / 2);
-  if (mainRect) {
-    const leftSpace = mainRect.left - safe.gap - safe.left;
-    const rightSpace = viewportWidth - safe.right - mainRect.right - safe.gap;
-    if (width <= leftSpace) left = safe.left;
-    else if (width <= rightSpace) left = mainRect.right + safe.gap;
-  }
+  const left = clamp(Number.parseFloat(element.style.left), safe.left, viewportWidth - width - safe.right, (viewportWidth - width) / 2);
   const top = clamp(Number.parseFloat(element.style.top), safe.top, viewportHeight - height - safe.bottom, safe.top);
   element.style.left = `${Math.round(left)}px`;
   element.style.top = `${Math.round(top)}px`;

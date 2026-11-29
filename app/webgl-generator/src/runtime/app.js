@@ -570,7 +570,7 @@ if (missingCanvasToolFeedbackIds.length || extraCanvasToolFeedbackIds.length) {
 }
 export async function createGeneratorApp(documentRef, {healthMonitor = getWebglGeneratorHealthMonitor(documentRef)} = {}) {
   const canvas = documentRef.getElementById("map-canvas");
-  const panelManager = new PanelManager(documentRef, documentRef.querySelector(".map-stage"));
+  const panelManager = new PanelManager(documentRef, documentRef.querySelector(".map-stage"), {readHistory: () => editHistory.getStats()});
   const mapRevision = new MapRevisionTracker();
   let state = null;
   const mapPublication = createMapStatePublication({
@@ -757,6 +757,7 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
   let selectionStore = null;
   let runtimeActions = null;
   mapPublication.subscribe(["*"], event => {
+    panelManager.refreshOpenHistoryActions();
     if (event.replaced) return;
     const changes = event.changes.filter(change => change.panelProjection);
     if (changes.some(change => change.panelProjection.full)) {
@@ -2822,7 +2823,7 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
         suppressNextRiverPanelOpen = false;
       }
     });
-    if (!handled) {
+    if (!handled || state.panels.objectDetails.isOpen()) {
       state.panels.objectDetails.show(selection, editingObject);
     }
     const panelHandledAt = performance.now();
@@ -5641,7 +5642,6 @@ async function refreshRuntimeAfterMapLoadAsync(state, documentRef, {restorePanel
 function runtimeAfterMapLoadGroups(state, documentRef, restorePanels) {
   return [
     {id: "generation-inputs", run: () => {
-      state.panelManager?.clearReturnParents?.();
       syncGenerationInputs(documentRef, state.options);
     }},
     {id: "height", run: () => updateHeightPanel(state)},
@@ -8973,7 +8973,6 @@ const SELECTION_PANEL_HANDLERS = Object.freeze({
       prepare: () => state.panels.state.setTargetStateId(selection.object.id),
       update: () => updateStatePanel(state)
     });
-    if (governmentOpen) state.panels.objectDetails.clear();
     return handled || governmentOpen;
   },
   [OBJECT_KIND.CITY]: (state, selection, editingObject, context) => {
@@ -9006,7 +9005,6 @@ const SELECTION_PANEL_HANDLERS = Object.freeze({
   },
   [OBJECT_KIND.RIVER]: (state, selection, editingObject, context) => {
     if (context.suppressNextRiverPanelOpen) {
-      state.panels.objectDetails.clear();
       context.clearRiverSuppressor();
       return true;
     }
@@ -9115,7 +9113,6 @@ function routeSelectionToPanel(state, selection, context, {panel, prepare = null
     panelOpen: Boolean(panel?.isOpen?.())
   });
   if (route === SELECTION_PANEL_ROUTE.OBJECT_DETAILS) return false;
-  state.panels.objectDetails.clear();
   if (route === SELECTION_PANEL_ROUTE.SOURCE_PANEL) return true;
   prepare?.();
   update?.();
@@ -9231,9 +9228,8 @@ function wrapControlPanelChildOpeners(handlers, panelManager) {
     if (typeof open !== "function") continue;
     handlers[name] = event => {
       const sourcePanelId = event?.currentTarget?.closest?.(".floating-panel")?.dataset?.panelId || null;
-      const returnParentId = sourcePanelId === "generation-panel" ? sourcePanelId : null;
-      const launchGeometry = returnParentId ? captureControlPanelLaunchGeometry(event.currentTarget.ownerDocument, event.currentTarget) : null;
-      return panelManager.withReturnParent(returnParentId, () => open(event), {launchGeometry});
+      const launchGeometry = sourcePanelId === "generation-panel" ? captureControlPanelLaunchGeometry(event.currentTarget.ownerDocument, event.currentTarget) : null;
+      return panelManager.withLaunchGeometry(launchGeometry, () => open(event));
     };
   }
 }
@@ -9242,7 +9238,6 @@ function handleSelectionPanel(state, selection, editingObject, context) {
   const object = selection?.object;
   if (!object?.kind) return false;
   if (object.kind === OBJECT_KIND.STATE && shouldSwitchDiplomacySubjectForSelection(state)) {
-    state.panels.objectDetails.clear();
     setDiplomacyThemeSubject(state, context.documentRef, object.id);
     if (state.panels.state?.isOpen?.() && context.sourcePanelId !== "state-panel") {
       state.panels.state.setTargetStateId(object.id);

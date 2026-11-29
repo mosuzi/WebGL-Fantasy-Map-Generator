@@ -1,13 +1,14 @@
 <template>
   <Teleport to="body">
-    <section v-if="open" ref="panel" class="ui-tree-display-panel" tabindex="-1" role="dialog" :aria-label="title" :style="panelStyle">
+    <section v-if="open" ref="panel" class="ui-tree-display-panel" tabindex="-1" role="dialog" :aria-label="title" :style="panelStyle" :data-window-collapsed="collapsed">
       <header class="ui-tree-display-header" @pointerdown="startPanelDrag">
         <strong>{{ title }}</strong>
         <span>{{ nodes.length }} 节点</span>
+        <UiWindowToggle v-model="collapsed" :controls="contentId" />
         <ElButton class="ui-icon-action ui-close-button ui-tree-display-close" aria-label="关闭树状总览" @pointerdown.stop @click="emit('update:open', false)">×</ElButton>
       </header>
 
-      <div ref="viewport" class="ui-tree-display-viewport">
+      <div :id="contentId" v-show="!collapsed" ref="viewport" class="ui-tree-display-viewport">
         <div class="ui-tree-display-canvas" :style="{width: `${layout.width}px`, height: `${layout.height}px`}">
           <svg class="ui-tree-display-lines" :viewBox="`0 0 ${layout.width} ${layout.height}`" aria-hidden="true">
             <path
@@ -36,11 +37,12 @@
 </template>
 
 <script setup>
-import {computed, nextTick, onBeforeUnmount, ref, watch} from "vue";
+import {computed, nextTick, onBeforeUnmount, ref, useId, watch} from "vue";
 import {useDraggableFloatingPanel} from "../../composables/use-draggable-floating-panel.js";
 import {objectIdKey, sameObjectId} from "../../../object-id.js";
 import {createSelectionCenterController, selectionCenterAnchor, selectionOrderSignature} from "../../../components/selection-scroll.js";
 import {useManagedOverlay} from "../../composables/use-managed-overlay.js";
+import UiWindowToggle from "./UiWindowToggle.vue";
 
 defineOptions({
   name: "UiTreeDisplayPanel"
@@ -68,6 +70,9 @@ const props = defineProps({
 const emit = defineEmits(["update:open", "select"]);
 const panel = ref(null);
 const viewport = ref(null);
+const collapsed = ref(false);
+const instanceId = useId();
+const contentId = `tree-content-${instanceId}`;
 const layout = computed(() => buildTreeLayout(props.nodes));
 const selectedNodePosition = computed(() => layout.value.nodes.findIndex(node => sameObjectId(node.id, props.selectedId)));
 const nodeOrderSignature = computed(() => selectionOrderSignature(layout.value.nodes.map(node => objectIdKey(node.id))));
@@ -93,18 +98,27 @@ const {
   margin: 8
 });
 useManagedOverlay(panel, () => props.open, {
-  id: "tree-display",
+  id: `tree-display:${instanceId}`,
+  collapsed,
   onClose: () => emit("update:open", false)
 });
 
 watch(() => props.open, open => {
   if (!open) {
+    collapsed.value = false;
     stopDrag();
     return;
   }
   nextTick(() => {
     if (!position.value) setPanelPosition(defaultPanelPosition(), {save: false});
     else constrainPanel();
+  });
+});
+
+watch(collapsed, value => {
+  if (!value) nextTick(() => {
+    constrainPanel();
+    if (selectedNodePosition.value >= 0) selectedCenterController.request();
   });
 });
 

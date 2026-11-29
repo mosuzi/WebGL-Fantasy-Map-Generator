@@ -9,24 +9,23 @@ const PANEL_MARGIN = 8;
 const PANEL_PAIR_GAP = 24;
 const PANEL_HEADER_HEIGHT = 44;
 const PANEL_MIN_BODY_HEIGHT = 96;
-const PANEL_MIN_VISIBLE_HEADER_WIDTH = 64;
+const PANEL_MIN_VISIBLE_HEADER_WIDTH = 88;
 const PANEL_FIRST_OPEN_TOP = 64;
 
 export class PanelManager {
-  constructor(documentRef, host) {
+  constructor(documentRef, host, {readHistory = null} = {}) {
     this.documentRef = documentRef;
     this.host = host;
     this.panels = new Map();
-    this.openSequence = 0;
-    this.returnParentContext = null;
+    this.readHistory = readHistory;
+    this.reflowFrame = 0;
     this.launchGeometryContext = null;
     this.storagePrefix = "webgl-generator-panel:";
-    this.lastMainStorageKey = `${this.storagePrefix}last-main`;
     this.overlayRegistry = getOverlayRegistry(documentRef);
     this.layer = documentRef.createElement("div");
     this.layer.className = "floating-panel-layer";
     host.append(this.layer);
-    this.handleResize = () => this.reflowPanels();
+    this.handleResize = () => this.requestReflow();
     documentRef.defaultView?.addEventListener("resize", this.handleResize);
   }
 
@@ -68,16 +67,21 @@ export class PanelManager {
     redo.className = "floating-panel-history-button floating-panel-history-redo";
     redo.setAttribute("aria-label", "重做");
     redo.textContent = "↷";
+    const toggle = this.documentRef.createElement("button");
+    toggle.type = "button";
+    toggle.className = "ui-window-toggle";
+    toggle.setAttribute("aria-controls", `${id}-window-content`);
     const close = this.documentRef.createElement("button");
     close.type = "button";
     close.className = "ui-close-button floating-panel-close";
     close.setAttribute("aria-label", "关闭面板");
     close.textContent = "×";
-    headerActions.append(undo, redo, close);
+    headerActions.append(undo, redo, toggle, close);
     header.append(title, headerActions);
 
     const body = this.documentRef.createElement("div");
     body.className = "floating-panel-body";
+    body.id = `${id}-window-content`;
     panel.append(header, body);
     this.layer.append(panel);
 
@@ -94,25 +98,20 @@ export class PanelManager {
       initialPlacement,
       defaultLeft,
       defaultTop,
-      openSequence: 0,
+      openedAt: savedState?.openedAt || 0,
+      collapsed: false,
       overlayId: `panel:${id}`,
       historyActions,
-      headerButtons: {undo, redo},
+      readHistory: this.readHistory,
+      headerButtons: {undo, redo, toggle},
       historyActionPending: null,
-      headerRefreshTimer: 0,
       headerStateKey: "",
-      returnParentId: null,
       refreshHeaderActions: () => refreshHeaderActions(record)
     };
     const ResizeObserverCtor = this.documentRef.defaultView?.ResizeObserver;
     if (ResizeObserverCtor) {
-      let resizeFrame = 0;
       record.resizeObserver = new ResizeObserverCtor(() => {
-        if (record.panel.classList.contains("hidden") || resizeFrame) return;
-        resizeFrame = this.documentRef.defaultView.requestAnimationFrame(() => {
-          resizeFrame = 0;
-          if (!record.panel.classList.contains("hidden")) this.reflowPanels();
-        });
+        if (!record.panel.classList.contains("hidden")) this.requestReflow();
       });
       record.resizeObserver.observe(panel);
     }
@@ -123,6 +122,7 @@ export class PanelManager {
       activateOnPointerDown: false,
       onRequestClose: () => this.close(id, {fromRegistry: true})
     });
+    toggle.addEventListener("click", () => this.setCollapsed(id, !record.collapsed));
     close.addEventListener("click", () => this.close(id));
     undo.addEventListener("click", () => {
       refreshHeaderActions(record);
@@ -134,12 +134,16 @@ export class PanelManager {
       if (redo.disabled) return;
       runPanelHistoryAction(record, "redo");
     });
+    this.applyCollapsed(record, savedState?.open === true && savedState.collapsed === true);
     refreshHeaderActions(record);
     record.cancelDrag = installDrag(this, panel, header);
     panel.addEventListener("pointerdown", event => {
       event.stopPropagation();
       restoreManagedPanelViewportOrigin(this.documentRef?.defaultView);
       this.activate(id);
+    });
+    panel.addEventListener("focusin", event => {
+      if (!panel.contains(event.relatedTarget)) this.activate(id);
     });
     panel.addEventListener("wheel", event => event.stopPropagation());
     return record;
@@ -157,10 +161,12 @@ export class PanelManager {
     const record = this.panels.get(id);
     if (!record) return;
     const wasOpen = !record.panel.classList.contains("hidden");
-    if (wasOpen) record.cancelDrag?.("panel-reopen");
-    if (!wasOpen) record.returnParentId = this.resolveReturnParentId(id, record);
-    if (record.role === "main") this.closeOtherMainPanels(id);
-    record.openSequence = ++this.openSequence;
+    if (wasOpen) {
+      this.activate(id);
+      return;
+    }
+    record.openedAt = Math.max(Date.now(), (this.lastOpenedAt || 0) + 1);
+    this.lastOpenedAt = record.openedAt;
     record.panel.classList.remove("hidden");
     const launchSafeTop = finiteCoordinate(this.launchGeometryContext?.safeTop, PANEL_MARGIN);
     if (record.panel.dataset) {
@@ -174,35 +180,33 @@ export class PanelManager {
     }
     this.applyPreferredPosition(record, {safeTop: launchSafeTop});
     if (this.launchGeometryContext && record.panel.dataset) {
-      const launchOpenSequence = record.openSequence;
+      const openedAt = record.openedAt;
       const releaseLaunchSafeTop = () => {
-        if (record.openSequence !== launchOpenSequence) return;
+        if (record.openedAt !== openedAt) return;
         delete record.panel.dataset.launchSafeTopPending;
-        if (!record.panel.classList.contains("hidden")) this.reflowPanels();
+        if (!record.panel.classList.contains("hidden")) this.requestReflow();
       };
       const view = this.documentRef?.defaultView;
       if (typeof view?.requestAnimationFrame === "function") view.requestAnimationFrame(releaseLaunchSafeTop);
       else queueMicrotask(releaseLaunchSafeTop);
     }
-    this.resolvePanelCoexistence(id);
+    this.placeNewPanel(record, launchSafeTop);
     this.overlayRegistry?.show(record.overlayId, {returnFocus, focus});
     restoreManagedPanelViewportOrigin(this.documentRef?.defaultView);
-    this.startHeaderRefresh(record);
+    refreshHeaderActions(record);
     this.savePanelState(id);
   }
 
-  close(id, {restoreFocus = true, fromRegistry = false, restoreParent = true} = {}) {
+  close(id, {restoreFocus = true, fromRegistry = false} = {}) {
     const record = this.panels.get(id);
     if (!record) return;
     const wasOpen = !record.panel.classList.contains("hidden");
-    const returnParentId = wasOpen && restoreParent ? record.returnParentId : null;
-    record.returnParentId = null;
     if (wasOpen) {
       cancelAllDirectManipulationSessions("panel-close", {scopeElement: record.panel});
       record.cancelDrag?.("panel-close");
     }
     record.panel.classList.add("hidden");
-    this.stopHeaderRefresh(record);
+    this.applyCollapsed(record, false);
     this.savePanelState(id);
     if (wasOpen) record.onClose();
     if (wasOpen && typeof this.documentRef.dispatchEvent === "function") {
@@ -211,41 +215,39 @@ export class PanelManager {
         this.documentRef.dispatchEvent(new CustomEventCtor("fmg:panel-close", {detail: {panelId: id}}));
       }
     }
-    if (returnParentId) this.restoreReturnParent(returnParentId, {focus: !fromRegistry});
     if (!fromRegistry) this.overlayRegistry?.hide(record.overlayId, {restoreFocus});
-    this.reflowPanels();
+    this.requestReflow();
   }
 
-  withReturnParent(parentId, callback, {launchGeometry = null} = {}) {
-    const previous = this.returnParentContext;
+  withLaunchGeometry(launchGeometry, callback) {
     const previousLaunchGeometry = this.launchGeometryContext;
-    this.returnParentContext = parentId || null;
     this.launchGeometryContext = launchGeometry;
     try {
       return callback?.();
     } finally {
-      this.returnParentContext = previous;
       this.launchGeometryContext = previousLaunchGeometry;
     }
   }
 
-  clearReturnParents() {
-    this.returnParentContext = null;
-    for (const record of this.panels.values()) record.returnParentId = null;
+  setCollapsed(id, collapsed) {
+    const record = this.panels.get(id);
+    if (!record || record.collapsed === collapsed || record.panel.classList.contains("hidden")) return;
+    this.applyCollapsed(record, collapsed);
+    this.activate(id);
+    record.headerButtons.toggle.focus({preventScroll: true});
+    this.constrain(record.panel, {reachableOnly: record.positionMode === PANEL_POSITION_MANUAL});
+    this.savePanelState(id);
   }
 
-  resolveReturnParentId(openedId, openedRecord) {
-    const parentId = this.returnParentContext;
-    const parent = parentId ? this.panels.get(parentId) : null;
-    if (!parent || parentId === openedId || openedRecord.role !== "main" || parent.role !== "main") return null;
-    return parent.panel.classList.contains("hidden") ? null : parentId;
-  }
-
-  restoreReturnParent(parentId, {focus = true} = {}) {
-    const parent = this.panels.get(parentId);
-    if (!parent || !parent.panel.classList.contains("hidden") || this.visiblePanelByRole("main")) return false;
-    this.open(parentId, {returnFocus: this.documentRef.getElementById?.("open-generation-panel") || null, focus});
-    return true;
+  applyCollapsed(record, collapsed) {
+    record.collapsed = collapsed;
+    record.panel.dataset.windowCollapsed = String(collapsed);
+    record.body.hidden = collapsed;
+    const {toggle} = record.headerButtons;
+    const label = collapsed ? "还原窗口" : "最小化窗口";
+    toggle.setAttribute("aria-label", label);
+    toggle.setAttribute("aria-expanded", String(!collapsed));
+    toggle.title = label;
   }
 
   activate(id) {
@@ -255,22 +257,9 @@ export class PanelManager {
     refreshHeaderActions(record);
   }
 
-  startHeaderRefresh(record) {
-    if (!record.historyActions || record.headerRefreshTimer) return;
-    refreshHeaderActions(record);
-    record.headerRefreshTimer = this.documentRef.defaultView.setInterval(() => {
-      if (record.panel.classList.contains("hidden")) {
-        this.stopHeaderRefresh(record);
-        return;
-      }
-      refreshHeaderActions(record);
-    }, 250);
-  }
-
-  stopHeaderRefresh(record) {
-    if (!record.headerRefreshTimer) return;
-    this.documentRef.defaultView.clearInterval(record.headerRefreshTimer);
-    record.headerRefreshTimer = 0;
+  refreshOpenHistoryActions() {
+    const history = this.readHistory?.();
+    for (const record of this.openRecords()) refreshHeaderActions(record, history);
   }
 
   constrain(panel, {
@@ -344,15 +333,12 @@ export class PanelManager {
       left: Math.round(record.preferredLeft),
       top: Math.round(record.preferredTop),
       width: Math.round(record.panel.offsetWidth || Number.parseFloat(record.panel.style.width) || 320),
-      openedAt: open ? Date.now() : previous?.openedAt || 0
+      openedAt: open ? record.openedAt : previous?.openedAt || 0,
+      collapsed: record.collapsed
     };
     if (record.initialPlacement) state.initialPlacement = record.initialPlacement;
     if (record.persistOpen) state.open = open;
     this.writePanelState(id, state);
-    if (record.role === "main" && record.persistOpen) {
-      if (open) this.writeLastMainPanelId(id);
-      else if (this.readLastMainPanelId() === id) this.writeLastMainPanelId(null);
-    }
   }
 
   readPanelState(id, defaults = null) {
@@ -371,73 +357,69 @@ export class PanelManager {
   }
 
   getSavedOpenPanelIds() {
-    const mainCandidates = [];
-    const auxiliary = [];
+    const candidates = [];
     for (const [id, record] of this.panels) {
       if (!record.persistOpen) continue;
       const state = this.readPanelState(id);
       if (state?.open !== true) continue;
-      if (record.role === "main") mainCandidates.push({id, openedAt: Number(state.openedAt) || 0});
-      else auxiliary.push(id);
+      candidates.push({id, openedAt: Number(state.openedAt) || 0});
     }
-    const chosenMain = chooseLastOpenMainPanel(mainCandidates, this.readLastMainPanelId());
-    for (const candidate of mainCandidates) {
-      if (candidate.id === chosenMain) continue;
-      const state = this.readPanelState(candidate.id);
-      if (state) this.writePanelState(candidate.id, {...state, open: false});
-    }
-    if (chosenMain) this.writeLastMainPanelId(chosenMain);
-    else this.writeLastMainPanelId(null);
-    return [...auxiliary, ...(chosenMain ? [chosenMain] : [])];
+    return candidates.sort((a, b) => a.openedAt - b.openedAt).map(item => item.id);
   }
 
-  closeOtherMainPanels(exceptId) {
-    for (const [id, record] of this.panels) {
-      if (id === exceptId || record.role !== "main" || record.panel.classList.contains("hidden")) continue;
-      this.close(id, {restoreFocus: false, restoreParent: false});
-    }
+  openRecords() {
+    return [...this.panels.values()].filter(record => !record.panel.classList.contains("hidden"));
   }
 
-  resolvePanelCoexistence(openedId) {
-    const opened = this.panels.get(openedId);
-    if (!opened) return;
-    const main = this.visiblePanelByRole("main");
-    const detail = this.visiblePanelByRole("detail");
-    if (!main || !detail) {
+  placeNewPanel(record, safeTop) {
+    const others = this.openRecords().filter(other => other !== record);
+    if (others.length === 1 && others[0].role !== record.role) {
+      const [main, detail] = record.role === "main" ? [record, others[0]] : [others[0], record];
+      if (panelsCanCoexist(this.host.clientWidth, panelWidth(main.panel), panelWidth(detail.panel))) {
+        this.dockPanelPair(main, detail);
+        return;
+      }
+    }
+    if (record.positionMode === PANEL_POSITION_MANUAL) return;
+    if (!others.length) {
+      this.keepPanelClearOfToolbar(record);
+      return;
+    }
+    const hostRect = this.host.getBoundingClientRect();
+    const width = panelWidth(record.panel);
+    const headerHeight = record.panel.querySelector(".floating-panel-header").offsetHeight || PANEL_HEADER_HEIGHT;
+    const left = clamp(Number.parseFloat(record.panel.style.left), PANEL_MARGIN, Math.max(PANEL_MARGIN, hostRect.width - width - PANEL_MARGIN));
+    const headers = others.map(other => other.panel.querySelector(".floating-panel-header").getBoundingClientRect())
+      .filter(rect => rect.right > hostRect.left + left && rect.left < hostRect.left + left + width)
+      .sort((a, b) => a.top - b.top);
+    let top = Math.max(safeTop, Number.parseFloat(record.panel.style.top));
+    for (const rect of headers) {
+      if (hostRect.top + top < rect.bottom + PANEL_MARGIN && hostRect.top + top + headerHeight + PANEL_MARGIN > rect.top) {
+        top = rect.bottom - hostRect.top + PANEL_MARGIN;
+      }
+    }
+    const contentHeight = record.collapsed ? 0 : PANEL_MIN_BODY_HEIGHT;
+    const maxTop = hostRect.height - headerHeight - contentHeight - 2 * PANEL_MARGIN;
+    this.constrain(record.panel, {left, top: Math.min(top, maxTop), reachableOnly: true, safeTop});
+  }
+
+  requestReflow() {
+    if (this.reflowFrame) return;
+    const view = this.documentRef.defaultView;
+    if (!view?.requestAnimationFrame) return this.reflowPanels();
+    this.reflowFrame = view.requestAnimationFrame(() => {
+      this.reflowFrame = 0;
       this.reflowPanels();
-      return;
-    }
-    if (!panelsCanCoexist(this.host.clientWidth || this.host.getBoundingClientRect().width, panelWidth(main.panel), panelWidth(detail.panel))) {
-      if (opened.role === "detail") this.close(this.panelIdForRecord(main), {restoreFocus: false, restoreParent: false});
-      else this.close(this.panelIdForRecord(detail), {restoreFocus: false, restoreParent: false});
-      return;
-    }
-    this.dockPanelPair(main, detail);
+    });
   }
 
   reflowPanels() {
     restoreManagedPanelViewportOrigin(this.documentRef?.defaultView);
-    const main = this.visiblePanelByRole("main");
-    const detail = this.visiblePanelByRole("detail");
-    const activeDrag = [main, detail].find(record => record?.panel?.dataset?.directManipulationActive === "true");
-    if (activeDrag) {
-      this.constrain(activeDrag.panel, {reachableOnly: true});
-      return;
-    }
-    if (main && detail) {
-      if (panelsCanCoexist(this.host.clientWidth || this.host.getBoundingClientRect().width, panelWidth(main.panel), panelWidth(detail.panel))) {
-        this.dockPanelPair(main, detail);
-        return;
-      }
-      const keepRole = chooseLaterOpenedPanelRole(main.openSequence, detail.openSequence);
-      const closed = keepRole === "main" ? detail : main;
-      this.close(this.panelIdForRecord(closed), {restoreFocus: false, restoreParent: false});
-      return;
-    }
-    if (main) this.keepPanelClearOfToolbar(main);
-    if (detail) {
-      if (detail.positionMode === PANEL_POSITION_MANUAL) this.applyPreferredPosition(detail);
-      else this.constrain(detail.panel, {top: Math.max(64, Number.parseFloat(detail.panel.style.top) || 0)});
+    for (const record of this.openRecords()) {
+      const {panel, positionMode} = record;
+      if (panel.dataset.directManipulationActive === "true") this.constrain(panel, {reachableOnly: true});
+      else if (positionMode === PANEL_POSITION_MANUAL) this.applyPreferredPosition(record);
+      else this.constrain(panel);
     }
   }
 
@@ -494,18 +476,6 @@ export class PanelManager {
     this.constrain(panel);
   }
 
-  visiblePanelByRole(role) {
-    for (const record of this.panels.values()) {
-      if (record.role === role && !record.panel.classList.contains("hidden")) return record;
-    }
-    return null;
-  }
-
-  panelIdForRecord(target) {
-    for (const [id, record] of this.panels) if (record === target) return id;
-    return null;
-  }
-
   writePanelState(id, state) {
     try {
       this.host.ownerDocument.defaultView.localStorage.setItem(this.storagePrefix + id, JSON.stringify(state));
@@ -514,23 +484,6 @@ export class PanelManager {
     }
   }
 
-  readLastMainPanelId() {
-    try {
-      return this.host.ownerDocument.defaultView.localStorage.getItem(this.lastMainStorageKey) || null;
-    } catch {
-      return null;
-    }
-  }
-
-  writeLastMainPanelId(id) {
-    try {
-      const storage = this.host.ownerDocument.defaultView.localStorage;
-      if (id) storage.setItem(this.lastMainStorageKey, id);
-      else storage.removeItem(this.lastMainStorageKey);
-    } catch {
-      // localStorage may be unavailable in restricted browser modes.
-    }
-  }
 }
 
 export function panelsCanCoexist(hostWidth, mainWidth, detailWidth, gap = 24) {
@@ -544,12 +497,6 @@ export function restoreManagedPanelViewportOrigin(windowRef) {
   if (scrollX === 0 && scrollY === 0) return false;
   windowRef.scrollTo(0, 0);
   return true;
-}
-
-export function chooseLaterOpenedPanelRole(mainSequence, detailSequence) {
-  const main = Number.isFinite(mainSequence) ? mainSequence : 0;
-  const detail = Number.isFinite(detailSequence) ? detailSequence : 0;
-  return main > detail ? "main" : "detail";
 }
 
 export function normalizePanelPositionState(state, defaults = {}) {
@@ -637,12 +584,6 @@ export function panelAvailableHeight(hostHeight, finalTop, margin = PANEL_MARGIN
   return Math.max(0, finiteCoordinate(hostHeight, 0) - finiteCoordinate(finalTop, 0) - margin);
 }
 
-export function chooseLastOpenMainPanel(candidates, preferredId = null) {
-  if (!Array.isArray(candidates) || !candidates.length) return null;
-  if (preferredId && candidates.some(candidate => candidate.id === preferredId)) return preferredId;
-  return [...candidates].sort((a, b) => (Number(a.openedAt) || 0) - (Number(b.openedAt) || 0)).at(-1)?.id || null;
-}
-
 function normalizeHistoryActions(actions) {
   if (!actions || typeof actions !== "object") return null;
   if (typeof actions.onUndo !== "function" && typeof actions.onRedo !== "function") return null;
@@ -654,7 +595,7 @@ function normalizeHistoryActions(actions) {
   };
 }
 
-function refreshHeaderActions(record) {
+function refreshHeaderActions(record, snapshot) {
   const {undo, redo} = record.headerButtons || {};
   if (!undo || !redo) return;
   const actions = record.historyActions;
@@ -666,7 +607,7 @@ function refreshHeaderActions(record) {
     redo.hidden = true;
     return;
   }
-  const history = actions.getHistory?.() || null;
+  const history = snapshot || record.readHistory?.() || actions.getHistory?.() || null;
   const undoCount = Math.max(0, Number(history?.undo) || 0);
   const redoCount = Math.max(0, Number(history?.redo) || 0);
   const commandSummary = history ? formatHistoryCommand(history) : "none";

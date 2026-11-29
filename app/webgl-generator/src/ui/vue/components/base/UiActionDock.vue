@@ -26,6 +26,7 @@
         data-ui-state="editing"
         :data-placement-side="panelPlacement.side"
         :data-available-height="panelPlacement.available"
+        :data-window-collapsed="collapsed"
         :style="panelStyle"
         role="dialog"
         :aria-label="activeActionLabel"
@@ -33,9 +34,12 @@
       >
         <header ref="panelHeader" class="ui-secondary-action-header" :class="{dragging: dragState}" @pointerdown="startPanelDrag">
           <div class="ui-secondary-action-title"><span class="ui-state-token">编辑中</span><strong>{{ activeActionLabel }}</strong></div>
-          <button type="button" class="ui-close-button ui-secondary-action-close" aria-label="关闭二级编辑面板" @pointerdown.stop @click="closePanel">×</button>
+          <div class="ui-window-actions">
+            <UiWindowToggle v-model="collapsed" :controls="contentId" />
+            <button type="button" class="ui-close-button ui-secondary-action-close" aria-label="关闭二级编辑面板" @pointerdown.stop @click="closePanel">×</button>
+          </div>
         </header>
-        <div ref="panelBody" class="ui-secondary-action-body">
+        <div :id="contentId" v-show="!collapsed" ref="panelBody" class="ui-secondary-action-body">
           <slot :name="active" />
         </div>
       </section>
@@ -44,10 +48,11 @@
 </template>
 
 <script setup>
-import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from "vue";
+import {computed, nextTick, onBeforeUnmount, ref, useId, watch} from "vue";
 import {useManagedOverlay} from "../../composables/use-managed-overlay.js";
 import {beginDirectManipulationSession} from "../../../../runtime/direct-manipulation-session.js";
 import {chooseSecondaryPanelPlacement, constrainUserSecondaryPanelPosition, findSecondaryActionAnchor} from "./secondary-panel-placement.js";
+import UiWindowToggle from "./UiWindowToggle.vue";
 
 defineOptions({
   name: "UiActionDock"
@@ -73,6 +78,8 @@ const root = ref(null);
 const panel = ref(null);
 const panelHeader = ref(null);
 const panelBody = ref(null);
+const collapsed = ref(false);
+const contentId = `secondary-content-${useId()}`;
 const panelStyle = ref({});
 const panelPlacement = ref({side: "below", available: 0});
 const dragState = ref(null);
@@ -86,10 +93,12 @@ let positionFrame = 0;
 
 useManagedOverlay(panel, () => props.active, {
   id: overlayId.value,
+  collapsed,
   onClose: () => closePanel()
 });
 
 watch(() => props.active, active => {
+  collapsed.value = false;
   if (active) {
     userPositioned.value = false;
     removePositionListeners();
@@ -107,12 +116,7 @@ watch(() => props.active, active => {
   cancelScheduledPanelPosition();
 });
 
-onMounted(() => {
-  document.addEventListener("pointerdown", onDocumentPointerDown, true);
-});
-
 onBeforeUnmount(() => {
-  document.removeEventListener("pointerdown", onDocumentPointerDown, true);
   panelDragSession?.cancel("unmount");
   removePositionListeners();
   disconnectPositionObserver();
@@ -143,25 +147,6 @@ function closePanel() {
   userPositioned.value = false;
   emit("update:active", null);
   emit("select", null);
-}
-
-function onDocumentPointerDown(event) {
-  if (!props.active) return;
-  if (activeAction.value?.canvasInteraction && event.target === root.value?.ownerDocument.getElementById("map-canvas")) return;
-  if (panel.value?.contains(event.target)) return;
-  if (root.value?.contains(event.target)) {
-    const action = event.target?.closest?.("button[data-action-id]");
-    if (action && !action.disabled) return;
-    closePanel();
-    return;
-  }
-  if (isElementPlusOverlayTarget(event.target)) return;
-  closePanel();
-}
-
-function isElementPlusOverlayTarget(target) {
-  if (!(target instanceof Element)) return false;
-  return Boolean(target.closest(".el-popper, .el-picker__popper, .el-color-dropdown, .el-select-dropdown"));
 }
 
 function addPositionListeners() {

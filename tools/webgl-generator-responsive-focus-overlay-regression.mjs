@@ -59,7 +59,7 @@ const panelBindings = new Set([...discoveredPanelBindings].filter(name => handle
 assert.equal(panelBindings.size, 25, "25 个管理入口必须全部接入 child handler");
 assert.deepEqual([...new Set(handlers)].filter(name => !panelBindings.has(name)), [], "handler 与管理入口绑定差集必须为 0");
 const wrapper = sourceBlock(source.app, "function wrapControlPanelChildOpeners(", "\n}");
-for (const token of ["captureControlPanelLaunchGeometry", "withReturnParent(returnParentId", "{launchGeometry}"]) assert.ok(wrapper.includes(token), `child opener wrapper 缺少 ${token}`);
+for (const token of ["captureControlPanelLaunchGeometry", "withLaunchGeometry(launchGeometry"]) assert.ok(wrapper.includes(token), `child opener wrapper 缺少 ${token}`);
 assert.match(source.labelTrigger, /handler\?\.\(\{currentTarget: trigger, target: event\.target, originalEvent: event\}\)/, "标签管理 delegated trigger 必须转发真实 currentTarget");
 assert.match(source.panelManager, /PANEL_MIN_BODY_HEIGHT = 96[\s\S]*launchSafeTopPending[\s\S]*Object\.hasOwn\(panel\.dataset, "launchSafeTop"\)[\s\S]*panel\.dataset\.launchSafeTop = String\(effectiveSafeTop\)[\s\S]*writePanelAvailableHeight\(panel, panelAvailableHeight\(hostHeight, position\.top\)\)/, "launch safeTop 必须保留正文预算、首帧后释放，并与 215 finalTop / availableHeight 共用 constrain 出口");
 
@@ -112,9 +112,9 @@ assert.equal(launchGeometry.union.bottom, 552, "低位管理入口仍必须进�
 assert.equal(launchGeometry.occupiedHeight, 152, "启动预算必须只累计三行实际高度、两段明确间距和 margin");
 assert.equal(launchGeometry.safeTop, 160, "低位入口前的滚动空白不得膨胀启动 safeTop");
 const launchManager = createLaunchPanelManager();
-launchManager.withReturnParent("generation-panel", () => launchManager.open("child-panel"), {launchGeometry});
+launchManager.withLaunchGeometry(launchGeometry, () => launchManager.open("child-panel"));
 const launchedPanel = launchManager.panels.get("child-panel").panel;
-assert.equal(launchManager.panels.get("child-panel").returnParentId, "generation-panel");
+assert.equal(launchManager.panels.get("generation-panel").panel.classList.contains("hidden"), false);
 assert.equal(Number(launchedPanel.dataset.launchSafeTop), 160, "三行占用预算必须作为首帧最终 safeTop");
 assert.equal(Number.parseFloat(launchedPanel.style.top), 160);
 assert.equal(launchedPanel.style["--floating-panel-available-height"], "408px");
@@ -128,17 +128,18 @@ const inheritedPlacement = chooseSecondaryPanelPlacement({
 assert.ok(inheritedPlacement.available > 0, "ActionDock 继承最终 safeTop 后不得得到零高度");
 assert.ok(inheritedPlacement.top >= 160 && inheritedPlacement.top + inheritedPlacement.available <= 568, "ActionDock 不得越出最终安全区");
 launchManager.releaseAnimationFrames();
+launchManager.releaseAnimationFrames();
 assert.equal(Number(launchedPanel.dataset.launchSafeTop), 8, "首帧后 reflow 必须释放启动安全带并同步子弹框继承值");
 assert.equal(launchManager.reflowCount, 1, "rAF 释放必须主动进入统一 reflow 出口");
 assert.equal(launchManager.preferredPositionCalls, 1, "rAF 释放不得绕过共存布局再次只调用单面板 preferred position");
-assert.equal(Number.parseFloat(launchedPanel.style.left), 472, "共存主面板必须保持统一右侧 dock");
-assert.equal(Number.parseFloat(launchManager.panels.get("detail-panel").panel.style.left), 8, "共存详情面板必须保持统一左侧 dock");
+assert.equal(Number.parseFloat(launchedPanel.style.left), 24, "首帧后仍从原位置继续布局");
 const reopenManager = createLaunchPanelManager();
-reopenManager.withReturnParent("generation-panel", () => reopenManager.open("child-panel"), {launchGeometry});
+reopenManager.withLaunchGeometry(launchGeometry, () => reopenManager.open("child-panel"));
 reopenManager.open("child-panel");
 reopenManager.releaseAnimationFrames();
-assert.equal(Object.hasOwn(reopenManager.panels.get("child-panel").panel.dataset, "launchSafeTop"), false, "旧 rAF 不得污染无 launch 的重开生命周期");
-assert.equal(Object.hasOwn(reopenManager.panels.get("child-panel").panel.dataset, "launchSafeTopPending"), false, "无 launch 重开必须同时清理 pending 标记");
+reopenManager.releaseAnimationFrames();
+assert.equal(reopenManager.panels.get("child-panel").panel.dataset.launchSafeTop, "8", "激活已经打开的窗口须释放旧安全带");
+assert.equal(Object.hasOwn(reopenManager.panels.get("child-panel").panel.dataset, "launchSafeTopPending"), false, "已有窗口首帧后必须清理 pending 标记");
 const normalPanel = fakePanel({hidden: false});
 launchManager.constrain(normalPanel, {top: 24});
 assert.equal(Object.hasOwn(normalPanel.dataset, "launchSafeTop"), false, "普通面板不得被写入 launchSafeTop");
@@ -233,12 +234,9 @@ function createLaunchPanelManager() {
       onClose() {}
     }]
   ]);
-  manager.openSequence = 0;
-  manager.returnParentContext = null;
+  manager.reflowFrame = 0;
   manager.launchGeometryContext = null;
-  manager.closeOtherMainPanels = () => manager.panels.get("generation-panel").panel.classList.add("hidden");
-  manager.resolvePanelCoexistence = () => {};
-  manager.startHeaderRefresh = () => {};
+  manager.placeNewPanel = () => {};
   manager.savePanelState = () => {};
   const applyPreferredPosition = manager.applyPreferredPosition.bind(manager);
   manager.preferredPositionCalls = 0;
