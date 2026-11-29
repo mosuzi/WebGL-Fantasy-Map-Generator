@@ -106,7 +106,7 @@ import {prepareMapFileIoWorkerPayload} from "./map-file-io-worker-client.js";
 import {MAP_FILE_IO_WORKER_OPERATIONS, MAP_FILE_IO_WORKER_TASK_TYPE} from "./map-file-io-worker-task.js";
 import {generatedHandoffDigest, materializeMapAdoptionHandoff} from "./map-adoption-handoff.js";
 import {gunzipWebfmgV3Bytes, isWebfmgV3Bytes} from "./webfmg-v3-container.js";
-import {applyMainThreadMapProjection} from "./main-thread-map-projection.js";
+import {applyMainThreadMapProjectionAsync} from "./main-thread-map-projection.js";
 import {normalizeMapForRuntimeAdoption} from "./map-runtime-adoption.js";
 import {
   validateWholeMapAdoptionDocument,
@@ -332,7 +332,7 @@ import {
 import {captureVisualThemeState, createSetUserVisualThemesCommand} from "./visual-theme-edit-commands.js";
 import {mergePersistedUserVisualThemes, persistUserVisualThemes} from "./visual-theme-storage.js";
 import {collectionAffected, objectAffected, systemAffected} from "./edit-command-effects.js";
-import {syncEditorStateSnapshot} from "../ui/vue/state-bridge.js";
+import {subscribeGlobalConfigPreferences, syncEditorStateSnapshot} from "../ui/vue/state-bridge.js";
 import {completeStartupLoading, failStartupLoading} from "../ui/startup-loading.js";
 import {browserMapSaveLoadingMessage} from "../ui/map-storage-user-copy.js";
 import {createRegenerationUserError, regenerationErrorMessage, regenerationLoadingMessage, regenerationLoadingState, regenerationResultMessage} from "../ui/regeneration-user-copy.js";
@@ -343,6 +343,7 @@ import HeightmapExportWorker from "./heightmap-export-worker.js?worker";
 import {GENERATION_WORKER_TASK} from "./generation-worker-task.js";
 import {getWebglGeneratorHealthMonitor} from "./health-monitor.js";
 import {createRuntimeOperationError, createRuntimeOperationManager} from "./runtime-operation.js";
+import {createMapStatePublication} from "./map-state-publication.js";
 import {createLatestDisplayIntentQueue, isSupersededDisplayIntent} from "./display-intent-queue.js";
 import {createDelayedOperationFeedback} from "./delayed-operation-feedback.js";
 import {MapSaveState, installMapSaveStatus} from "./map-save-state.js";
@@ -571,6 +572,11 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
   const panelManager = new PanelManager(documentRef, documentRef.querySelector(".map-stage"));
   const mapRevision = new MapRevisionTracker();
   let state = null;
+  const mapPublication = createMapStatePublication({
+    readCurrent: () => ({map: state.map, revision: mapRevision.getCoreSnapshot()}),
+    canPublish: () => !state?.runtimeOperationSnapshot?.busy && !state?.workerAtomicCommitGuard,
+    onError: error => healthMonitor?.record?.("map-state-projection-failed", {message: error?.message || String(error)}, "warning")
+  });
   const previewListObject = object => {
     const renderer = state?.renderer;
     const outline = renderer?.previewListObject(object);
@@ -587,11 +593,12 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
     }
   });
   const editHistory = new EditHistory({
-    onMutation: mutation => {
+    onMutation: (mutation, context) => {
       if (mutation.command?.domain !== "suitability") invalidateSuitabilityStats(state?.map);
       saveState.mutation(mutation);
-      const before = mapRevision.getSnapshot();
+      const before = mapRevision.getCoreSnapshot();
       const after = mapRevision.advance();
+      mapPublication.record(mutation, before, mapRevision.getCoreSnapshot(), context?.panelProjection);
       queueCommandMapReplicaPatch(state, mutation, before, after, {
         includeCompute: !state?.workerSessionMutationGuard
       });
@@ -600,10 +607,12 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
     onRestore: snapshot => {
       invalidateSuitabilityStats(state?.map);
       mapRevision.restoreSnapshot(snapshot);
+      mapPublication.restore(mapRevision.getCoreSnapshot());
       saveState.restorePosition(snapshot?.saveContent);
     }
   });
   state = {
+    mapPublication,
     options: {...DEFAULT_OPTIONS},
     brushRadii: normalizeSavedBrushRadii(),
     brushStrengths: normalizeSavedBrushStrengths(),
@@ -612,8 +621,8 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
     workerSessionMutationGuard: false,
     workerAtomicCommitGuard: false,
     pick: null,
-    selection: null,
-    editingObject: null,
+    get selection() { return this.selectionStore?.selection ?? null; },
+    get editingObject() { return this.selectionStore?.editingObject ?? null; },
     editHistory,
     mapRevision,
     saveState,
@@ -746,6 +755,22 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
   };
   let selectionStore = null;
   let runtimeActions = null;
+  mapPublication.subscribe(["*"], event => {
+    if (event.replaced) return;
+    const changes = event.changes.filter(change => change.panelProjection);
+    if (changes.some(change => change.panelProjection.full)) {
+      refreshPanelsForEdit(state, {derived: ["object-panels"]});
+      return;
+    }
+    for (const change of changes) refreshPanelsForEdit(state, change);
+  });
+  mapPublication.subscribe(["route-mesh", "river-mesh", "city-relocation", "object-index", "regeneration"], event => {
+    if (!event.replaced && event.changes.some(({domain, effects}) =>
+      domain === "regeneration" || effects?.derived?.some(tag => tag === "route-mesh" || tag === "river-mesh" || tag === "city-relocation")
+      || effects?.derived?.includes("object-index") && effects?.affected?.some(({kind}) => kind === OBJECT_KIND.CITY))) {
+      state.renderer?.invalidateHeightShoreProtection();
+    }
+  });
   // 城市表格可能在启动空闲期间提前挂载，所有列表订阅前必须已有同一个锁定会话。
   state.regenerationLockUiSession = installRegenerationLockUiSession(documentRef, {
     getMap: () => state.map,
@@ -760,7 +785,7 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
     if (state[group][id] === value) return;
     state[group] = {...state[group], [id]: value};
     if (state.map) state.map.display = {...state.map.display, [group]: state[group]};
-    state.saveStatusUi?.refresh();
+    saveState.invalidate();
   };
   const saveBrushRadius = (id, radius) => {
     saveBrushSetting("brushRadii", id, normalizeBrushRadius(id, radius));
@@ -2327,7 +2352,7 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
     onSetCultureBinding: (cultureId, target, value) => setCultureNamebaseBinding(state, documentRef, cultureId, target, value),
     onUndo: () => undoNamebaseEdit(state, documentRef),
     onRedo: () => redoNamebaseEdit(state, documentRef)
-  });
+  }, {mapPublication, readHistory: () => state.editHistory.getStats()});
   state.panels.namebase = namebasePanel;
   notesPanel = createNotesPanel(documentRef, panelManager, {
     listNotes: () => state.notesDomain?.list?.() || [],
@@ -2768,13 +2793,15 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
       }
     }
   });
-  selectionStore = new SelectionStore(({selection, editingObject}, metadata = null) => {
+  selectionStore = new SelectionStore(undefined, object => resolveObject(state.map, object));
+  state.selectionStore = selectionStore;
+  let previousSelection = null;
+  selectionStore.subscribe(({selection, editingObject}, metadata = null) => {
     const selectionStartedAt = performance.now();
-    const previousObject = state.selection?.object;
+    const previousObject = previousSelection?.object;
+    previousSelection = selection;
     const nextObject = selection?.object;
     const citySelectionSwitch = previousObject?.kind === OBJECT_KIND.CITY && nextObject?.kind === OBJECT_KIND.CITY;
-    state.selection = selection;
-    state.editingObject = editingObject;
     const activeRiverId = state.riverEdit.waypointRiverId;
     const selectedRiverId = selection?.object?.kind === OBJECT_KIND.RIVER ? Number(selection.object.id) : null;
     if (state.canvasToolModes.isActive(CANVAS_TOOL_MODE.RIVER_EDIT_WAYPOINT) && selectedRiverId !== activeRiverId) {
@@ -2813,8 +2840,7 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
       });
       if (state.cityEdit.selectionPerformanceSamples.length > 32) state.cityEdit.selectionPerformanceSamples.shift();
     }
-  }, object => resolveObject(state.map, object));
-  state.selectionStore = selectionStore;
+  });
   state.editRefreshScheduler = createEditRefreshScheduler({
     state,
     documentRef,
@@ -2839,6 +2865,15 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
     }
   });
   registerCanvasToolModes(state, documentRef, {stopObjectEditing});
+  state.canvasToolModes.subscribe((_active, transition) => {
+    const refresh = () => {
+      updateEditingInteractionLock(state, documentRef);
+      updateRuntimePanel(documentRef, state);
+      state.brushCursorPreview?.scheduleRefresh();
+    };
+    if (transition?.reason === "pointer-miss") documentRef.defaultView.requestAnimationFrame(refresh);
+    else refresh();
+  });
   state.brushCursorPreview = createBrushCursorPreview(canvas, state, documentRef);
   applyControlPreferencesToRenderer(documentRef, renderer);
   state.operationFeedback = createDelayedOperationFeedback(documentRef);
@@ -2846,21 +2881,26 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
     setLoading: state.operationFeedback.setRuntimeOperation,
     waitForPaint: () => yieldToBrowser(documentRef),
     beginHealthOperation: (name, detail) => healthMonitor?.beginOperation?.(name, detail),
-    recordHealth: (type, detail, severity) => healthMonitor?.record?.(type, detail, severity),
-    onStateChange: snapshot => {
-      state.runtimeOperationSnapshot = snapshot;
-      documentRef.dispatchEvent(new CustomEvent("webgl-generator-runtime-operation", {
-        detail: {
-          busy: Boolean(snapshot.busy),
-          name: String(snapshot.current?.name || ""),
-          message: String(snapshot.current?.message || "")
-        }
-      }));
-      if (snapshot.busy) state.viewPrewarmScheduler?.cancel("foreground-operation");
-      else scheduleGpuViewPrewarm(state, documentRef);
-      state.keyboardShortcuts?.refreshAvailability?.();
-      state.panels.oceanCurrent?.updateWorldRebuild?.(snapshot);
+    recordHealth: (type, detail, severity) => healthMonitor?.record?.(type, detail, severity)
+  });
+  state.runtimeOperationSnapshot = state.runtimeOperation.getSnapshot();
+  state.runtimeOperation.subscribe(snapshot => {
+    state.runtimeOperationSnapshot = snapshot;
+    documentRef.dispatchEvent(new CustomEvent("webgl-generator-runtime-operation", {
+      detail: {
+        busy: Boolean(snapshot.busy),
+        name: String(snapshot.current?.name || ""),
+        message: String(snapshot.current?.message || "")
+      }
+    }));
+    if (snapshot.busy) state.viewPrewarmScheduler?.cancel("foreground-operation");
+    else {
+      mapPublication.schedule();
+      scheduleGpuViewPrewarm(state, documentRef);
+      saveState.invalidate();
     }
+    state.keyboardShortcuts?.refreshAvailability?.();
+    state.panels.oceanCurrent?.updateWorldRebuild?.(snapshot);
   });
   state.mapWorkerCoordinator = createWorkerTaskCoordinator({
     createWorker: () => takePrewarmedComputeWorker(state),
@@ -2890,8 +2930,11 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
   });
   state.runtimeActions = runtimeActions;
   state.saveStatusUi = installMapSaveStatus(documentRef, saveState);
+  mapPublication.subscribe(["*"], () => saveState.invalidate());
+  subscribeGlobalConfigPreferences(preferences => JSON.stringify(preferences.units), () => saveState.invalidate());
   state.pngPresets = installPngPresets(documentRef, () => state.map);
   state.contentSearch = installMapContentSearch(documentRef, {
+    mapPublication,
     getMap: () => state.map,
     getBinding: () => mapRevision.getSnapshot(),
     canLocate: object => state.renderer.canLocateObject(object),
@@ -2936,6 +2979,7 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
         state.map.options = {...(state.map.options || {}), mapName};
         state.map.metadata = {...(state.map.metadata || {}), name: mapName};
       }
+      saveState.invalidate();
       state.panels.cloudStorage?.updateFilenamePreview?.();
       syncSaveFilenameTemplateUi(documentRef, state);
     },
@@ -4563,6 +4607,7 @@ function applyRuntimeVisualThemeState(state, documentRef, themeId, {force = fals
   else if (gpuResident) applied = state.renderer?.setVisualThemeGpuResident?.(id, {force});
   else applied = state.renderer?.setVisualTheme?.(id, {force});
   const finalize = () => {
+    state.saveState?.invalidate();
     syncLabelStylesUi(state, documentRef);
     updateRuntimePanel(documentRef, state);
   };
@@ -5326,6 +5371,7 @@ async function loadMapIntoRuntime(state, documentRef, map, {
         signal: operation?.signal || null,
         isCurrent,
         resetViewport: true,
+        prewarmStateLabels: true,
         rebuildPickingFromMap: true,
         deferOverlayLayout: true,
         requireDisplayIntent: true,
@@ -5537,6 +5583,7 @@ async function loadMapIntoRuntime(state, documentRef, map, {
   if (installFinalization.error) {
     state.healthMonitor?.record?.("map-adoption-finalize-failed", {message: installFinalization.error?.message || String(installFinalization.error)}, "warning");
   }
+  state.mapPublication.replace(state.mapRevision.getCoreSnapshot());
   } catch (error) {
     invalidatePendingMapAdoptionBindingOwner(state, "map-adoption-failed");
     if (workerAdoption?.session?.id && workerAdoption.session.committed !== true) {
@@ -5606,7 +5653,6 @@ function runtimeAfterMapLoadGroups(state, documentRef, restorePanels) {
     {id: "economy", run: () => updateEconomyPanel(state)},
     {id: "marker", run: () => updateMarkerPanel(state)},
     {id: "label-naming", run: () => updateLabelNamingPanel(state)},
-    {id: "namebase", run: () => updateNamebasePanel(state)},
     {id: "route", run: () => state.panels.route.update(state.map, state.selection, state.editHistory.getStats())},
     {id: "river", run: () => state.panels.river.update(state.map, state.selection, state.editHistory.getStats(), state.editingObject)},
     {id: "ocean-current", run: () => state.panels.oceanCurrent.update(state.map, state.editHistory.getStats())},
@@ -6423,7 +6469,7 @@ async function parseMapDocumentViaWorker(state, documentRef, input, {operation =
       const startedAt = currentLoadTraceTime(documentRef.defaultView || window);
       const payload = await unwrapPreparedMapImportInput(documentRef, canonicalInput);
       const document = await parseMapDocumentPayloadAsync(documentRef, payload, {budgetMs: 4, yieldToMain: () => yieldMapHandoffDecode(documentRef)});
-      applyMainThreadMapProjection(document.map);
+      await applyMainThreadMapProjectionAsync(document.map, {yieldToMain: () => yieldMapHandoffDecode(documentRef), signal: operation?.signal});
       canonicalDecodeMs = roundLoadTraceMs(currentLoadTraceTime(documentRef.defaultView || window) - startedAt);
       return document;
     });
@@ -9408,7 +9454,9 @@ function executeEditCommand(state, documentRef, command, options = {}) {
       if (noopStatus) setFileOperationStatus(documentRef, messageFromOption(noopStatus, command));
       return {executed: false, command, result: null, error: null};
     }
-    const executedCommand = measureHeightBrushCommitStage(options.performanceTrace, "historyExecute", () => state.editHistory.execute(command, context));
+    const panelProjection = options.refreshPanels === false ? null : {full: false};
+    const executedCommand = measureHeightBrushCommitStage(options.performanceTrace, "historyExecute", () =>
+      state.editHistory.execute(command, {...context, panelProjection}));
     const result = readEditCommandResult(executedCommand);
     const refresh = options.refresh || (command.effects?.derived?.includes("city-relocation") ? refreshCityRelocationAfterEdit : refreshAfterEdit);
     let highlightsChanged = false;
@@ -9423,8 +9471,9 @@ function executeEditCommand(state, documentRef, command, options = {}) {
       highlightsChanged = measureHeightBrushCommitStage(options.performanceTrace, "reconcileHighlights", () => reconcilePersistentObjectHighlights(state, documentRef, {refreshUi: false})).changed;
       measureHeightBrushCommitStage(options.performanceTrace, "refreshScheduler", () => refresh(state, executedCommand));
     }
-    if (options.refreshPanels !== false) {
-      measureHeightBrushCommitStage(options.performanceTrace, "refreshPanels", () => refreshPanelsForEdit(state, highlightsChanged ? {derived: ["object-panels"]} : executedCommand));
+    if (panelProjection) {
+      panelProjection.full = highlightsChanged;
+      if (!state.mapPublication) refreshPanelsForEdit(state, highlightsChanged ? {derived: ["object-panels"]} : executedCommand);
     }
     if (options.status) measureHeightBrushCommitStage(options.performanceTrace, "status", () => setFileOperationStatus(documentRef, messageFromOption(options.status, executedCommand)));
     return {executed: true, command: executedCommand, result, error: null};
@@ -9519,9 +9568,11 @@ export function executeHistoryCommand(state, documentRef, action, options = {}) 
       {message: `正在${verb}${pendingCommand.label || "重生成结果"}`}
     );
   }
+  const panelProjection = options.refreshPanels === false || pendingCommand?.domain === "grid-topology" ? null : {full: false};
+  const context = {map: state.map, panelProjection};
   const command = action === "redo"
-    ? state.editHistory.redo({map: state.map})
-    : state.editHistory.undo({map: state.map});
+    ? state.editHistory.redo(context)
+    : state.editHistory.undo(context);
   if (!command) {
     return {
       executed: false,
@@ -9546,10 +9597,11 @@ export function executeHistoryCommand(state, documentRef, action, options = {}) 
   state.selectionStore.batch(() => {
     if (command.domain === "state-topology") synchronizeStateTopologyHistoryUi(state, command, action);
     if (command.domain === "feature-topology") synchronizeFeatureTopologyHistoryUi(state, command, action);
-    reconcilePersistentObjectHighlights(state, documentRef, {refreshUi: false});
+    const changed = reconcilePersistentObjectHighlights(state, documentRef, {refreshUi: false}).changed;
+    if (panelProjection) panelProjection.full = changed;
     refresh(state, command);
   });
-  if (options.refreshPanels !== false) refreshPanelsForEdit(state, {derived: ["object-panels"]});
+  if (panelProjection && !state.mapPublication) refreshPanelsForEdit(state, command);
   if (command.effects?.derived?.includes("city-relocation")) scheduleCityPopulationPointRefresh(state, documentRef, state.map);
   options.afterRefresh?.(state, command);
   if (command.effects?.derived?.includes("labels")) syncLabelStylesUi(state, documentRef);
@@ -13589,18 +13641,24 @@ function refreshPanelsForEdit(state, commandOrEffects) {
     state.panels.city?.updateRelocationContext?.(state.map, state.selection, state.editHistory.getStats());
     return;
   }
-  if (!kinds.size && !derived.length) {
+  const domain = commandOrEffects?.domain;
+  if (!kinds.size && !derived.length && !SCOPED_MAP_PANEL_DOMAINS.has(domain)) {
     updateAllObjectPanels(state);
     return;
   }
-  if (derived.includes("object-panels")) {
+  if (derived.includes("object-panels") && !SCOPED_MAP_PANEL_DOMAINS.has(domain)) {
     updateAllObjectPanels(state);
     return;
   }
+  if (SCOPED_MAP_PANEL_DOMAINS.has(domain)) kinds.add(domain);
   for (const kind of kinds) {
     updatePanelForAffectedKind(state, kind);
   }
 }
+
+const SCOPED_MAP_PANEL_DOMAINS = new Set([
+  "namebase", "namebase-rule", "measurement", "marker", "note", "label", "label-style", "regeneration-locks"
+]);
 
 function updatePanelForAffectedKind(state, kind) {
   switch (kind) {
@@ -13624,6 +13682,9 @@ function updatePanelForAffectedKind(state, kind) {
       break;
     case OBJECT_KIND.CULTURE:
       updateCulturePanel(state);
+      updateStatePanel(state);
+      updateProvincePanel(state);
+      updateCityPanel(state);
       break;
     case OBJECT_KIND.RELIGION:
       updateReligionPanel(state);
@@ -13652,12 +13713,11 @@ function updatePanelForAffectedKind(state, kind) {
     case "note":
       updateNotesPanel(state);
       break;
+    case "label-style":
+      updateLabelNamingPanel(state);
+      break;
     case "measurement":
       updateMeasurementPanel(state);
-      break;
-    case "namebase":
-    case "namebase-binding":
-      updateNamebasePanel(state);
       break;
     default:
       break;
@@ -14420,7 +14480,10 @@ async function executeWorkerMapMutation(state, documentRef, mutation, operation 
         // finally 仅对无 deferred 的旧路径作便宜解冻，不能覆盖主事务错误。
       }
     }
-    if (atomicCommitGuarded) state.workerAtomicCommitGuard = false;
+    if (atomicCommitGuarded) {
+      state.workerAtomicCommitGuard = false;
+      state.mapPublication?.schedule();
+    }
     if (!workerSessionFinalized) state.workerTaskCoordinator.invalidateSession("worker-result-not-committed");
     if (!workerOperationSucceeded && state.map === committedMap) {
       restoreCityIconLayerStatistics(state.renderer, operationStartCityIconLayerStats);
@@ -17351,47 +17414,20 @@ function clearMarkerModeState(state) {
   updateMarkerPanel(state);
 }
 
-function enterCanvasToolMode(state, documentRef, modeId, context = {}) {
-  try {
-    return state.canvasToolModes.enter(modeId, context);
-  } finally {
-    updateEditingInteractionLock(state, documentRef);
-    updateRuntimePanel(documentRef, state);
-    state.brushCursorPreview?.scheduleRefresh();
-  }
+function enterCanvasToolMode(state, _documentRef, modeId, context = {}) {
+  return state.canvasToolModes.enter(modeId, context);
 }
 
-function cancelCanvasToolMode(state, documentRef, modeId, reason = "cancel") {
-  try {
-    return state.canvasToolModes.cancel(modeId, reason);
-  } finally {
-    updateEditingInteractionLock(state, documentRef);
-    updateRuntimePanel(documentRef, state);
-    state.brushCursorPreview?.scheduleRefresh();
-  }
+function cancelCanvasToolMode(state, _documentRef, modeId, reason = "cancel") {
+  return state.canvasToolModes.cancel(modeId, reason);
 }
 
-function cancelCanvasToolModeAfterPointerMiss(state, documentRef, modeId) {
-  try {
-    return state.canvasToolModes.cancel(modeId, "pointer-miss");
-  } finally {
-    const view = documentRef.defaultView || globalThis;
-    view.requestAnimationFrame(() => {
-      updateEditingInteractionLock(state, documentRef);
-      updateRuntimePanel(documentRef, state);
-      state.brushCursorPreview?.scheduleRefresh();
-    });
-  }
+function cancelCanvasToolModeAfterPointerMiss(state, _documentRef, modeId) {
+  return state.canvasToolModes.cancel(modeId, "pointer-miss");
 }
 
-function completeCanvasToolMode(state, documentRef, modeId, detail = {}) {
-  try {
-    return state.canvasToolModes.complete(modeId, detail);
-  } finally {
-    updateEditingInteractionLock(state, documentRef);
-    updateRuntimePanel(documentRef, state);
-    state.brushCursorPreview?.scheduleRefresh();
-  }
+function completeCanvasToolMode(state, _documentRef, modeId, detail = {}) {
+  return state.canvasToolModes.complete(modeId, detail);
 }
 
 function rollbackCanvasToolStroke(state, kind) {
@@ -19809,7 +19845,8 @@ function applyPendingHeightBrush(state, documentRef, final, draw) {
         }
       }
     }
-    if (batch.size) preparing = state.renderer.prepareHeightBrushShore?.([...batch.keys()]);
+    if (batch.size) preparing = state.renderer.prepareHeightBrushShore?.([...batch.keys()],
+      () => state.map === map && state.heightEdit.activeStroke === stroke);
   } finally {
     for (const change of batch.values()) heights[change.gridCell] = change.previous;
   }
@@ -19825,12 +19862,16 @@ function applyPendingHeightBrush(state, documentRef, final, draw) {
       state.editRefreshScheduler.run({...EDIT_REFRESH_PRESETS.HEIGHT_BRUSH_PREVIEW, render: "none", changedGridCells});
       if (redraw) state.renderer.draw({updateOverlay: false, checkGlError: false});
     };
-    const publish = install => {
-      if (state.map !== map || state.heightEdit.activeStroke !== stroke) return false;
-      install?.();
-      paint(batch.values(), cells, draw);
-      if (!final) updatePickPanel(documentRef, state);
-      return true;
+    const publish = prepared => {
+      try {
+        if (state.map !== map || state.heightEdit.activeStroke !== stroke) return false;
+        prepared?.accept();
+        paint(batch.values(), cells, draw);
+        if (!final) updatePickPanel(documentRef, state);
+        return true;
+      } finally {
+        prepared?.discard?.();
+      }
     };
     if (!preparing) return publish();
     // 不跨海平面的格子先着色。其余格子的高度、岸线和填色在同一帧发布。
@@ -20637,7 +20678,6 @@ function updateAllObjectPanels(state) {
   updateMilitaryPanel(state);
   updateMarkerPanel(state);
   updateLabelNamingPanel(state);
-  updateNamebasePanel(state);
   updateRoutePanel(state);
   updateRiverPanel(state);
   updateOceanCurrentPanel(state);
@@ -20657,10 +20697,6 @@ function updateZonePanel(state) {
 
 function updateMeasurementPanel(state) {
   if (isPanelOpen(state.panels.measurement)) state.panels.measurement?.update(state.map, state.editHistory.getStats());
-}
-
-function updateNamebasePanel(state) {
-  if (isPanelOpen(state.panels.namebase)) state.panels.namebase?.update(state.map, state.editHistory.getStats());
 }
 
 function updateRoutePanel(state) {
