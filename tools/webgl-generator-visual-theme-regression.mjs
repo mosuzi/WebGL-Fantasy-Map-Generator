@@ -4,6 +4,8 @@ import {readFile} from "node:fs/promises";
 
 import {generatePlaceholderMap} from "../app/webgl-generator/src/generator/index.js";
 import {colorForCell, colorForHeight} from "../app/webgl-generator/src/renderer/color-modes.js";
+import {buildCellAttributeSnapshot} from "../app/webgl-generator/src/renderer/cell-attribute-store.js";
+import {pickPoliticalObject} from "../app/webgl-generator/src/renderer/picking.js";
 import {
   DEFAULT_HEIGHT_RAMP,
   createUserVisualThemeDocument,
@@ -52,6 +54,17 @@ const unassignedMap = {
     religion: [0, -1, 0], region: [-1, undefined, -1], pop: [0, 0, 0]}}
 };
 const ancientTheme = resolveVisualTheme("ancient");
+const staleOwnerMap = {
+  ...unassignedMap,
+  metadata: {},
+  grid: {cells: {...unassignedMap.grid.cells, h: [25, 25, 25], culture: [1, 2, 3], religion: [1, 2, 3]}},
+  society: Object.fromEntries(["cultures", "religions"].map(mode => [
+    mode, [null, {i: 1, removed: true, color: "#5d30bc"}, null, {i: 3, color: "#5d30bc"}]
+  ]))
+};
+const {identities: staleIdentities} = buildCellAttributeSnapshot(staleOwnerMap);
+assert.deepEqual([staleIdentities[2], staleIdentities[3], staleIdentities[6], staleIdentities[7]], [1, 1, 1, 1]);
+assert.deepEqual([staleIdentities[10], staleIdentities[11]], [4, 4]);
 for (const [visualTheme, expected] of [
   [resolveVisualTheme("default"), [1, 1, 1, 1]],
   [ancientTheme, ancientTheme.canvas.background],
@@ -61,6 +74,14 @@ for (const [visualTheme, expected] of [
     assert.deepEqual(colorForCell(0, unassignedMap, mode, {visualTheme}), expected, `${mode} 的空白陆格没有使用主题底色`);
     assert.deepEqual(colorForCell(1, unassignedMap, mode, {visualTheme}), expected, `${mode} 的缺失归属没有使用主题底色`);
     assert.deepEqual(colorForCell(2, unassignedMap, mode, {visualTheme}), visualTheme.water.fill);
+  }
+  for (const mode of ["cultures", "religions"]) {
+    for (const gridCell of [0, 1]) {
+      assert.deepEqual(colorForCell(gridCell, staleOwnerMap, mode, {visualTheme}), expected);
+      assert.equal(pickPoliticalObject(staleOwnerMap, {gridCell, featureLand: true}, mode), null);
+    }
+    assert.notDeepEqual(colorForCell(2, staleOwnerMap, mode, {visualTheme}), expected);
+    assert.equal(pickPoliticalObject(staleOwnerMap, {gridCell: 2, featureLand: true}, mode)?.id, 3);
   }
 }
 unassignedMap.grid.cells.region[0] = 0;

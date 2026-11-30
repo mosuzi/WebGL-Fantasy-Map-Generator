@@ -14,6 +14,12 @@ export function unassignedLandColor(theme) {
   return theme?.land?.fill || (isAncientTheme(theme) ? theme.canvas?.background : null) || DEFAULT_UNASSIGNED_LAND;
 }
 
+export function visibleSocialOwnerId(value, entries) {
+  const id = Number(value) || 0;
+  const owner = entries?.[id];
+  return id > 0 && (!owner || owner.removed) ? 0 : id;
+}
+
 export function colorForCell(cellIndex, map, colorMode, viewOptions = {}) {
   if (colorMode === "terrain") {
     const id = terrainClassAt(map.grid, cellIndex);
@@ -27,8 +33,8 @@ export function colorForCell(cellIndex, map, colorMode, viewOptions = {}) {
   if (colorMode === "biomes") return colorForBiome(map.grid.cells.biome[cellIndex], map);
   const ownershipField = OWNERSHIP_FIELDS[colorMode];
   if (ownershipField && !(map.grid.cells[ownershipField]?.[cellIndex] > 0)) return unassignedLandColor(viewOptions.visualTheme);
-  if (colorMode === "cultures") return colorForCulture(map.grid.cells.culture[cellIndex], map);
-  if (colorMode === "religions") return colorForReligion(map.grid.cells.religion[cellIndex], map);
+  if (colorMode === "cultures") return colorForSocialOwner(map.society?.cultures, map.grid.cells.culture[cellIndex], 0.31, viewOptions.visualTheme);
+  if (colorMode === "religions") return colorForSocialOwner(map.society?.religions, map.grid.cells.religion[cellIndex], 0.63, viewOptions.visualTheme);
   if (colorMode === "diplomacy") return colorForDiplomacy(map.grid.cells.state[cellIndex], map, viewOptions);
   if (colorMode === "governments") return colorForGovernment(map.grid.cells.state[cellIndex], map);
   if (colorMode === "states") return colorForState(map.grid.cells.state[cellIndex], map);
@@ -126,12 +132,10 @@ export const GOVERNMENT_FAMILY_LEGEND = Object.freeze({
   unknown: {label: "未归类", color: "#b4b9b4"}
 });
 
-function colorForCulture(cultureId, map) {
-  return hexToRgba(map.society.cultures[cultureId]?.color) || indexedColor(cultureId, 0.31);
-}
-
-function colorForReligion(religionId, map) {
-  return hexToRgba(map.society.religions[religionId]?.color) || indexedColor(religionId, 0.63);
+function colorForSocialOwner(entries, id, offset, theme) {
+  const owner = entries?.[id];
+  if (!owner || owner.removed) return unassignedLandColor(theme);
+  return hexToRgba(owner.color) || indexedColor(id, offset);
 }
 
 export function colorForProvince(provinceId, map) {

@@ -5,6 +5,7 @@ import {resolveBiomeDescriptor} from "../generator/biome-registry.js";
 import {isSharedCubicCurve, sampleCentripetalCatmullRom} from "../geometry/cubic-path.js";
 import {routeVisualPath, ROUTE_CURVE_MAX_OFFSET, ROUTE_VISUAL_MAX_OFFSET} from "../geometry/route-visual-path.js";
 import {markerPresentationRecords} from "../domains/markers/presentation.js";
+import {visibleSocialOwnerId} from "./color-modes.js";
 
 export const CITY_PICK_RADIUS_CSS_PX = 18;
 export const OBJECT_PICKING_COMPONENTS = Object.freeze(["cities", "markers", "military", "routeSegments", "riverSegments"]);
@@ -506,7 +507,7 @@ function buildProvinceObject(map, gridCell) {
 function buildCultureObject(map, gridCell) {
   const id = map.grid.cells.culture[gridCell];
   const culture = map.society.cultures[id];
-  if (!culture || !culture.i) return null;
+  if (!culture?.i || culture.removed) return null;
   return {
     kind: "culture",
     id,
@@ -522,7 +523,7 @@ function buildCultureObject(map, gridCell) {
 function buildReligionObject(map, gridCell) {
   const id = map.grid.cells.religion[gridCell];
   const religion = map.society.religions[id];
-  if (!religion || !religion.i) return null;
+  if (!religion?.i || religion.removed) return null;
   return {
     kind: "religion",
     id,
@@ -624,8 +625,8 @@ function buildPickResult(map, gridCell, worldX, worldY, candidates) {
   const gridBiomeId = Number(map.grid.cells.biome[gridCell]) || 0;
   const gridBiome = resolveBiomeDescriptor(gridBiomeId, map.climate?.biomes);
   const packBiome = packBiomeId === null ? null : resolveBiomeDescriptor(packBiomeId, map.climate?.biomes);
-  const cultureId = Number(map.grid.cells.culture?.[gridCell]) || 0;
-  const religionId = Number(map.grid.cells.religion?.[gridCell]) || 0;
+  const cultureId = visibleSocialOwnerId(map.grid.cells.culture?.[gridCell], map.society.cultures);
+  const religionId = visibleSocialOwnerId(map.grid.cells.religion?.[gridCell], map.society.religions);
   const stateId = Number(map.grid.cells.state?.[gridCell]) || 0;
   const provinceId = Number(map.grid.cells.province?.[gridCell]) || 0;
   const regionId = Number(map.grid.cells.region?.[gridCell]) || 0;

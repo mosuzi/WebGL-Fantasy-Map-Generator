@@ -1,5 +1,5 @@
 import {terrainClassAt} from "./terrain-classes.js";
-import {colorForCell, isLandCell} from "./color-modes.js";
+import {colorForCell, isLandCell, visibleSocialOwnerId} from "./color-modes.js";
 
 export const CELL_ATTRIBUTE_CHANNELS = 4;
 export const CELL_ATTRIBUTE_PALETTE_MODES = Object.freeze([
@@ -260,7 +260,8 @@ function writeCellAttributes(map, cell, identities, terrain, numeric, offset) {
   const cells = map.grid.cells;
   identities.set([
     encodeSignedId(cells.state?.[cell]), encodeSignedId(cells.province?.[cell]),
-    encodeSignedId(cells.culture?.[cell]), encodeSignedId(cells.religion?.[cell])
+    encodeSignedId(visibleSocialOwnerId(cells.culture?.[cell], map.society?.cultures)),
+    encodeSignedId(visibleSocialOwnerId(cells.religion?.[cell], map.society?.religions))
   ], offset);
   const feature = Number(cells.f?.[cell]);
   const land = isLandCell(cell, map);
