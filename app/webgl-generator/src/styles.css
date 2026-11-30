@@ -7738,8 +7738,10 @@ input.ui-switch-native {
   gap: 6px;
 }
 
-.namebase-culture-select {
-  max-width: 280px;
+.namebase-culture-binding-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: 8px 18px;
 }
 
 .namebase-binding-select {

@@ -1,6 +1,6 @@
 <template>
   <div :class="['ui-select-field', className, {'is-disabled': disabled, 'is-open': open}]">
-    <span :id="labelId" class="ui-select-label">{{ label }}</span>
+    <span class="ui-select-label">{{ label }}</span>
     <span ref="root" class="ui-select-shell">
       <select
         :id="inputId || null"
@@ -27,7 +27,7 @@
         :placeholder="'请选择'"
         :teleported="true"
         popper-class="ui-select-popper"
-        :aria-labelledby="labelId"
+        :aria-label="label"
         @update:model-value="commitValue"
         @visible-change="open = $event"
       >
@@ -81,8 +81,6 @@ const emit = defineEmits(["update:modelValue", "change"]);
 const root = ref(null);
 const open = ref(false);
 const currentValue = ref(normalizeValue(props.modelValue));
-const instanceId = `ui-select-${Math.random().toString(36).slice(2, 10)}`;
-const labelId = `${instanceId}-label`;
 
 watch(() => props.modelValue, next => {
   currentValue.value = normalizeValue(next);

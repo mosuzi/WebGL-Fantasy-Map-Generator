@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {createChineseNameGenerator, getBuiltinNamebaseSummaries, isUnsuitableGeneratedStateName} from "../app/webgl-generator/src/generator/names.js";
 import {copyBuiltinNamebaseToUser, createNamebaseDocument, createNamebaseGeneratedExamples, createLegacyNamebaseText, importNamebaseDocument, parseNamebaseDocument} from "../app/webgl-generator/src/generator/namebase-store.js";
+import {createSetNamebaseBindingCommand} from "../app/webgl-generator/src/runtime/namebase-edit-commands.js";
 
 const rows = getBuiltinNamebaseSummaries({includeSource: true}).filter(row => row.category === "世界地名");
 const byId = new Map(rows.map(row => [row.id, row]));
@@ -86,4 +87,26 @@ const byCulture = createChineseNameGenerator("文化优先", {namebases: {bindin
 }}});
 assert.match(byCulture.makePlaceName({id: 1, cultureId: 7}), /^\p{Script=Hangul}+$/u);
 assert.match(byCulture.makePlaceName({id: 1, cultureId: 8}), /^\p{Script=Han}+$/u);
+
+const context = {map: {namebases: {bases: [], bindings: {
+  global: {place: "world-korean-zh"},
+  cultures: {7: {place: "world-korean-native"}, 8: {hydro: "world-swahili-zh"}}
+}}}};
+const before = structuredClone(context.map.namebases);
+const incompatible = getBuiltinNamebaseSummaries().find(row => row.kind === "hydro");
+assert.ok(incompatible);
+const rejected = createSetNamebaseBindingCommand(targets, incompatible.id, {cultureId: "7"});
+assert.throws(() => rejected.apply(context), /适用于所有目标/);
+assert.deepEqual(context.map.namebases, before);
+const bulk = createSetNamebaseBindingCommand(targets, "world-japanese-native", {cultureId: "7"});
+assert.equal(bulk.isNoop(context), false);
+bulk.apply(context);
+assert.equal(bulk.isNoop(context), true);
+assert.deepEqual(context.map.namebases.bindings, {global: before.bindings.global,
+  cultures: {...before.bindings.cultures, 7: Object.fromEntries(targets.map(key => [key, "world-japanese-native"]))}});
+const after = structuredClone(context.map.namebases);
+bulk.revert(context);
+assert.deepEqual(context.map.namebases, before);
+bulk.apply(context);
+assert.deepEqual(context.map.namebases, after);
 console.log(`${rows.length} 个词库，${localRows.reduce((sum, row) => sum + row.samples, 0)} 对名称，全量双写法、预览、五类绑定与导出回读通过。`);

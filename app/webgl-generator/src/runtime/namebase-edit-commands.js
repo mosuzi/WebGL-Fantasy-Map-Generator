@@ -1,4 +1,4 @@
-import {clearUserNamebases, copyBuiltinNamebaseToUser, createNamebaseImportPreview, createUserNamebase, deleteUserNamebase, importNamebaseDocument, NAMEBASE_BINDING_TARGETS, renameUserNamebase, setNamebaseBinding, updateUserNamebaseOptions, updateUserNamebaseSource} from "../generator/namebase-store.js";
+import {clearUserNamebases, copyBuiltinNamebaseToUser, createNamebaseImportPreview, createUserNamebase, deleteUserNamebase, importNamebaseDocument, NAMEBASE_BINDING_TARGETS, renameUserNamebase, setNamebaseBindings, updateUserNamebaseOptions, updateUserNamebaseSource} from "../generator/namebase-store.js";
 import {newObjectAffected, objectAffected, systemAffected} from "./edit-command-effects.js";
 
 const NAMEBASE_EDIT_EFFECTS = Object.freeze({
@@ -25,23 +25,24 @@ export function createImportNamebasesCommand(document, {filename = "", mode = "a
 }
 
 export function createSetNamebaseBindingCommand(target, value, {cultureId = "", label = "设置名称库绑定"} = {}) {
-  const targetKey = String(target || "").trim();
+  const targetKeys = (Array.isArray(target) ? target : [target]).map(key => String(key || "").trim());
   const nextValue = String(value || "").trim();
   const cultureKey = String(cultureId || "").trim();
-  const targetLabel = NAMEBASE_BINDING_TARGETS.find(item => item.key === targetKey)?.label || targetKey;
+  const [targetKey] = targetKeys;
+  const targetLabel = targetKeys.length > 1 ? "五项命名"
+    : NAMEBASE_BINDING_TARGETS.find(item => item.key === targetKey)?.label || targetKey;
+  const scopeKey = cultureKey ? `culture:${cultureKey}` : "global";
   const scopeLabel = cultureKey ? `文化 #${cultureKey}` : "全局";
   return createNamebaseStoreCommand({
     label: `${label} ${scopeLabel}${targetLabel}`,
-    affected: systemAffected("namebase-binding", [{kind: "namebase-binding", id: `${cultureKey ? `culture:${cultureKey}` : "global"}:${targetKey}`}]),
+    affected: systemAffected("namebase-binding", targetKeys.map(key => ({kind: "namebase-binding", id: `${scopeKey}:${key}`}))),
     applyEdit(map) {
-      return setNamebaseBinding(map, targetKey, nextValue, {cultureId: cultureKey});
+      return setNamebaseBindings(map, targetKeys, nextValue, {cultureId: cultureKey});
     },
     isNoop(map) {
       const bindings = map?.namebases?.bindings || {};
-      const current = cultureKey
-        ? bindings.cultures?.[cultureKey]?.[targetKey]
-        : bindings.global?.[targetKey];
-      return String(current || "").trim() === nextValue;
+      const current = cultureKey ? bindings.cultures?.[cultureKey] : bindings.global;
+      return targetKeys.every(key => String(current?.[key] || "").trim() === nextValue);
     }
   });
 }

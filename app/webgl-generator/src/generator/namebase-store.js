@@ -12,6 +12,18 @@ export const NAMEBASE_BINDING_TARGETS = Object.freeze([
   {key: "religion", label: "宗教"}
 ]);
 
+const NAMEBASE_BINDING_KINDS = Object.freeze({
+  stateRoot: new Set(["state-root", "generic"]),
+  place: new Set(["place", "place-part", "generic"]),
+  hydro: new Set(["hydro", "generic"]),
+  culture: new Set(["culture", "place", "place-part", "generic"]),
+  religion: new Set(["religion", "culture", "place", "place-part", "generic"])
+});
+
+export function namebaseSupportsBinding(kind, target) {
+  return NAMEBASE_BINDING_KINDS[target]?.has(String(kind || "").trim()) ?? false;
+}
+
 export function createNamebaseDocument(map = null, {includeUser = true, baseIds = null} = {}) {
   const selectedIds = normalizeNamebaseExportIds(baseIds);
   const builtinBases = getBuiltinNamebaseSummaries({includeSource: true}).map(row => ({
@@ -320,7 +332,6 @@ export function updateUserNamebaseOptions(map, id, options = {}) {
 }
 
 export function getNamebaseSummariesForMap(map, options = {}) {
-  const bindingStatus = getNamebaseBindingStatus(map);
   const builtinRows = getBuiltinNamebaseSummaries(options).map(row => ({
     ...row,
     builtin: true,
@@ -331,43 +342,60 @@ export function getNamebaseSummariesForMap(map, options = {}) {
     builtin: false,
     origin: base.origin || "导入"
   }));
-  return [...builtinRows, ...customRows].map((row, index) => {
-    const usage = bindingStatus.usageById[row.id] || [];
-    return {
-      ...row,
-      index,
-      bindingUsageCount: usage.length,
-      bindingUsageLabel: usage.length ? usage.map(item => item.label).join("、") : "未绑定"
-    };
-  });
+  const rows = [...builtinRows, ...customRows];
+  const bindingStatus = getNamebaseBindingStatus(map, {summaries: rows});
+  return rows.map((row, index) => withNamebaseBindingUsage({...row, index}, bindingStatus));
+}
+
+export function withNamebaseBindingUsage(row, bindingStatus) {
+  const usage = bindingStatus.usageById[row.id] || [];
+  const label = usage.length ? usage.map(item => item.label).join("、") : "未绑定";
+  if (row.bindingUsageCount === usage.length && row.bindingUsageLabel === label) return row;
+  return {...row, bindingUsageCount: usage.length, bindingUsageLabel: label};
 }
 
 export function getNamebaseBindings(map) {
   return normalizeNamebaseBindings(map?.namebases?.bindings);
 }
 
-export function setNamebaseBinding(map, target, value, {cultureId = ""} = {}) {
+export function setNamebaseBinding(map, target, value, options) {
+  return setNamebaseBindings(map, [target], value, options);
+}
+
+export function setNamebaseBindings(map, targets, value, {cultureId = ""} = {}) {
   if (!map) throw new Error("当前没有可设置名称库绑定的地图");
-  const store = ensureNamebaseStore(map);
-  const targetKey = String(target || "").trim();
-  if (!NAMEBASE_BINDING_TARGETS.some(item => item.key === targetKey)) throw new Error(`未知名称库绑定目标：${targetKey}`);
+  const targetKeys = targets.map(target => String(target || "").trim());
+  for (const key of targetKeys) {
+    if (!NAMEBASE_BINDING_TARGETS.some(item => item.key === key)) throw new Error(`未知名称库绑定目标：${key}`);
+  }
   const bindingValue = String(value || "").trim();
+  if (targetKeys.length > 1 && bindingValue) {
+    const base = map.namebases?.bases?.find(base => base?.id === bindingValue)
+      || getBuiltinNamebaseSummaries().find(base => base.id === bindingValue);
+    if (!base || !targetKeys.every(key => namebaseSupportsBinding(base.kind || "generic", key))) {
+      throw new Error("请选择适用于所有目标的名称库");
+    }
+  }
+
+  const store = ensureNamebaseStore(map);
+  let bindings;
   if (cultureId !== "") {
     const cultureKey = String(cultureId);
     if (!store.bindings.cultures || typeof store.bindings.cultures !== "object") store.bindings.cultures = {};
     if (!store.bindings.cultures[cultureKey] || typeof store.bindings.cultures[cultureKey] !== "object") store.bindings.cultures[cultureKey] = {};
-    store.bindings.cultures[cultureKey][targetKey] = bindingValue;
+    bindings = store.bindings.cultures[cultureKey];
   } else {
     if (!store.bindings.global || typeof store.bindings.global !== "object") store.bindings.global = {};
-    store.bindings.global[targetKey] = bindingValue;
+    bindings = store.bindings.global;
   }
+  for (const key of targetKeys) bindings[key] = bindingValue;
   updateNamebaseMetadata(store);
   return getNamebaseBindingStatus(map);
 }
 
-export function getNamebaseBindingStatus(map) {
+export function getNamebaseBindingStatus(map, {summaries = null} = {}) {
   const bindings = getNamebaseBindings(map);
-  const rows = [
+  const rows = summaries || [
     ...getBuiltinNamebaseSummaries({includeSource: false}),
     ...(map?.namebases?.bases || []).map(base => summarizeNamebaseSource(base, {includeSource: false}))
   ];

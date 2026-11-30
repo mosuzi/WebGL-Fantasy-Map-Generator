@@ -1,5 +1,5 @@
 import {shallowReactive} from "vue";
-import {getNamebaseBindingStatus, getNamebaseSummariesForMap} from "../../generator/namebase-store.js";
+import {getNamebaseBindingStatus, getNamebaseSummariesForMap, withNamebaseBindingUsage} from "../../generator/namebase-store.js";
 import {projectCultureDirectory} from "../../runtime/culture-directory.js";
 import {createLazyVuePanel} from "./lazy-vue-panel.js";
 import {readPanelListPreferences, updatePanelListPreferences} from "../panel-list-preferences.js";
@@ -118,6 +118,7 @@ export function createNamebasePanel(documentRef, manager, callbacks = {}, {mapPu
     onClearUser: () => callbacks.onClearUser?.(),
     onSetGlobalBinding: (target, value) => callbacks.onSetGlobalBinding?.(target, value),
     onSetCultureBinding: (cultureId, target, value) => callbacks.onSetCultureBinding?.(cultureId, target, value),
+    onSetAllCultureBindings: (cultureId, value) => callbacks.onSetAllCultureBindings?.(cultureId, value),
     onUndo: () => callbacks.onUndo?.(),
     onRedo: () => callbacks.onRedo?.()
   };
@@ -156,10 +157,21 @@ export function createNamebasePanel(documentRef, manager, callbacks = {}, {mapPu
     setMap(map);
     panelState.cultures = projectCultureDirectory(map, panelState.cultures);
   });
-  const stopNamebases = mapPublication?.subscribe(["namebase", "namebase-rule", "namebase-binding"], ({map}) => {
+  const stopNamebases = mapPublication?.subscribe(["namebase", "namebase-rule", "namebase-binding"], ({map, replaced, changes}) => {
     setMap(map);
+    const bindingOnly = !replaced && !summariesDirty && changes.every(({domain, effects}) =>
+      domain === "namebase" && effects?.affected?.some(({kind, id}) => kind === "derived-system" && id === "namebase-binding"));
     invalidateSummaries();
-    if (panelState.open) refreshSummariesIfNeeded();
+    if (!panelState.open) return;
+    if (bindingOnly) {
+      const status = getNamebaseBindingStatus(map, {summaries: panelState.summaries});
+      panelState.bindingStatus = status;
+      panelState.summaries = panelState.summaries.map(row => withNamebaseBindingUsage(row, status));
+      summariesDirty = false;
+      panelState.version++;
+      return;
+    }
+    refreshSummariesIfNeeded();
   });
   const stopHistory = mapPublication?.subscribe(["*"], () => {
     if (panelState.open) panelState.history = readHistory?.() || null;
@@ -215,7 +227,7 @@ export function createNamebasePanel(documentRef, manager, callbacks = {}, {mapPu
 
 function refreshSummaries(panelState) {
   panelState.summaries = getNamebaseSummariesForMap(panelState.map, {includeSource: true});
-  panelState.bindingStatus = getNamebaseBindingStatus(panelState.map);
+  panelState.bindingStatus = getNamebaseBindingStatus(panelState.map, {summaries: panelState.summaries});
   if (!panelState.selectedNamebaseId || !panelState.summaries.some(row => row.id === panelState.selectedNamebaseId)) {
     panelState.selectedNamebaseId = panelState.summaries[0]?.id || null;
   }

@@ -2356,6 +2356,10 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
     onClearUser: () => clearImportedNamebases(state, documentRef),
     onSetGlobalBinding: (target, value) => setGlobalNamebaseBinding(state, documentRef, target, value),
     onSetCultureBinding: (cultureId, target, value) => setCultureNamebaseBinding(state, documentRef, cultureId, target, value),
+    onSetAllCultureBindings: (cultureId, value) => {
+      const targets = NAMEBASE_BINDING_TARGETS.map(({key}) => key);
+      return setCultureNamebaseBinding(state, documentRef, cultureId, targets, value);
+    },
     onUndo: () => undoNamebaseEdit(state, documentRef),
     onRedo: () => redoNamebaseEdit(state, documentRef)
   }, {mapPublication, readHistory: () => state.editHistory.getStats()});
@@ -6892,8 +6896,10 @@ function setCultureNamebaseBinding(state, documentRef, cultureId, target, value)
     assertMapAvailable(state);
     const cultureKey = String(cultureId || "").trim();
     if (!cultureKey) throw new Error("请先选择文化");
-    const targetLabel = NAMEBASE_BINDING_TARGETS.find(item => item.key === target)?.label || target;
     const culture = state.map.pack?.cultures?.[cultureKey] || state.map.society?.cultures?.[cultureKey] || null;
+    const allTargets = Array.isArray(target);
+    if (allTargets && (!culture || culture.removed || cultureKey === "0")) throw new Error("请先选择有效文化");
+    const targetLabel = allTargets ? "五项命名" : NAMEBASE_BINDING_TARGETS.find(item => item.key === target)?.label || target;
     const cultureLabel = culture?.name || culture?.root || `文化 #${cultureKey}`;
     const sourceLabel = String(value || "").trim() || "内置策略";
     const command = createSetNamebaseBindingCommand(target, value, {cultureId: cultureKey});

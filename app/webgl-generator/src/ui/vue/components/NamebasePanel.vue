@@ -30,14 +30,24 @@
       <strong>文化绑定</strong>
       <span>覆盖指定文化的后续国家、城镇、水文、文化和宗教命名。</span>
     </div>
-    <UiSelectField
-      class-name="namebase-culture-select"
-      input-id="namebase-binding-culture"
-      label="文化"
-      :model-value="selectedCultureId"
-      :options="cultureOptions"
-      @update:model-value="value => selectedCultureId = value"
-    />
+    <div class="namebase-culture-binding-controls">
+      <UiSelectField
+        input-id="namebase-binding-culture"
+        label="文化"
+        :model-value="selectedCultureId"
+        :options="cultureOptions"
+        @update:model-value="value => selectedCultureId = value"
+      />
+      <UiSelectField
+        :key="bulkBindingReset"
+        input-id="namebase-culture-binding-all"
+        label="五项统一绑定"
+        :model-value="bulkBindingValue"
+        :options="bulkBindingOptions"
+        :disabled="!selectedCultureId || !bulkBindingOptions.length"
+        @update:model-value="setAllCultureBindings"
+      />
+    </div>
     <div class="namebase-binding-fields">
       <UiSelectField
         v-for="target in globalBindingTargets"
@@ -180,7 +190,7 @@ import {CopyDocument, Delete, Plus, RefreshLeft} from "@element-plus/icons-vue";
 import {useObjectLabel} from "../composables/use-object-label.js";
 const objectLabel = useObjectLabel();
 import {computed, ref, watch} from "vue";
-import {createNamebaseGeneratedExamples} from "../../../generator/namebase-store.js";
+import {createNamebaseGeneratedExamples, NAMEBASE_BINDING_TARGETS, namebaseSupportsBinding} from "../../../generator/namebase-store.js";
 import {formatListCount, formatNumber as formatDisplayNumber} from "../../display-units.js";
 import {findByObjectId} from "../../object-id.js";
 import UiButton from "./base/UiButton.vue";
@@ -228,20 +238,7 @@ const importModeOptions = Object.freeze([
   {value: "append", label: "追加到用户库"},
   {value: "replace", label: "替换用户库"}
 ]);
-const globalBindingTargets = Object.freeze([
-  {key: "stateRoot", label: "国家根名"},
-  {key: "place", label: "地名"},
-  {key: "hydro", label: "水文"},
-  {key: "culture", label: "文化"},
-  {key: "religion", label: "宗教"}
-]);
-const bindingCompatibleKinds = Object.freeze({
-  stateRoot: new Set(["state-root", "generic"]),
-  place: new Set(["place", "place-part", "generic"]),
-  hydro: new Set(["hydro", "generic"]),
-  culture: new Set(["culture", "place", "place-part", "generic"]),
-  religion: new Set(["religion", "culture", "place", "place-part", "generic"])
-});
+const globalBindingTargets = NAMEBASE_BINDING_TARGETS;
 
 const columns = Object.freeze([
   {key: "category", label: "分类", width: 76},
@@ -305,6 +302,16 @@ const cultureOptions = computed(() => cultures.value.length
 );
 const selectedCultureId = ref("");
 const selectedCultureBindings = computed(() => cultureBindings.value[String(selectedCultureId.value)] || {});
+const bulkBindingReset = ref(0);
+const bulkBindingOptions = computed(() => rows.value
+  .filter(row => globalBindingTargets.every(({key}) => namebaseSupportsBinding(row.kind, key)))
+  .map(row => ({value: row.id, label: `${row.name}（${row.origin}）`})));
+const bulkBindingValue = computed(() => {
+  const bindings = selectedCultureBindings.value;
+  const common = bindings[globalBindingTargets[0].key] || "";
+  return globalBindingTargets.every(({key}) => bindings[key] === common)
+    && bulkBindingOptions.value.some(option => option.value === common) ? common : "";
+});
 const importPreviewMetrics = computed(() => {
   const preview = props.state.importPreview;
   if (!preview) return [];
@@ -450,13 +457,10 @@ function formatWeight(value) {
 
 function bindingOptions(targetKey, value = globalBindings.value[targetKey]) {
   const current = String(value || "");
-  const candidates = rows.value.filter(row => isBindingCandidate(row, targetKey));
+  const candidates = rows.value.filter(row => namebaseSupportsBinding(row.kind, targetKey));
   const options = [
     {value: "", label: "使用内置策略"},
-    ...candidates.map(row => ({
-      value: row.id,
-      label: `${row.name}（${row.origin} / ${row.kind}）`
-    }))
+    ...candidates.map(bindingOption)
   ];
   if (current && !options.some(option => String(option.value) === current)) {
     const currentRow = rows.value.find(row => String(row.id) === current);
@@ -468,10 +472,12 @@ function bindingOptions(targetKey, value = globalBindings.value[targetKey]) {
   return options;
 }
 
-function isBindingCandidate(row, targetKey) {
-  const compatibleKinds = bindingCompatibleKinds[targetKey];
-  if (!compatibleKinds) return true;
-  return compatibleKinds.has(String(row?.kind || "").trim());
+function bindingOption(row) {
+  return {value: row.id, label: `${row.name}（${row.origin} / ${row.kind}）`};
+}
+
+function setAllCultureBindings(value) {
+  if (!props.callbacks.onSetAllCultureBindings?.(selectedCultureId.value, value)) bulkBindingReset.value++;
 }
 
 function handleNamebaseExport(key) {
