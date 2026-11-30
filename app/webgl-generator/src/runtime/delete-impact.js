@@ -127,7 +127,7 @@ export function createDeleteBatchCommand({kind, ids, createCommand, label = `批
   }
   const baseEffects = entries[0]?.command?.effects || {render: "draw", selection: "refresh", runtimeStats: true, pickPanel: true, derived: ["object-panels", "object-index"]};
   const onlyCommand = entries.length === 1 ? entries[0].command : null;
-  const localCultureCommand = kind === OBJECT_KIND.CULTURE && onlyCommand?.getReplicaRows ? onlyCommand : null;
+  const socialCommand = (kind === OBJECT_KIND.CULTURE || kind === OBJECT_KIND.RELIGION) && onlyCommand?.getReplicaRows ? onlyCommand : null;
   let appliedEntries = [];
   let result = emptyBatchResult(requested, initialSkipped);
   const command = {
@@ -139,7 +139,7 @@ export function createDeleteBatchCommand({kind, ids, createCommand, label = `批
       affected: entries.map(entry => ({kind, id: entry.id}))
     },
     apply(context) {
-      const localDelete = localCultureCommand || (kind === OBJECT_KIND.STATE && entries.length === 1);
+      const localDelete = socialCommand || (kind === OBJECT_KIND.STATE && entries.length === 1);
       const beforeMap = localDelete ? null : structuredClone(context.map);
       const optionsReference = context.map?.options;
       appliedEntries = [];
@@ -174,7 +174,7 @@ export function createDeleteBatchCommand({kind, ids, createCommand, label = `批
       if (!appliedEntries.length) throw new Error("批量删除没有可执行的对象");
       const affected = collectAppliedAffected(kind, appliedEntries);
       command.effects.affected = affected;
-      if (localCultureCommand) command.effects.derived = localCultureCommand.effects.derived;
+      if (socialCommand) command.effects.derived = socialCommand.effects.derived;
       if (baseEffects.cellAttributePatch === true) {
         command.effects.changedGridCells = [...new Set(appliedEntries.flatMap(entry => entry.command.effects?.changedGridCells || []))];
       }
@@ -194,9 +194,9 @@ export function createDeleteBatchCommand({kind, ids, createCommand, label = `批
     isNoop(context) {
       return !entries.some(entry => !entry.command.isNoop?.(context));
     },
-    ...(localCultureCommand && {
-      getReplicaRows: map => localCultureCommand.getReplicaRows(map),
-      getReplicaFields: map => localCultureCommand.getReplicaFields(map)
+    ...(socialCommand && {
+      getReplicaRows: map => socialCommand.getReplicaRows(map),
+      getReplicaFields: map => socialCommand.getReplicaFields(map)
     }),
     getResult() {
       return clonePlain(result);

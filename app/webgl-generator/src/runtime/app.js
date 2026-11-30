@@ -1821,21 +1821,7 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
       });
       updateEditingInteractionLock(state, documentRef);
     },
-    onDelete: object => {
-      const result = executeEditCommand(state, documentRef, createDeleteCultureCommand(object.id), {
-        preparePanelRefresh: targetState => {
-          const selected = targetState.selectionStore.getSnapshot().selection?.object;
-          if (selected?.kind !== OBJECT_KIND.CULTURE || selected.id !== object.id) return;
-          targetState.selectionStore.clear();
-          targetState.renderer.setSelection(null, {draw: false});
-        },
-        noopStatus: "文化不存在或已删除。",
-        status: `已删除文化 ${object.name || `#${object.id}`} 并清除相关归属。`,
-        errorStatus: "删除文化失败。",
-        throwOnError: false
-      });
-      if (result.executed) updateEditingInteractionLock(state, documentRef);
-    },
+    onDelete: object => deleteSocialObjectFromPanel(state, documentRef, OBJECT_KIND.CULTURE, object, createDeleteCultureCommand),
     onRename: (cultureId, name) => {
       const object = {kind: "culture", id: cultureId};
       const context = {map: state.map};
@@ -1912,19 +1898,7 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
       });
       updateEditingInteractionLock(state, documentRef);
     },
-    onDelete: object => {
-      const result = executeDeleteWithPreflight(state, documentRef, {
-        kind: OBJECT_KIND.RELIGION,
-        ids: [object.id],
-        createCommand: id => createDeleteReligionCommand(id),
-        label: "删除宗教",
-        executeOptions: {noopStatus: "宗教不存在或已删除。"}
-      });
-      if (result.executed) {
-        setFileOperationStatus(documentRef, `已删除宗教 ${object.name || `#${object.id}`} 并清除相关归属。`);
-      }
-      updateEditingInteractionLock(state, documentRef);
-    },
+    onDelete: object => deleteSocialObjectFromPanel(state, documentRef, OBJECT_KIND.RELIGION, object, createDeleteReligionCommand),
     onRename: (religionId, name) => {
       const object = {kind: "religion", id: religionId};
       const context = {map: state.map};
@@ -9319,6 +9293,23 @@ function issueCurrentRetainedRenderBinding(state, {refreshesSurface = false} = {
     ? source.topologyRevision
     : state.renderer.surfaceResourceOwner?.topologyRevision ?? source.topologyRevision;
   return state.renderer.issueRenderResourceBinding({...source, topologyRevision});
+}
+
+function deleteSocialObjectFromPanel(state, documentRef, kind, object, createCommand) {
+  const label = OBJECT_KIND_LABEL[kind];
+  const result = executeEditCommand(state, documentRef, createCommand(object.id), {
+    preparePanelRefresh: targetState => {
+      const selected = targetState.selectionStore.getSnapshot().selection?.object;
+      if (selected?.kind !== kind || selected.id !== object.id) return;
+      targetState.selectionStore.clear();
+      targetState.renderer.setSelection(null, {draw: false});
+    },
+    noopStatus: `${label}不存在或已删除。`,
+    status: `已删除${label} ${object.name || `#${object.id}`} 并清除相关归属。`,
+    errorStatus: `删除${label}失败。`,
+    throwOnError: false
+  });
+  if (result.executed) updateEditingInteractionLock(state, documentRef);
 }
 
 function executeDeleteWithPreflight(state, documentRef, {

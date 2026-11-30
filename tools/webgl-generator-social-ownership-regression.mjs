@@ -160,7 +160,7 @@ async function verifyDeletion(kind, object, createCommand) {
   const originalPack = map.pack.cells[kind];
   const gridCount = originalGrid.filter(owner => Number(owner) === id).length;
   const packCount = originalPack.filter(owner => Number(owner) === id).length;
-  const replica = kind === "culture" ? structuredClone(map) : null;
+  const replica = structuredClone(map);
   const command = createCommand(id);
   assert.equal(Boolean(command.isNoop({map})), false, `${kind} 非空对象必须允许删除`);
   history.execute(command, {map});
@@ -184,11 +184,10 @@ async function verifyDeletion(kind, object, createCommand) {
   history.undo({map});
 
   async function verifyDeleteReplica(revision) {
-    if (!replica) return;
-    assert.equal(map.grid.cells.culture, originalGrid);
-    assert.equal(map.pack.cells.culture, originalPack);
+    assert.equal(map.grid.cells[kind], originalGrid);
+    assert.equal(map.pack.cells[kind], originalPack);
     const patch = await createCommandMapReplicaPatch({map, command, mapIdentity: "social", baseRevision: revision, targetRevision: revision + 1, baseChecksum: "social"});
-    const cellWrites = patch.writes.filter(write => write.path.endsWith(".cells.culture"));
+    const cellWrites = patch.writes.filter(write => write.path.endsWith(`.cells.${kind}`));
     assert.deepEqual(cellWrites.map(write => write.ranges.flatMap(range => range.values).length), [gridCount, packCount]);
     applyMapReplicaPatch(replica, patch);
     assert.deepEqual(replica, map);

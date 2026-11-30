@@ -90,7 +90,6 @@ export function createApplySocialAssignmentCommand(kind, changes, {label = null,
 export function createDeleteSocialObjectCommand(kind, objectId, {label = null} = {}) {
   const config = socialConfig(kind);
   const id = Number(objectId);
-  const localCultureDelete = kind === "culture";
   const derived = [config.structureEffect, config.cellsEffect, "object-panels", "derived-stale"];
   let snapshot = null;
   let result = null;
@@ -104,8 +103,9 @@ export function createDeleteSocialObjectCommand(kind, objectId, {label = null} =
       runtimeStats: true,
       pickPanel: true,
       affected: objectAffected(config.kind, id),
-      derived: localCultureDelete ? derived : [...derived, "cell-colors", "object-index"],
-      ...(localCultureDelete && {cellAttributePatch: true, socialField: kind})
+      derived,
+      cellAttributePatch: true,
+      socialField: config.field
     },
     apply(context) {
       const {map} = context;
@@ -118,10 +118,8 @@ export function createDeleteSocialObjectCommand(kind, objectId, {label = null} =
         restoreDeleteSnapshot(map, config, snapshot);
         throw error;
       }
-      if (localCultureDelete) {
-        this.effects.changedGridCells = snapshot.gridCells;
-        this.effects.derived = snapshot.gridCells.length ? [...derived, "cell-colors"] : derived;
-      }
+      this.effects.changedGridCells = snapshot.gridCells;
+      this.effects.derived = snapshot.gridCells.length ? [...derived, "cell-colors"] : derived;
     },
     revert(context) {
       if (!snapshot) throw new Error(`缺少可撤销的${config.label}删除快照`);
@@ -131,22 +129,20 @@ export function createDeleteSocialObjectCommand(kind, objectId, {label = null} =
       const item = getPrimaryStore(context.map, config)?.[id];
       return !Number.isInteger(id) || id <= 0 || !item || item.removed;
     },
-    ...(localCultureDelete && {
-      getReplicaRows() {
-        return {"grid.cells.culture": snapshot.gridCells, "pack.cells.culture": snapshot.packCells};
-      },
-      getReplicaFields(map) {
-        return [
-          "society.cultures", "pack.cultures", "metadata.derivedStale",
-          ...(map.society?.metadata ? ["society.metadata"] : []),
-          ...(snapshot.notes ? ["notes"] : []),
-          ...(map.regenerationLocks ? ["regenerationLocks"] : []),
-          ...snapshot.bindings.map(({path}) => `${path}.${id}`),
-          ...snapshot.references.map(({section, table, index}) => `${section}.${table}.${index}.culture`),
-          ...Object.keys(snapshot.stale.flags).filter(section => map[section]?.metadata).map(section => `${section}.metadata.stale`)
-        ];
-      }
-    }),
+    getReplicaRows() {
+      return {[`grid.cells.${config.field}`]: snapshot.gridCells, [`pack.cells.${config.field}`]: snapshot.packCells};
+    },
+    getReplicaFields(map) {
+      return [
+        `society.${config.plural}`, `pack.${config.plural}`, "metadata.derivedStale",
+        ...(map.society?.metadata ? ["society.metadata"] : []),
+        ...(snapshot.notes ? ["notes"] : []),
+        ...(map.regenerationLocks ? ["regenerationLocks"] : []),
+        ...snapshot.bindings.map(({path}) => `${path}.${id}`),
+        ...snapshot.references.map(({section, table, index}) => `${section}.${table}.${index}.${config.field}`),
+        ...Object.keys(snapshot.stale.flags).filter(section => map[section]?.metadata).map(section => `${section}.metadata.stale`)
+      ];
+    },
     getResult() {
       return result ? {...result} : null;
     }
