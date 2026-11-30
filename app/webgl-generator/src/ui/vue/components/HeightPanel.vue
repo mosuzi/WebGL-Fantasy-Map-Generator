@@ -4,14 +4,9 @@
   <UiStateBanner
     v-if="state.derivedStaleSystems?.length"
     class="height-derived-banner"
-    :class="{'is-debug': debugEnabled}"
     kind="stale"
     title="地图内容待更新"
-    :message="debugEnabled ? '按依赖分步重建。' : '完成后统一更新。'"
-    :action-label="debugEnabled ? '重建世界内容' : ''"
-    :secondary-action-label="debugEnabled ? '重建地貌与聚落' : ''"
-    @action="regenerateFromBanner"
-    @secondary-action="callbacks.onRegenerateBase?.()"
+    message="完成编辑后更新改动区域及受影响的图层。"
   />
 
   <UiStateBanner
@@ -24,12 +19,11 @@
   />
 
   <UiButton
-    v-if="!debugEnabled"
     class="height-player-rebuild-action"
     variant="secondary"
     :disabled="!state.derivedStaleSystems?.length"
     :title="state.derivedStaleSystems?.length ? '更新改动区域及受影响的图层' : '当前地图内容已与高度同步'"
-    @click="regenerateFromBanner"
+    @click="finishHeightEdit"
   >
     完成编辑并更新地图
   </UiButton>
@@ -453,8 +447,8 @@
 
   <div v-if="debugEnabled" class="height-history-actions">
     <UiButton v-if="debugEnabled" variant="secondary" @click="callbacks.onRegenerateRivers?.()">重算河流</UiButton>
-    <UiButton variant="secondary" @click="callbacks.onRegenerateBase?.()">重建地貌与聚落</UiButton>
-    <UiButton variant="secondary" @click="callbacks.onRegenerateDownstream?.()">重建世界内容</UiButton>
+    <UiButton variant="secondary" @click="callbacks.onRegenerateBase?.()">全图重建地貌与聚落</UiButton>
+    <UiButton variant="secondary" @click="callbacks.onRegenerateDownstream?.()">全图重建世界内容</UiButton>
   </div>
 
   <section class="heightmap-import-launcher" aria-labelledby="heightmap-import-title">
@@ -1417,8 +1411,7 @@ function setFalloff(falloff) {
   props.state.falloff = Boolean(falloff);
 }
 
-function regenerateFromBanner() {
-  if (debugEnabled.value) return props.callbacks.onRegenerateDownstream?.();
+function finishHeightEdit() {
   if (props.state.active) setActive(false);
   return props.callbacks.onRegenerateAll?.();
 }

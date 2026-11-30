@@ -36,7 +36,8 @@ export async function runHeightDerivedWorkerTask(payload, context = {}) {
   if (payload?.mode === "present-edited-height") {
     const {patch, refresh, result} = payload.computed;
     createDomainPatchCommand({patch, policy: editedHeightPatchPolicy(patch)}).apply({map});
-    const {preparedRender} = await renderOnly({...payload, render: {...payload.render, layers: refresh.renderLayers}}, map, context);
+    const {preparedRender} = await renderOnly({...payload, render: {...payload.render, layers: refresh.renderLayers,
+      pickingComponents: (payload.localPicking && refresh.pickingComponents) || payload.render?.pickingComponents}}, map, context);
     return {kind: "height-derived", scope: payload.scope, binding: context.binding || null, patch, refresh, result, preparedRender};
   }
   if (payload?.mode === "edited-height") {
@@ -50,6 +51,7 @@ export async function runHeightDerivedWorkerTask(payload, context = {}) {
     const editedPack = changedCells("pack");
     const settlementLocations = patch.writeSet.some(path => /^(settlements\.(cities|routes)|pack\.(burgs|routes))\b/.test(path));
     let layers = payload.render?.layers;
+    let pickingComponents;
     if (payload.localColors && layers) {
       const changes = patch.writeSet;
       const wanted = new Set(["point"]);
@@ -58,8 +60,11 @@ export async function runHeightDerivedWorkerTask(payload, context = {}) {
       const movesRoute = changes.some(path => path.startsWith("settlements.routes"));
       const movesRiver = changes.some(path => path.startsWith("rivers.rivers"));
       const activeReferences = changes.some(path => path.endsWith(".military") || path.startsWith("markers.markers"));
-      if (movesCity || militaryMoved || movesRoute || movesRiver || activeReferences) {
-        wanted.add("picking"); wanted.add("labels");
+      const changesOtherObjects = movesCity || militaryMoved || movesRoute || activeReferences;
+      if (changesOtherObjects || movesRiver) wanted.add("picking");
+      if (changesOtherObjects) wanted.add("labels");
+      if (payload.localPicking && movesRiver && !changesOtherObjects && !settlementLocations) {
+        pickingComponents = ["riverSegments"];
       }
       if (changes.some(path => path.endsWith(".removed") || path.endsWith(".gridCenter") || path.startsWith("zones.zones"))) wanted.add("labels");
       if (changes.some(path => path.startsWith("oceanCurrents.currents") || path.startsWith("zones.zones"))) wanted.add("line");
@@ -67,10 +72,11 @@ export async function runHeightDerivedWorkerTask(payload, context = {}) {
       if (movesRiver) wanted.add("river");
       layers = layers.filter(layer => wanted.has(layer));
     }
-    const preparedRender = executed && payload.render ? await executeRenderPreparationTask({...payload.render, layers, map}, context) : null;
+    const preparedRender = executed && payload.render ? await executeRenderPreparationTask({...payload.render, layers, map,
+      pickingComponents: pickingComponents ?? payload.render.pickingComponents}, context) : null;
     checkpoint(context);
     return {kind: "height-derived", scope: payload.scope, binding: context.binding || null, patch, preparedRender,
-      refresh: {editedGrid, editedPack, settlementLocations, renderLayers: layers, derived: ["height-field", "cell-colors", "object-panels"]},
+      refresh: {editedGrid, editedPack, settlementLocations, renderLayers: layers, pickingComponents, derived: ["height-field", "cell-colors", "object-panels"]},
       result: {action: "更新高度编辑影响", executed, cells, crossings,
         status: executed ? `已更新 ${cells} 个高度格，其中 ${crossings} 格改变水陆归属。` : "没有待应用的高度编辑。",
         staleSystems: [...(map.metadata?.derivedStale?.systems || [])]}};

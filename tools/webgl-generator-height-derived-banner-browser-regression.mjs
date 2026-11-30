@@ -82,7 +82,7 @@ try {
   const banner = panel.locator('.height-derived-banner[data-ui-state="stale"]');
   await banner.waitFor({state: "visible"});
   await banner.getByText("地图内容待更新", {exact: true}).waitFor();
-  await banner.getByText("完成后统一更新。", {exact: true}).waitFor();
+  await banner.getByText("完成编辑后更新改动区域及受影响的图层。", {exact: true}).waitFor();
   assert.equal(await persistentUpdate.isDisabled(), false, "高度变化后永久更新入口没有启用");
 
   const layout = await banner.evaluate(node => {
@@ -112,6 +112,17 @@ try {
   assert.doesNotMatch(layout.text, /待派生|\d+\s*项：|宗教、|标记、|地区等/, "待更新提示仍暴露派生调试信息");
   await page.screenshot({path: screenshotPath, fullPage: true});
   assert.ok(existsSync(screenshotPath) && statSync(screenshotPath).size > 0, "高度待更新提示截图没有生成");
+  if (process.env.FMG_HEIGHT_DEBUG === "1") {
+    await page.evaluate(() => {
+      window.__webglGeneratorDebug.open();
+      window.__webglGeneratorDebug.collapse();
+    });
+    const globalActions = panel.locator(".height-history-actions");
+    await globalActions.getByRole("button", {name: "全图重建地貌与聚落", exact: true}).waitFor();
+    await globalActions.getByRole("button", {name: "全图重建世界内容", exact: true}).waitFor();
+    assert.equal(await banner.getByRole("button").count(), 0, "开发模式待更新提示仍包含全图重建动作");
+    assert.equal(await persistentUpdate.isEnabled(), true, "开发模式隐藏或禁用了局部完成入口");
+  }
   const coast = await page.evaluate(() => {
     const {map, renderer} = window.__webglGeneratorApp;
     const cells = map.grid.cells;
@@ -175,7 +186,9 @@ try {
     return {ms: Math.round(performance.now() - window.heightApplyStart), longTasks: window.heightApplyTasks,
       computations: window.heightComputations, preview: window.firstHeightPreview};
   });
+  assert.equal(timing.computations[0], "edited-height", "高度完成入口没有沿用局部影响计算");
   assert.equal(timing.computations.filter(mode => mode === "edited-height").length, 1, "视图变化重复执行了高度结算");
+  assert.ok(timing.computations.every(mode => mode === "edited-height" || mode === "present-edited-height"), "局部完成触发了全图重建");
   assert.ok(timing.preview?.pending && timing.preview.ms < timing.ms, "当前视图必须在整笔高度应用提交前收到变更格数据");
   assert.ok(timing.longTasks.every(ms => ms <= 200), `高度应用阻塞主线程：${timing.longTasks.join(" / ")}ms`);
   if (process.env.FMG_HEIGHT_SWITCH_VIEW === "1") {

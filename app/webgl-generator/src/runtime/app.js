@@ -3977,7 +3977,8 @@ function createRuntimeActions(state, documentRef, options = {}) {
           context => editOptions?.mode === "edited-height"
             ? applyEditedHeightDerivedViaAction(state, documentRef, editOptions, context)
             : rebuildHeightDerivedViaAction(state, documentRef, "all", editOptions, context),
-          {message: "正在更新全部高度相关内容", isNoop: result => !result?.executed}
+          {message: editOptions?.mode === "edited-height" ? "正在更新高度改动影响的区域" : "正在更新全部高度相关内容",
+            isNoop: result => !result?.executed}
         )
       },
       biomes: {
@@ -9811,6 +9812,7 @@ async function executeRegenerationWorkerHistory(state, documentRef, action, comm
     renderLayers: metadata.renderLayers,
     preserveRoutePicking: metadata.preserveRoutePicking,
     rebuildPickingFromMap: metadata.rebuildPickingFromMap,
+    pickingComponents: metadata.refresh?.pickingComponents,
     effects: command.effects,
     assertOutput: ({state: currentState, sourceMap, output}) => {
       if (currentState.map !== sourceMap || currentState.editHistory.peek(action) !== command) {
@@ -12295,8 +12297,8 @@ async function applyEditedHeightDerivedViaAction(state, documentRef, options, op
   const mutation = {
     task: HEIGHT_DERIVED_WORKER_TASK,
     targetKind: "height-derived",
-    userLabel: label,
-    payload: {scope, mode: "edited-height", localColors: Boolean(resident)},
+    userLabel: "高度改动",
+    payload: {scope, mode: "edited-height", localColors: Boolean(resident), localPicking: Boolean(state.renderer?.objectPickingIndex)},
     renderLayers,
     onWorkerProgress(stage, detail) {
       if (stage !== "height-view-cells") return false;
@@ -12369,7 +12371,8 @@ async function applyEditedHeightDerivedViaAction(state, documentRef, options, op
           state.mapRevision.getCoreSnapshot().mapRevision !== revision ||
           createWorkerRegenerationRenderContextToken(state, "height-derived") === presentation) throw error;
       operation?.throwIfCancelled?.();
-      if (computed) mutation.payload = {...mutation.payload, mode: "present-edited-height", computed};
+      if (computed) mutation.payload = {...mutation.payload, mode: "present-edited-height", computed,
+        localPicking: Boolean(state.renderer?.objectPickingIndex)};
     }
   }
   return {
@@ -14053,7 +14056,8 @@ async function executeWorkerMapMutation(state, documentRef, mutation, operation 
   operation?.throwIfCancelled?.();
   let renderRequest = createWorkerRegenerationRenderRequest(state, targetKind, binding, mutation.renderLayers, {
     sourceRevisionDelta: 1,
-    topologyRevisionDelta: 1
+    topologyRevisionDelta: 1,
+    pickingComponents: mutation.pickingComponents
   });
   let renderContextToken = createWorkerRegenerationRenderContextToken(state, targetKind);
   let output;
@@ -14113,7 +14117,7 @@ async function executeWorkerMapMutation(state, documentRef, mutation, operation 
         renderContextToken !== createWorkerRegenerationRenderContextToken(state, targetKind)) {
       const latestToken = createWorkerRegenerationRenderContextToken(state, targetKind);
       const latest = createWorkerRegenerationRenderRequest(state, targetKind, binding, output.refresh.renderLayers, {
-        sourceRevisionDelta: 1, topologyRevisionDelta: 1
+        sourceRevisionDelta: 1, topologyRevisionDelta: 1, pickingComponents: output.refresh.pickingComponents
       });
       let retargeted = retargetPreparedPointLayer(output.preparedRender, latest);
       if (!retargeted && output.worker?.session?.id) {
@@ -14797,7 +14801,8 @@ function rebuildGenerationSummary(map) {
 function createWorkerRegenerationRenderRequest(state, targetKind, binding, layers = null, {
   sourceRevisionDelta = 0,
   topologyRevisionDelta = 0,
-  surfacePatchScope: requestedSurfacePatchScope = null
+  surfacePatchScope: requestedSurfacePatchScope = null,
+  pickingComponents: requestedPickingComponents = null
 } = {}) {
   const renderer = state.renderer;
   const canvasSize = renderer?.canvasSize || {};
@@ -14810,7 +14815,7 @@ function createWorkerRegenerationRenderRequest(state, targetKind, binding, layer
   }
   const pickingComponents = requestedLayers.includes("picking")
     ? renderer?.objectPickingIndex && targetKind !== "generation"
-      ? renderPreparationPickingComponentsForRegeneration(targetKind)
+      ? requestedPickingComponents ?? renderPreparationPickingComponentsForRegeneration(targetKind)
       : ["cities", "markers", "military", "routeSegments", "riverSegments"]
     : [];
   const regenerationSurfacePatchScope = targetKind === "provinces"
