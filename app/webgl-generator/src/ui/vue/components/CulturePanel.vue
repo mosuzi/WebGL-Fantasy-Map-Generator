@@ -73,17 +73,19 @@
 
   <UiActionDock v-if="state.map" host-id="CulturePanel" v-model:active="activeAction" :actions="cultureActions" @select="handleActionSelect">
     <template #regenerate-names>
-      <ElForm label-position="top" size="small" @submit.prevent="regenerateNames">
+      <ElForm class="culture-naming-form" label-position="top" @submit.prevent="regenerateNames">
         <ElFormItem label="命名范围">
-          <strong>{{ namingScopeLabel }}</strong>
-          <ElButton v-if="namingRows.length" :disabled="nameRequestPending" @click="clearNamingSelection">清除选择</ElButton>
+          <div class="culture-naming-scope">
+            <strong>{{ namingScopeLabel }}</strong>
+            <ElButton v-if="namingRows.length" link type="primary" :disabled="nameRequestPending" @click="clearNamingSelection">清除选择</ElButton>
+          </div>
         </ElFormItem>
         <ElFormItem label="命名类型">
           <ElSelect v-model="nameType" aria-label="命名类型" :disabled="nameRequestPending">
             <ElOption v-for="option in nameTypeOptions" :key="option.key" :label="option.label" :value="option.key" />
           </ElSelect>
         </ElFormItem>
-        <ElButton native-type="submit" :disabled="nameRequestPending">{{ nameRequestPending ? "正在生成名称" : "重新生成名称" }}</ElButton>
+        <ElButton class="culture-naming-submit" type="primary" native-type="submit" :disabled="nameRequestPending">{{ nameRequestPending ? "正在生成名称" : "重新生成名称" }}</ElButton>
         <p v-if="nameRequestMessage" class="culture-name-result" role="status">{{ nameRequestMessage }}</p>
       </ElForm>
     </template>
@@ -235,7 +237,7 @@ const filterEmptyAction = computed(() => String(props.state.filter || "").trim()
   : null);
 const cultureActions = computed(() => [
   ...(brushRow.value ? [{key: "assign", resultClass: "toggle-canvas-mode", label: props.state.assignmentActive ? "退出文化归属笔刷" : "编辑文化归属", icon: Brush, panel: false, active: props.state.assignmentActive}] : []),
-  {key: "regenerate-names", resultClass: "open-secondary", label: "按文化重新生成命名", icon: Refresh},
+  {key: "regenerate-names", resultClass: "open-secondary", label: "按文化重新生成命名", icon: Refresh, showEditingStatus: false},
   ...(selected.value ? [
     {key: "expansion", resultClass: "open-secondary", label: "中心与扩张", icon: Aim},
     {key: "namebase", resultClass: "open-other-panel", label: "名称库绑定", icon: Reading}
@@ -701,3 +703,42 @@ function formatNumber(value) {
 }
 
 </script>
+
+<style scoped>
+.culture-naming-form {
+  display: grid;
+  gap: 10px;
+}
+
+.culture-naming-form :deep(.el-form-item) {
+  margin: 0;
+}
+
+.culture-naming-form :deep(.el-form-item__label) {
+  height: auto;
+  margin-bottom: 4px;
+  line-height: 1.4;
+}
+
+.culture-naming-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-height: 32px;
+  line-height: 1.4;
+}
+
+.culture-naming-scope strong {
+  overflow-wrap: anywhere;
+}
+
+.culture-naming-submit {
+  justify-self: end;
+}
+
+.culture-name-result {
+  margin: 0;
+  line-height: 1.4;
+}
+</style>

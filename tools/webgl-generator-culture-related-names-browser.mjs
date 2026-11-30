@@ -60,6 +60,34 @@ async function run() {
   await culturePanel.locator(`tr[data-row-key="n:${culture.id}"] td`).first().click();
   await action.click();
   await dialog.getByText(culture.name, {exact: true}).waitFor();
+  const layout = await dialog.evaluate(panel => {
+    const box = selector => panel.querySelector(selector).getBoundingClientRect();
+    const centerY = selector => {
+      const rect = box(selector);
+      return rect.top + rect.height / 2;
+    };
+    const scope = box(".culture-naming-scope strong");
+    const clear = panel.querySelector(".culture-naming-scope button");
+    const submit = panel.querySelector("button[type=submit]");
+    return {
+      height: panel.getBoundingClientRect().height,
+      scopeGap: clear.getBoundingClientRect().left - scope.right,
+      labelGaps: [...panel.querySelectorAll(".el-form-item")].map(item =>
+        item.querySelector(".el-form-item__content").getBoundingClientRect().top -
+        item.querySelector(".el-form-item__label").getBoundingClientRect().bottom),
+      titleButtonOffset: Math.abs(centerY(".ui-window-toggle") - centerY(".ui-window-close")),
+      showsBadge: Boolean(panel.querySelector(".ui-state-token")),
+      secondaryBackground: getComputedStyle(clear).backgroundColor,
+      primaryBackground: getComputedStyle(submit).backgroundColor
+    };
+  });
+  assert.ok(layout.scopeGap >= 8, JSON.stringify(layout));
+  assert.ok(layout.labelGaps.every(gap => gap >= 0 && gap <= 6), JSON.stringify(layout));
+  assert.ok(layout.titleButtonOffset <= 0.5, JSON.stringify(layout));
+  assert.equal(layout.showsBadge, false);
+  assert.equal(layout.secondaryBackground, "rgba(0, 0, 0, 0)");
+  assert.notEqual(layout.primaryBackground, layout.secondaryBackground);
+  await dialog.screenshot({path: resolve(tmpdir(), "culture-related-names-dialog.png")});
 
   await page.evaluate(instrument);
   const session = await page.evaluate(() => window.__webglGeneratorApp.mapWorkerCoordinator.getSessionSnapshot()?.id);
@@ -118,7 +146,7 @@ async function run() {
   await page.screenshot({path: resolve(tmpdir(), "culture-related-names-narrow.png")});
   assert.deepEqual(errors, []);
   assert.equal(await page.evaluate(() => window.__webglGeneratorApp.renderer.gl.getError()), 0);
-  console.log(JSON.stringify({culture, one, all, cityChanges: cityChanges.length, allChanges: allChanges.length,
+  console.log(JSON.stringify({culture, layout, one, all, cityChanges: cityChanges.length, allChanges: allChanges.length,
     byType: Object.fromEntries([...new Set(allChanges.map(key => key.split(":")[0]))]
       .map(kind => [kind, allChanges.filter(key => key.startsWith(`${kind}:`)).length]))
   }));

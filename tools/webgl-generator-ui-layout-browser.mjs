@@ -204,6 +204,13 @@ try {
       if (name === "generation") await inspectControl();
       else {
         await inspectSelection(name);await inspectDisclosure(name);
+        if (name === "culture") {
+          await page.locator('[data-panel-id="culture-panel"]').getByRole("button", {name: "按文化重新生成命名", exact: true}).click();
+          const naming = page.getByRole("dialog", {name: "按文化重新生成命名"});
+          await naming.waitFor();
+          await capture("culture-重新生成命名");
+          await naming.getByRole("button", {name: "关闭二级编辑面板"}).click();
+        }
         if (["economy", "marker"].includes(name)) {
           const options = page.locator('.floating-panel:not(.hidden) .el-segmented__item:visible');
           for (let i = 0; i < await options.count(); i++) {await options.nth(i).click();await capture(`${name}-页签${i}`);await inspectSelection(`${name}-页签${i}`);}
@@ -221,7 +228,7 @@ try {
     const covered = new Set(report.cases.filter(c => c.layout === layout.name).map(c => c.state));
     for (const name of panels.filter(n => n !== "objectDetails")) assert.ok(covered.has(`${name}-初始`), `${layout.name}/${name} 未执行`);
     for (const kind of ["state", "city", "label", "note", "measurement", "river", "lake"]) assert.ok(covered.has(`object-${kind}`), `${layout.name}/${kind} 未覆盖`);
-    for (const state of ["object-city-编辑", "搜索-结果", "搜索-空态", "组件压力-长中文", "组件压力-忙碌", "组件压力-错误"]) assert.ok(covered.has(state), `${layout.name}/${state} 未执行`);
+    for (const state of ["object-city-编辑", "culture-重新生成命名", "搜索-结果", "搜索-空态", "组件压力-长中文", "组件压力-忙碌", "组件压力-错误"]) assert.ok(covered.has(state), `${layout.name}/${state} 未执行`);
   }
   report.accepted = !survey && !filter && !skip && report.cases.every(row => row.issues.length === 0);
   if (report.accepted) saveLayoutReceipt(report, fingerprint);

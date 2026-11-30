@@ -33,7 +33,10 @@
 
       >
         <header ref="panelHeader" class="ui-secondary-action-header" :class="{dragging: dragState}" @pointerdown="startPanelDrag">
-          <div class="ui-secondary-action-title"><span class="ui-state-token">编辑中</span><strong>{{ activeActionLabel }}</strong></div>
+          <div class="ui-secondary-action-title">
+            <span v-if="activeAction?.showEditingStatus !== false" class="ui-state-token">编辑中</span>
+            <strong>{{ activeActionLabel }}</strong>
+          </div>
           <div class="ui-window-actions">
             <UiWindowToggle v-model="collapsed" :controls="contentId" />
             <button type="button" class="ui-close-button ui-window-close ui-secondary-action-close" aria-label="关闭二级编辑面板" @pointerdown.stop @click="closePanel" />
