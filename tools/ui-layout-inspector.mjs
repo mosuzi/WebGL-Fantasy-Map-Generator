@@ -28,7 +28,7 @@ export function inspectUiLayout(selector = "body") {
     if (lines > 1 && !reason) issue(el, "label-wrap", `${lines} 行`);
     const clipped = rects.some(t => t.left < r.left - 2 || t.right > r.right + 2 || t.top < r.top - 2 || t.bottom > r.bottom + 2);
     if (clipped || el.scrollWidth > el.clientWidth + 2) issue(el, "label-clip", "文本越过按钮边界或被裁切");
-    if (el.matches('.ui-icon-action,.table-icon-action,.floating-panel-history-button,.ui-close-button,.map-search-close')) {
+    if (el.matches('.ui-icon-action,.table-icon-action,.floating-panel-history-button,.ui-close-button,.ui-window-close,.ui-window-toggle')) {
       if (Math.abs(r.width - iconHit) > 1 || Math.abs(r.height - iconHit) > 1) issue(el, "icon-target", `${r.width.toFixed(1)} × ${r.height.toFixed(1)}`);
     } else if (el.matches('.ui-button') && (r.height < 30 || r.width < 30)) issue(el, "small-target", `${r.width.toFixed(1)} × ${r.height.toFixed(1)}`);
     // 允许滚动列表中的按钮处于滚动区外；禁止静态操作区撑出面板。

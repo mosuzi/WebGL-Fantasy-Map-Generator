@@ -214,6 +214,7 @@ async function closeOtherTestWindows(page, keep) {
 async function verifyWindowToggle(window, bodySelector) {
   const body = window.locator(bodySelector);
   const toggle = window.getByRole("button", {name: "最小化窗口", exact: true});
+  const minimizeIcon = await verifyTitleIcons(toggle);
   const before = await body.elementHandle();
   const height = (await window.boundingBox()).height;
   await toggle.click();
@@ -221,10 +222,42 @@ async function verifyWindowToggle(window, bodySelector) {
   assert.ok((await window.boundingBox()).height < height);
   const restore = window.getByRole("button", {name: "还原窗口", exact: true});
   assert.equal(await restore.getAttribute("aria-expanded"), "false");
+  assert.notEqual(await verifyTitleIcons(restore), minimizeIcon);
   await restore.press("Enter");
   await body.waitFor();
   assert.equal(await before.evaluate(element => element.isConnected), true);
   assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+  assert.equal(await toggle.evaluate(button => button.matches(":focus-visible")), true);
+}
+
+async function verifyTitleIcons(toggle) {
+  const icons = await toggle.evaluate(button => {
+    const buttons = [button, ...button.parentElement.querySelectorAll(".ui-window-close, .floating-panel-history-button")];
+    return buttons.map(control => {
+      const style = getComputedStyle(control);
+      const icon = getComputedStyle(control, "::before");
+      const {y, width, height} = control.getBoundingClientRect();
+      return {
+        mask: icon.maskImage,
+        appearance: [width, height, style.color, icon.width, icon.height, icon.backgroundColor],
+        centerY: y + height / 2,
+        hidden: control.hidden,
+        display: style.display,
+        name: control.getAttribute("aria-label")
+      };
+    });
+  });
+  assert.ok(icons.length > 1, "标题栏缺少相邻图标");
+  for (const icon of icons) {
+    assert.ok(icon.name && icon.mask.includes("image/svg+xml"));
+    if (icon.hidden) {
+      assert.equal(icon.display, "none", icon.name);
+      continue;
+    }
+    assert.ok(Math.abs(icon.centerY - icons[0].centerY) <= 0.5, icon.name);
+    assert.deepEqual(icon.appearance, icons[0].appearance, icon.name);
+  }
+  return icons[0].mask;
 }
 
 async function verifyHeightPanelViewportOrigin(page, viewport) {

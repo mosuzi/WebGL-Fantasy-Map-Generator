@@ -5,7 +5,7 @@
         <strong>{{ title }}</strong>
         <span>{{ nodes.length }} 节点</span>
         <UiWindowToggle v-model="collapsed" :controls="contentId" />
-        <ElButton class="ui-icon-action ui-close-button ui-tree-display-close" aria-label="关闭树状总览" @pointerdown.stop @click="emit('update:open', false)">×</ElButton>
+        <ElButton class="ui-icon-action ui-close-button ui-window-close ui-tree-display-close" aria-label="关闭树状总览" @pointerdown.stop @click="emit('update:open', false)" />
       </header>
 
       <div :id="contentId" v-show="!collapsed" ref="viewport" class="ui-tree-display-viewport">

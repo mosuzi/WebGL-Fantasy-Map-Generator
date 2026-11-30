@@ -36,7 +36,7 @@
           <div class="ui-secondary-action-title"><span class="ui-state-token">编辑中</span><strong>{{ activeActionLabel }}</strong></div>
           <div class="ui-window-actions">
             <UiWindowToggle v-model="collapsed" :controls="contentId" />
-            <button type="button" class="ui-close-button ui-secondary-action-close" aria-label="关闭二级编辑面板" @pointerdown.stop @click="closePanel">×</button>
+            <button type="button" class="ui-close-button ui-window-close ui-secondary-action-close" aria-label="关闭二级编辑面板" @pointerdown.stop @click="closePanel" />
           </div>
         </header>
         <div :id="contentId" v-show="!collapsed" ref="panelBody" class="ui-secondary-action-body">

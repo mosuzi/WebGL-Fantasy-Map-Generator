@@ -88,7 +88,7 @@
           <div class="project-export-panel-header" :class="{dragging: exportPanelDragging}" @pointerdown="startExportPanelDrag">
             <strong id="project-export-panel-title">导出</strong>
             <UiWindowToggle v-model="exportPanelCollapsed" controls="project-export-content" />
-            <button type="button" class="ui-close-button project-export-panel-close" aria-label="关闭导出面板" @pointerdown.stop @click="closeExportPanel">×</button>
+            <button type="button" class="ui-close-button ui-window-close project-export-panel-close" aria-label="关闭导出面板" @pointerdown.stop @click="closeExportPanel" />
           </div>
           <div id="project-export-content" v-show="!exportPanelCollapsed" class="project-export-content">
           <strong class="project-export-section-label">快速导出</strong>

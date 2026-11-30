@@ -2539,9 +2539,14 @@ body:has(.label-path-editor[open]) .floating-panel { visibility: hidden; }
 
 .ui-window-toggle,
 .floating-panel-history-button,
-.floating-panel-close {
+.ui-window-close {
+  appearance: none;
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
   width: var(--editor-icon-hit);
   height: var(--editor-icon-hit);
+  min-height: 0;
   padding: 0;
   border: 0;
   border-radius: 0;
@@ -2551,28 +2556,50 @@ body:has(.label-path-editor[open]) .floating-panel { visibility: hidden; }
   line-height: 1;
 }
 
-.ui-window-toggle {
-  display: inline-grid;
-  flex: 0 0 auto;
-  place-items: center;
+.floating-panel-history-button[hidden] {
+  display: none;
 }
 
-.ui-window-toggle::before {
+:is(.ui-window-toggle, .floating-panel-history-button, .ui-window-close)::before {
   content: "";
-  box-sizing: border-box;
-  width: 11px;
-  height: 11px;
-  border-bottom: 1.5px solid currentColor;
+  width: var(--editor-icon-size);
+  height: var(--editor-icon-size);
+  background-color: currentColor;
+  mask: var(--window-title-icon) center / contain no-repeat;
 }
 
-.ui-window-toggle[aria-expanded="false"]::before {
-  border: 1.5px solid currentColor;
-  border-radius: 1px;
+.ui-window-toggle {
+  --window-title-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M5 12h14'/%3E%3C/svg%3E");
 }
 
-.ui-window-toggle:focus-visible {
-  outline: 2px solid var(--panel-accent);
-  outline-offset: -2px;
+.ui-window-toggle[aria-expanded="false"] {
+  --window-title-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Crect x='5' y='5' width='14' height='14' rx='1.5'/%3E%3C/svg%3E");
+}
+
+.ui-window-close {
+  --window-title-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12m0-12L6 18'/%3E%3C/svg%3E");
+}
+
+.floating-panel-history-undo,
+.floating-panel-history-redo {
+  --window-title-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 4 4 9l5 5M4 9h10a5 5 0 0 1 0 10h-1'/%3E%3C/svg%3E");
+}
+
+.floating-panel-history-redo::before {
+  transform: scaleX(-1);
+}
+
+:is(.ui-window-toggle, .floating-panel-history-button, .ui-window-close):focus-visible {
+  outline: var(--ui-focus-width) solid var(--ui-focus-color);
+  outline-offset: var(--ui-focus-offset);
+  box-shadow: var(--ui-focus-shadow);
+}
+
+@media (forced-colors: active) {
+  :is(.ui-window-toggle, .floating-panel-history-button, .ui-window-close)::before {
+    forced-color-adjust: none;
+    background-color: ButtonText;
+  }
 }
 
 .ui-close-button {
@@ -2584,7 +2611,7 @@ body:has(.label-path-editor[open]) .floating-panel { visibility: hidden; }
 
 .ui-window-toggle:hover,
 .floating-panel-history-button:hover,
-.floating-panel-close:hover {
+.ui-window-close:hover {
   background: var(--panel-surface-alt);
   color: var(--panel-text);
 }
@@ -3154,34 +3181,6 @@ body:has(.label-path-editor[open]) .floating-panel { visibility: hidden; }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.ui-secondary-action-close {
-  appearance: none;
-  display: grid;
-  place-items: center;
-  width: var(--editor-icon-hit);
-  flex: 0 0 var(--editor-icon-hit);
-  height: var(--editor-icon-hit);
-  min-width: var(--editor-icon-hit);
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--panel-text);
-  cursor: pointer;
-  font: inherit;
-  font-size: var(--editor-icon-size);
-  line-height: 1;
-  margin: 0;
-  padding: 0;
-  position: relative;
-}
-
-.ui-secondary-action-close:hover,
-.ui-secondary-action-close:focus-visible,
-.ui-secondary-action-close:active {
-  background: var(--panel-surface-alt);
-  color: var(--panel-text);
 }
 
 .ui-secondary-action-body {
@@ -5389,24 +5388,6 @@ body:has(.label-path-editor[open]) .floating-panel { visibility: hidden; }
 .project-export-panel-header strong {
   color: var(--panel-text);
   font-size: 13px;
-}
-
-.project-export-panel-close {
-  width: var(--editor-icon-hit);
-  height: var(--editor-icon-hit);
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--panel-text);
-  cursor: pointer;
-  font-size: var(--editor-icon-size);
-  line-height: 1;
-}
-
-.project-export-panel-close:hover {
-  border-color: var(--panel-border);
-  background: var(--panel-surface-alt);
-  color: var(--panel-text);
 }
 
 .project-export-action-grid {
@@ -11337,7 +11318,6 @@ input.ui-switch-native {
 :is(.map-toolbar .primary-action, .map-toolbar .secondary-action, .map-toolbar-edge-trigger):focus-visible,
 .ui-icon-action.el-button:focus-visible,
 .object-table-selection-checkbox:focus-visible,
-.ui-secondary-action-close:focus-visible,
 .object-table-column-resize-handle:focus-visible,
 .object-table-sort-button:focus-visible,
 .object-table-empty-action:focus-visible,

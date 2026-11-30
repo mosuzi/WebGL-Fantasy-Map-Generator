@@ -61,21 +61,18 @@ export class PanelManager {
     undo.type = "button";
     undo.className = "floating-panel-history-button floating-panel-history-undo";
     undo.setAttribute("aria-label", "撤销");
-    undo.textContent = "↶";
     const redo = this.documentRef.createElement("button");
     redo.type = "button";
     redo.className = "floating-panel-history-button floating-panel-history-redo";
     redo.setAttribute("aria-label", "重做");
-    redo.textContent = "↷";
     const toggle = this.documentRef.createElement("button");
     toggle.type = "button";
     toggle.className = "ui-window-toggle";
     toggle.setAttribute("aria-controls", `${id}-window-content`);
     const close = this.documentRef.createElement("button");
     close.type = "button";
-    close.className = "ui-close-button floating-panel-close";
+    close.className = "ui-close-button ui-window-close floating-panel-close";
     close.setAttribute("aria-label", "关闭面板");
-    close.textContent = "×";
     headerActions.append(undo, redo, toggle, close);
     header.append(title, headerActions);
 

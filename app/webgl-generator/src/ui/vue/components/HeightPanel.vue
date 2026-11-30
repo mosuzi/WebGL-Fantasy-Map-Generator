@@ -483,7 +483,7 @@
         <strong id="heightmap-workbench-title">高度图导入工作台</strong>
         <div class="ui-window-actions">
           <UiWindowToggle v-model="workbenchCollapsed" controls="heightmap-workbench-content" />
-          <ElButton class="ui-icon-action ui-close-button heightmap-workbench-close" aria-label="关闭高度图导入工作台" @pointerdown.stop @click="closeImportWorkbench">×</ElButton>
+          <ElButton class="ui-icon-action ui-close-button ui-window-close heightmap-workbench-close" aria-label="关闭高度图导入工作台" @pointerdown.stop @click="closeImportWorkbench" />
         </div>
       </header>
 
