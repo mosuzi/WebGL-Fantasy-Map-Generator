@@ -3,6 +3,7 @@ import {generatePlaceholderMap} from "../app/webgl-generator/src/generator/index
 import {EditHistory} from "../app/webgl-generator/src/runtime/edit-history.js";
 import {captureCommandMapReplicaWrites} from "../app/webgl-generator/src/runtime/map-replica-command-patch.js";
 import {createMapDocument, parseMapDocument, stringifyMapDocument} from "../app/webgl-generator/src/runtime/map-file-io.js";
+import {createAddCultureCommand} from "../app/webgl-generator/src/runtime/culture-edit-commands.js";
 import {
   createApplyCultureExpansionCommand,
   createSaveCultureParametersCommand,
@@ -40,6 +41,7 @@ assertDeepEqual(socialSnapshot(saveMap), saveAfter, "文化 save 重做没有精
 
 const waterCell = base.pack.cells.i.find(cell => base.pack.cells.h[cell] < 20);
 const otherCultureCell = base.pack.cells.i.find(cell => base.pack.cells.h[cell] >= 20 && Number(base.pack.cells.culture[cell]) > 0 && Number(base.pack.cells.culture[cell]) !== culture.i);
+checkEmptyCultureSave(structuredClone(base), waterCell, otherCultureCell);
 assert(inspectCultureExpansion(base, culture.i, {center: waterCell}).code === "center-water", "水域中心没有被拒绝");
 assert(inspectCultureExpansion(base, culture.i, {center: otherCultureCell}).code === "center-not-owned", "他属中心没有被拒绝");
 assert(inspectCultureExpansion(base, culture.i, {type: "Unknown"}).code === "invalid-type", "非法文化类型没有被拒绝");
@@ -189,6 +191,32 @@ function checkLocalCultureSave(map, id) {
   map.regenerationLocks = {entries: [{kind: "culture", id}]};
   const locked = makeCommand({expansionism: oldValue});
   assert(locked.isNoop() && !locked.getReplicaFields().length, "锁定文化应跳过保存");
+}
+
+function checkEmptyCultureSave(map, waterCell, otherCultureCell) {
+  const add = createAddCultureCommand();
+  const history = new EditHistory();
+  history.execute(add, {map});
+  const id = add.getCultureId();
+  const before = socialSnapshot(map);
+  const inline = inspectCultureExpansion(map, id, {mode: "save", type: "Highland"});
+  assert(inline.valid && !inline.centerChanged, "新建空文化应允许行内修改类型");
+  const form = inspectCultureExpansion(map, id, {mode: "save", center: -1, type: "Highland", expansionism: 2});
+  assert(form.valid && !form.centerChanged, "仅保存时应保留空文化未指定的中心");
+  assert(inspectCultureExpansion(map, id, {center: waterCell}).code === "center-water", "空文化不应迁入水域");
+  assert(inspectCultureExpansion(map, id, {center: otherCultureCell}).code === "center-not-owned", "空文化不应迁入他属格");
+  assert(inspectCultureExpansion(map, id, {mode: "reexpand"}).code === "invalid-center", "空文化重扩仍须校验中心");
+  const command = createSaveCultureParametersCommand(map, form);
+  history.execute(command, {map});
+  for (const culture of [map.society.cultures[id], map.pack.cultures[id]]) {
+    assert(culture.type === "Highland" && culture.expansionism === 2, "空文化参数没有写入两份记录");
+    assert(culture.center === -1 && culture.gridCenter === -1, "保存参数不应修改中心");
+  }
+  const after = socialSnapshot(map);
+  history.undo({map});
+  assertDeepEqual(socialSnapshot(map), before, "空文化撤销没有恢复原始参数");
+  history.redo({map});
+  assertDeepEqual(socialSnapshot(map), after, "空文化重做没有恢复参数");
 }
 
 function createMap() {

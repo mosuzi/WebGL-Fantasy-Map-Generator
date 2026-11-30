@@ -244,7 +244,7 @@ const cultureActions = computed(() => [
   ] : [])
 ]);
 const cultureTypeOptions = Object.freeze(["Generic", "Hunting", "Highland", "River", "Lake", "Naval", "Nomadic"]);
-const expansionDraft = ref({center: 0, type: "Generic", expansionism: 1, mode: "save", includeReligions: false});
+const expansionDraft = ref({center: undefined, type: "Generic", expansionism: 1, mode: "save", includeReligions: false});
 const expansionPreviewText = computed(() => {
   const preview = props.state.expansionPreview;
   if (!preview) return "";
@@ -323,8 +323,9 @@ watch(expansionDraft, () => props.callbacks.onExpansionDraftChange?.(), {deep: t
 function resetExpansionDraft() {
   const row = selected.value;
   if (!row) return;
+  const center = Number(row.centerCell);
   expansionDraft.value = {
-    center: Number(row.centerCell) || 0,
+    center: Number.isInteger(center) && center >= 0 ? center : undefined,
     type: cultureTypeOptions.includes(row.type) ? row.type : "Generic",
     expansionism: Number.isFinite(Number(row.expansionism)) ? Number(row.expansionism) : 1,
     mode: "save",
@@ -333,7 +334,8 @@ function resetExpansionDraft() {
 }
 
 function expansionOptions(confirm = false) {
-  return {...expansionDraft.value, confirm};
+  const {center, ...options} = expansionDraft.value;
+  return Number.isInteger(center) ? {...options, center, confirm} : {...options, confirm};
 }
 
 function inspectExpansion() {
@@ -350,6 +352,7 @@ function selectTreeNode(node) {
 
 function handleActionSelect(actionKey) {
   if (actionKey === "regenerate-names" && !nameRequestPending.value) nameRequestMessage.value = "";
+  if (actionKey === "expansion") resetExpansionDraft();
   if (actionKey === "assign") {
     activeAction.value = null;
     props.callbacks.onAssignmentActive?.(!props.state.assignmentActive);

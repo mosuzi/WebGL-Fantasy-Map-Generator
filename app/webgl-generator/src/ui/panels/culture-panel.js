@@ -119,7 +119,6 @@ export function createCulturePanel(documentRef, manager, callbacks = {}) {
     onApplyExpansion: options => {
       const result = callbacks.onApplyExpansion?.(panelState.selectedCultureId, options) || null;
       panelState.expansionPreview = null;
-      panelState.version++;
       return result;
     },
     onUndo: () => callbacks.onUndo?.(),

@@ -33,13 +33,19 @@ export function inspectSocialExpansion(map, request = {}) {
     return lockedPostMergeInspection(normalized, item, config);
   }
 
-  const patchResult = normalizePatch(item, normalized, config, {strict: true});
+  const currentCenter = Number(item.center);
+  // 空文化还没有中心。只保存参数时，中心不属于本次改动。
+  const keepCultureCenter = normalized.kind === "culture" && normalized.mode === SOCIAL_EXPANSION_MODE.SAVE
+    && (!Object.hasOwn(normalized, "center") || Number(normalized.center) === currentCenter);
+  const patchResult = normalizePatch(item, normalized, config, {strict: true, keepCultureCenter});
   if (!patchResult.valid) return invalidInspection(normalized, patchResult.reason, patchResult.code);
-  const centerResult = inspectCenter(map, config, normalized.id, patchResult.patch.center);
-  if (!centerResult.valid) return invalidInspection(normalized, centerResult.reason, centerResult.code);
+  if (!keepCultureCenter) {
+    const centerResult = inspectCenter(map, config, normalized.id, patchResult.patch.center);
+    if (!centerResult.valid) return invalidInspection(normalized, centerResult.reason, centerResult.code);
+  }
 
   const parameterChanges = changedParameterNames(item, patchResult.patch, config);
-  const centerChanged = Number(item.center) !== patchResult.patch.center;
+  const centerChanged = !keepCultureCenter && currentCenter !== patchResult.patch.center;
   let changedPackCells = 0;
   let changedGridCells = 0;
   let linkedReligionPackCells = 0;
@@ -281,9 +287,9 @@ function normalizeRequest(request) {
   return normalized;
 }
 
-function normalizePatch(item, request, config, {strict}) {
+function normalizePatch(item, request, config, {strict, keepCultureCenter = false}) {
   let center = Object.prototype.hasOwnProperty.call(request, "center") ? Number(request.center) : Number(item.center);
-  if (!Number.isInteger(center) || center < 0) {
+  if (!keepCultureCenter && (!Number.isInteger(center) || center < 0)) {
     if (strict) return {valid: false, code: "invalid-center", reason: `${config.label}中心必须是非负 pack cell ID`};
     center = -1;
   }
