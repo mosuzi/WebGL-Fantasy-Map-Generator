@@ -6,7 +6,8 @@ import {SURFACE_SIDE_ALPHA} from "../app/webgl-generator/src/renderer/surface-si
 import {
   drawRouteMeshBatches,
   resolveRouteStyle,
-  SELECTED_ROUTE_COLOR
+  SELECTED_ROUTE_COLOR,
+  WATER_ROUTE_COLOR
 } from "../app/webgl-generator/src/renderer/route-style.js";
 import {OBJECT_KIND} from "../app/webgl-generator/src/runtime/object-kinds.js";
 import {buildObjectPickingIndex, pickRoute} from "../app/webgl-generator/src/renderer/picking.js";
@@ -14,6 +15,9 @@ import {routeCurveTolerance, routeVisualPath} from "../app/webgl-generator/src/g
 import {invalidateSeaRouteWater, seaRouteWater, setSeaRouteShoreSurface} from "../app/webgl-generator/src/geometry/sea-route-water.js";
 import {locateGridPoint} from "../app/webgl-generator/src/geometry/grid-point.js";
 import {listHoverGeometry} from "../app/webgl-generator/src/renderer/list-hover-geometry.js";
+import {invalidateRouteRiverPaths} from "../app/webgl-generator/src/geometry/route-river-path.js";
+import {sampleRiverCenterline} from "../app/webgl-generator/src/geometry/river-centerline.js";
+import {createRiverVisualCurveDescriptor} from "../app/webgl-generator/src/geometry/cubic-path.js";
 
 // 玩家地图上主路的中间拐点与次级道路的末端共用这个坐标。
 const junction = [255.75, 661.59];
@@ -136,7 +140,7 @@ const seaStyle = resolveRouteStyle(routes.sea, theme);
 assert.deepEqual(roadStyle.color, theme.lines.routePrimary, "道路必须继续使用主题主路颜色");
 assert.deepEqual(trailStyle.color, theme.lines.routeMinor, "小径必须继续使用主题支路颜色");
 assert.deepEqual(seaStyle.color, theme.lines.routeSecondary, "海路的视觉陆地片段必须沿用对应等级主题色");
-assert.deepEqual(seaStyle.seaColor, [1, 1, 1, theme.lines.routeSecondary[3]], "海路的视觉水面片段必须使用白色 RGB 并保持透明度");
+assert.deepEqual(WATER_ROUTE_COLOR.slice(0, 3), [1, 1, 1], "海洋和通航河道共用白色笔画");
 assert.deepEqual(SELECTED_ROUTE_COLOR, [1, 0.82, 0.34, 1], "选中路线必须继续使用既有金色");
 for (const level of ["primary", "secondary", "minor"]) {
   assert.equal(resolveRouteStyle({...routes.sea, level}, theme).worldWidth, routeWorldWidth(level), `海路 ${level} 世界宽度不得改变`);
@@ -145,11 +149,53 @@ for (const level of ["primary", "secondary", "minor"]) {
 const combined = buildRouteMeshVertices(map, camera, canvas, null, [], theme);
 assert.ok(combined.drawRanges.ordinary.count > 0, "道路和小径必须进入普通路线 batch");
 assert.ok(combined.drawRanges.seaLand.count > 0, "未选海路必须生成视觉陆地棕色 batch");
-assert.equal(combined.drawRanges.seaWater.count, combined.drawRanges.seaLand.count, "未选海路的水面白色 batch 必须复用完全相同的 mesh");
+assert.ok(combined.drawRanges.seaWater.count > combined.drawRanges.seaLand.count, "未选海路的水面使用独立虚线网格");
 assert.equal(combined.stats.maskedSeaRoutes, 1, "跨岸夹具必须识别一条 depth 遮罩海路");
 assertVertexRgb(combined.vertices, combined.drawRanges.seaLand, seaStyle.color, "海路陆地 batch");
-assertVertexRgb(combined.vertices, combined.drawRanges.seaWater, seaStyle.seaColor, "海路水面 batch");
-assertRangePositionsEqual(combined.vertices, combined.drawRanges.seaLand, combined.drawRanges.seaWater);
+assertVertexRgb(combined.vertices, combined.drawRanges.seaWater, WATER_ROUTE_COLOR, "海路水面 batch");
+for (const [x, seen] of [[84, true], [93, false], [102, true], [112, false]]) {
+  assert.equal(meshCoversX(combined, combined.drawRanges.seaWater, x), seen, `海上虚线画点 x=${x}`);
+  assert.equal(meshCoversX(combined, combined.drawRanges.seaLand, x), true, `陆上接港段在 x=${x} 保持连续`);
+}
+
+const riverCenters = [[20, 100], [110, 100], [180, 100], [260, 100], [320, 100], [180, 180], [180, 50]];
+const river = {id: 1, cells: [1, 2, 3, 4], points: [[110, 100], [140, 115], [180, 100], [218, 118], [260, 100], [290, 110], [320, 100]]};
+const inland = {id: 404, type: "road", level: "primary", packCells: [0, 1, 2, 3, 4], points: riverCenters.slice(0, 5)};
+const transverse = {id: 405, type: "trail", packCells: [5, 2, 6], points: [riverCenters[5], riverCenters[2], riverCenters[6]]};
+const mixedMap = {
+  metadata: map.metadata, rivers: {rivers: [river]},
+  pack: {cells: {p: riverCenters, r: [0, 1, 1, 1, 1, 0, 0], fl: [0, 120, 130, 150, 80, 0, 0]}},
+  settlements: {routes: [inland, transverse], cities: []}
+};
+const mixedData = structuredClone(mixedMap);
+const mixed = routeVisualPath(inland, undefined, mixedMap);
+assert.deepEqual(mixed.sections.map(section => section.river), [false, true, false]);
+assert.deepEqual(routeVisualPath(transverse, undefined, mixedMap).sections.map(section => section.river), [false]);
+assert.deepEqual([mixed.points[0], mixed.points.at(-1)], [inland.points[0], inland.points.at(-1)]);
+const mixedSection = mixed.sections[1];
+const riverMidpoint = sampleRiverCenterline(river, river.points).points.find(point => point[0] > 130 && point[1] > 110);
+assert.ok(mixed.points.slice(mixedSection.start, mixedSection.end + 1)
+  .some(point => point[0] === riverMidpoint[0] && point[1] === riverMidpoint[1]));
+assert.equal(listHoverGeometry(mixedMap, {kind: "route", id: inland.id})[0].points, mixed.points);
+const mixedPicking = buildObjectPickingIndex(mixedMap);
+assert.equal(pickRoute(mixedMap, mixedPicking, ...riverMidpoint, 0.2)?.riverNavigation, true);
+assert.equal(pickRoute(mixedMap, mixedPicking, riverMidpoint[0], 100, 0.2), null);
+const reverse = {...inland, packCells: inland.packCells.slice().reverse(), points: inland.points.slice().reverse()};
+assert.deepEqual(routeVisualPath(reverse, undefined, mixedMap).points, mixed.points.slice().reverse());
+const mixedMesh = buildRouteMeshVertices(mixedMap, camera, canvas, null, [], theme);
+assert.equal(mixedMesh.stats.riverNavigationSections, 1);
+const whiteXs = [];
+for (let index = 0; index < mixedMesh.vertices.length; index += 6) {
+  if (mixedMesh.vertices[index + 2] === 1) whiteXs.push((mixedMesh.vertices[index] + 1) * 500);
+}
+assert.ok(whiteXs.length > 0 && Math.min(...whiteXs) > 100 && Math.max(...whiteXs) < 270, "同一条道路的白色只出现在共用河段");
+assert.deepEqual(mixedMap, mixedData, "贴河显示不得写回路线或河流数据");
+river.visualCurve = createRiverVisualCurveDescriptor();
+river.points = river.points.map(([x, y]) => [x, 200 - y]);
+invalidateRouteRiverPaths(mixedMap);
+const editedPath = routeVisualPath(inland, undefined, mixedMap);
+assert.ok(editedPath.points.some(point => point[1] < 90));
+assert.equal(pickRoute(mixedMap, mixedPicking, ...riverMidpoint, 0.2), null, "改河线后复用规范索引也不能拾取旧显示坐标");
 
 const selectedMap = {metadata: map.metadata, settlements: {routes: [routes.sea]}};
 const selected = buildRouteMeshVertices(selectedMap, camera, canvas, {kind: OBJECT_KIND.ROUTE, id: routes.sea.id}, [], theme);
@@ -198,6 +244,7 @@ const shaderSource = sourceBetween(rendererSource, "const vertexShaderSource", "
 assert.match(shaderSource, /float z = u_surfaceSideMode \? \(a_color\.a < 0\.5 \? -0\.5 : 0\.5\) : 0\.0/, "surface 必须继续把陆地、水面和路线分别写入 -0.5 / +0.5 / 0 depth");
 assert.match(drawSource, /gl\.clearDepth\(0\.5\)/, "depth 基准必须保持在陆地与水面之间");
 assert.ok(drawSource.indexOf("drawSurfaceDepthBatch") < drawSource.indexOf("drawRouteMeshBatches"), "最终 surface depth 必须先于路线遮罩绘制");
+assert.ok(drawSource.indexOf('layerOrder.push("rivers")') < drawSource.indexOf('layerOrder.push("routes")'), "道路应覆盖河流");
 assert.match(sourceBetween(rendererSource, "setViewOptions(options", "setVisualTheme"), /refreshCellSurface\(\{draw: false\}\)/, "平滑开关必须先刷新同源 surface depth");
 assert.match(sourceBetween(rendererSource, "refreshHeightCells(gridCells", "refreshLabels()"), /rebuildShoreVisualCache\(\)[\s\S]{0,120}?refreshCellSurface/, "岸线变化必须同步刷新最终 surface depth");
 const pickingRoute = {id: 909, type: "road", points: [[100, 100], [300, 100], [300, 300]]};
@@ -221,7 +268,8 @@ console.log(JSON.stringify({
   hardTransitions: transitionIndexes(maskedSeaColors(hardSurfaceDepth)),
   smoothTransitions: transitionIndexes(maskedSeaColors(smoothSurfaceDepth)),
   seaWorldWidths: Object.fromEntries(["primary", "secondary", "minor"].map(level => [level, resolveRouteStyle({...routes.sea, level}, theme).worldWidth])),
-  canonicalRouteDataUnchanged: true
+  canonicalRouteDataUnchanged: true,
+  riverNavigationSections: mixedMesh.stats.riverNavigationSections
 }, null, 2));
 
 function assertVertexRgb(vertices, range, expected, label) {
@@ -233,15 +281,13 @@ function assertVertexRgb(vertices, range, expected, label) {
   }
 }
 
-function assertRangePositionsEqual(vertices, first, second) {
-  assert.equal(first.count, second.count);
-  for (let index = 0; index < first.count; index++) {
-    const firstOffset = (first.first + index) * 6;
-    const secondOffset = (second.first + index) * 6;
-    assert.equal(vertices[firstOffset], vertices[secondOffset], "海路双色 batch 的 x 必须完全一致");
-    assert.equal(vertices[firstOffset + 1], vertices[secondOffset + 1], "海路双色 batch 的 y 必须完全一致");
-    assert.ok(Math.abs(vertices[firstOffset + 5] - vertices[secondOffset + 5]) < 1e-6, "海路双色 batch 的逐顶点 alpha 必须完全一致");
+function meshCoversX({vertices}, range, x) {
+  const ndc = x / 500 - 1;
+  for (let vertex = range.first; vertex < range.first + range.count; vertex += 3) {
+    const xs = [vertices[vertex * 6], vertices[(vertex + 1) * 6], vertices[(vertex + 2) * 6]];
+    if (Math.min(...xs) <= ndc && ndc <= Math.max(...xs)) return true;
   }
+  return false;
 }
 
 function createMockGl() {

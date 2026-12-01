@@ -1,6 +1,7 @@
 import {routeWorldWidth} from "./line-width-projection.js";
 
 export const SELECTED_ROUTE_COLOR = Object.freeze([1, 0.82, 0.34, 1]);
+export const WATER_ROUTE_COLOR = Object.freeze([1, 1, 1, 0.96]);
 
 const DEFAULT_ROUTE_COLORS = Object.freeze({
   primary: Object.freeze([0.56, 0.47, 0.34, 0.88]),
@@ -13,7 +14,6 @@ export function resolveRouteStyle(route, visualTheme) {
   const color = visualTheme?.lines?.[`route${capitalize(level)}`] || DEFAULT_ROUTE_COLORS[level];
   return {
     color,
-    seaColor: [1, 1, 1, color[3]],
     worldWidth: routeWorldWidth(level)
   };
 }

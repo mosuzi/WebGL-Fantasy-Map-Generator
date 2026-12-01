@@ -50,7 +50,7 @@ const rendererSource = fs.readFileSync(
 );
 assert.match(rendererSource, /viewportBufferTransform\(this\.routeBufferCamera, this\.camera\)/);
 assert.match(rendererSource, /viewportBufferTransform\(this\.riverBufferCamera, this\.camera\)/);
-assert.match(rendererSource, /if \(this\.layerVisibility\.routes\) \{[\s\S]*layerOrder\.push\("routes"\)/);
+assert.match(rendererSource, /if \(this\.layerVisibility\.routes && this\.routeVertexCount > 0\) \{[\s\S]*layerOrder\.push\("routes"\)/);
 assert.match(rendererSource, /if \(this\.layerVisibility\.rivers\) \{[\s\S]*layerOrder\.push\("rivers"\)/);
 assert.match(rendererSource, /this\.routeBufferCamera = snapshotViewportCamera\(camera\)/);
 assert.match(rendererSource, /this\.riverBufferCamera = snapshotViewportCamera\(camera\)/);
@@ -76,7 +76,8 @@ assert.match(rendererSource, /this\.lastDraw = \{\s+sequence: event\.sequence,\s
 assert.match(rendererSource, /matrix\(\$\{preview\.scale\}, 0, 0, \$\{preview\.scale\}, \$\{preview\.translateX\}, \$\{preview\.translateY\}\)/, "实际 overlay 矩阵没有消费设备像素对齐后的平移值");
 assert.match(rendererSource, /const VIEWPORT_LINE_OVERSCAN_RATIO = 0\.5;/, "道路与河流没有使用半个视口的自适应预取范围");
 assert.match(rendererSource, /const VIEWPORT_LINE_OVERSCAN_MAX_CSS_PX = 720;/, "道路与河流预取范围缺少显式性能上限");
-assert.equal([...rendererSource.matchAll(/viewportWorldBounds\(map, camera, canvas, viewportLineOverscanBackingPx\(canvas\)\)/g)].length, 2, "道路与河流没有共同使用自适应预取范围");
+assert.match(rendererSource, /function createRiverMeshBuild\([\s\S]*?viewportWorldBounds\(map, camera, canvas, viewportLineOverscanBackingPx\(canvas\)\)/, "河流应使用自适应预取范围");
+assert.match(rendererSource, /function createRouteMeshBuild\([\s\S]*?const overscan = viewportLineOverscanBackingPx\(canvas\);[\s\S]*?viewportWorldBounds\(map, camera, canvas, overscan\)/, "道路裁剪和虚线应共用自适应预取范围");
 
 console.log(JSON.stringify({
   ok: true,

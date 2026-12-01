@@ -1,12 +1,13 @@
 import {centripetalCatmullRomToBezier} from "./cubic-path.js";
 import {isSeaRouteCurveClear, SEA_ROUTE_MAX_DETOUR, seaRouteAnchor, seaRouteDetour, seaRouteLegLength, seaRouteWater} from "./sea-route-water.js";
+import {routeRiverPaths, ROUTE_RIVER_MAX_OFFSET} from "./route-river-path.js";
 
 export const ROUTE_CURVE_MAX_OFFSET = 6;
 export const ROUTE_CURVE_FINE_TOLERANCE = 0.075;
-export const ROUTE_VISUAL_MAX_OFFSET = ROUTE_CURVE_MAX_OFFSET + SEA_ROUTE_MAX_DETOUR;
+export const ROUTE_VISUAL_MAX_OFFSET = Math.max(ROUTE_RIVER_MAX_OFFSET, ROUTE_CURVE_MAX_OFFSET + SEA_ROUTE_MAX_DETOUR);
 const MAX_SPLITS = 5;
 const cache = new WeakMap();
-const emptyPath = {points: [], spans: [], anchors: 0, invalid: 0, duplicates: 0};
+const emptyPath = {points: [], spans: [], sections: [], anchors: 0, invalid: 0, duplicates: 0};
 
 export function routeCurveTolerance(cssPerWorld) {
   // 低倍画面以亚像素误差为界，固定档位便于缩放往返复用。
@@ -22,12 +23,15 @@ export function routeVisualPath(route, tolerance = ROUTE_CURVE_FINE_TOLERANCE, m
   if (!Array.isArray(source)) return emptyPath;
   const sea = route.type === "searoute";
   const water = sea ? seaRouteWater(map) : null;
-  const key = water ? route : source;
+  const riverPaths = routeRiverPaths(map, route);
+  const key = water || riverPaths ? route : source;
   let entry = cache.get(key);
-  if (entry?.sea !== sea || entry.source !== source || entry.water !== water || (water && (entry.cells !== route.cells || shoreChanged(entry, water)))) {
+  if (entry?.sea !== sea || entry.source !== source || entry.water !== water || entry.riverPaths !== riverPaths ||
+      (water && (entry.cells !== route.cells || shoreChanged(entry, water)))) {
     if (water) water.visited = new Set();
     try {
       entry = createRouteCurve(source, sea, water, route);
+      entry.riverPaths = riverPaths;
       entry.shoreBuckets = water?.visited;
       entry.shoreRevision = water?.revision;
       cache.set(key, entry);
@@ -40,16 +44,47 @@ export function routeVisualPath(route, tolerance = ROUTE_CURVE_FINE_TOLERANCE, m
   const {cubics, indexes, first, anchors, invalid, duplicates} = entry;
   const points = first ? [first] : [];
   const spans = [];
+  const sections = [];
+  const riverLegs = riverPaths && cubics.map(({startIndex}) => {
+    const original = indexes[startIndex];
+    return original.length === 1 && original !== indexes[startIndex - 1] && original !== indexes[startIndex + 1]
+      ? riverPaths.get(original[0]) : null;
+  });
   for (const {startIndex: index, p0, p1, p2, p3} of cubics) {
     const start = points.length - 1;
-    appendCurve(points, p0, p1, p2, p3, tolerance ** 2, MAX_SPLITS);
+    const river = riverLegs?.[index];
+    if (river) {
+      // Keep city and junction anchors at entrances and exits. Consecutive legs on the same river share a station.
+      appendSection(points, sections, [river[0]], false);
+      appendSection(points, sections, river, true);
+      if (!samePoint(river.at(-1), riverLegs[index + 1]?.[0])) appendSection(points, sections, [p3], false);
+    } else {
+      appendCurve(points, p0, p1, p2, p3, tolerance ** 2, MAX_SPLITS);
+      includeSection(sections, start, points.length - 1, false);
+    }
     for (const sourceIndex of indexes[index]) {
       spans[sourceIndex] = [spans[sourceIndex]?.[0] ?? start, points.length - 1];
     }
   }
-  const path = {points, spans, anchors, invalid, duplicates};
+  const path = {points, spans, sections, anchors, invalid, duplicates};
   entry.paths.set(tolerance, path);
   return path;
+}
+
+function appendSection(points, sections, addition, river) {
+  const start = points.length - 1;
+  for (const point of addition) if (!samePoint(points.at(-1), point)) points.push(point);
+  if (points.length - 1 > start) includeSection(sections, start, points.length - 1, river);
+}
+
+function includeSection(sections, start, end, river) {
+  const previous = sections.at(-1);
+  if (previous?.river === river) previous.end = end;
+  else sections.push({start, end, river});
+}
+
+function samePoint(a, b) {
+  return a && b && a[0] === b[0] && a[1] === b[1];
 }
 
 function shoreChanged(entry, water) {

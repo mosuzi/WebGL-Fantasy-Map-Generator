@@ -766,8 +766,14 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
     }
     for (const change of changes) refreshPanelsForEdit(state, change);
   });
-  mapPublication.subscribe(["route-mesh", "river-mesh", "city-relocation", "object-index", "regeneration"], event => {
-    if (!event.replaced && event.changes.some(({domain, effects}) =>
+  mapPublication.subscribe(["route-mesh", "river-mesh", "city-relocation", "object-index", "regeneration", "regeneration-locks"], event => {
+    if (event.replaced) return;
+    if (event.changes.some(({domain, effects}) => effects?.derived?.includes("river-picking") ||
+      (domain === OBJECT_KIND.RIVER && effects?.derived?.includes("river-mesh") && effects.derived.includes("object-index")) ||
+      (domain === "regeneration-locks" && effects?.affected?.some(({kind}) => kind === OBJECT_KIND.RIVER)))) {
+      state.renderer?.refreshRouteRiverPaths();
+    }
+    if (event.changes.some(({domain, effects}) =>
       domain === "regeneration" || effects?.derived?.some(tag => tag === "route-mesh" || tag === "river-mesh" || tag === "city-relocation")
       || effects?.derived?.includes("object-index") && effects?.affected?.some(({kind}) => kind === OBJECT_KIND.CITY))) {
       state.renderer?.invalidateHeightShoreProtection();

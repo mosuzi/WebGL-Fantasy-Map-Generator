@@ -170,37 +170,67 @@ function pushDashedScreenPolyline(vertices, context, screenPoints, color, widthP
     return;
   }
   const maxPieces = Math.max(1, Math.round(Number(dash.maxPieces) || 20000));
+  const padding = Math.max(0, Number(dash.paddingPx) || 0) + widthPx;
+  const canvas = context.canvas;
   let pieces = 0;
-  let phase = 0;
+  let traveled = 0;
+  let dashIndex = -1;
+  let run = [];
+  const flush = () => {
+    if (run.length < 2) return;
+    pushSolidScreenPolyline(vertices, context, run, color, widthPx, true);
+    pieces++;
+    run = [];
+  };
+
   for (let index = 0; index < screenPoints.length - 1; index++) {
     const start = screenPoints[index];
     const end = screenPoints[index + 1];
     const dx = end.x - start.x;
     const dy = end.y - start.y;
     const length = Math.hypot(dx, dy);
-    if (length <= 0.5) continue;
-    let position = 0;
-    while (position < length) {
-      if (pieces >= maxPieces) return;
-      const phaseInPattern = phase % pattern;
-      const drawing = phaseInPattern < dashPx;
-      const remainingPattern = (drawing ? dashPx : pattern) - phaseInPattern;
-      const step = Math.min(remainingPattern, length - position);
-      if (!Number.isFinite(step) || step <= 0.0001) break;
-      if (drawing && step > 0.5) {
-        pushSolidScreenPolyline(vertices, context, [
-          interpolateScreenPoint(start, dx, dy, position / length),
-          interpolateScreenPoint(start, dx, dy, (position + step) / length)
-        ], color, widthPx);
-        pieces++;
-      }
-      position += step;
-      phase += step;
+    if (!length) continue;
+    const [visibleStart, visibleEnd] = visibleSegmentInterval(start, end, canvas, padding);
+    if (visibleEnd <= visibleStart) {
+      flush();
+      traveled += length;
+      continue;
     }
+    for (let piece = Math.floor((traveled + visibleStart * length) / pattern);
+      piece * pattern < traveled + visibleEnd * length; piece++) {
+      const low = Math.max(0, piece * pattern - traveled);
+      const high = Math.min(length, piece * pattern + dashPx - traveled);
+      if (high - low <= 1e-6) continue;
+      if (piece !== dashIndex || run.length === 0) {
+        flush();
+        if (pieces >= maxPieces) return;
+        dashIndex = piece;
+        run = [interpolateScreenPoint(start, dx, dy, low / length)];
+      }
+      run.push(interpolateScreenPoint(start, dx, dy, high / length));
+    }
+    traveled += length;
   }
+  flush();
 }
 
-function pushSolidScreenPolyline(vertices, context, screenPoints, color, widthPx) {
+function visibleSegmentInterval(start, end, canvas, padding) {
+  let low = 0, high = 1;
+  for (const [key, max] of [["x", canvas.width], ["y", canvas.height]]) {
+    const delta = end[key] - start[key];
+    if (delta === 0) {
+      if (start[key] < -padding || start[key] > max + padding) return [0, 0];
+      continue;
+    }
+    const a = (-padding - start[key]) / delta;
+    const b = (max + padding - start[key]) / delta;
+    low = Math.max(low, Math.min(a, b));
+    high = Math.min(high, Math.max(a, b));
+  }
+  return [low, high];
+}
+
+function pushSolidScreenPolyline(vertices, context, screenPoints, color, widthPx, roundCaps = false) {
   const half = widthPx / 2;
   const left = [];
   const right = [];
@@ -218,7 +248,7 @@ function pushSolidScreenPolyline(vertices, context, screenPoints, color, widthPx
     const miter = normalForVector(tangent.x, tangent.y);
     const dot = Math.max(0.3, Math.abs(miter.x * normalAfter.x + miter.y * normalAfter.y));
     const length = Math.min(half / dot, half * 2.6);
-    const capShift = index === 0 ? -half : index === screenPoints.length - 1 ? half : 0;
+    const capShift = roundCaps ? 0 : index === 0 ? -half : index === screenPoints.length - 1 ? half : 0;
     const capBase = {
       x: current.x + tangent.x * capShift,
       y: current.y + tangent.y * capShift
@@ -231,6 +261,21 @@ function pushSolidScreenPolyline(vertices, context, screenPoints, color, widthPx
   for (let index = 0; index < left.length - 1; index++) {
     pushScreenTriangle(vertices, context, left[index], left[index + 1], right[index + 1], color);
     pushScreenTriangle(vertices, context, left[index], right[index + 1], right[index], color);
+  }
+  if (roundCaps && widthPx >= 1.5) {
+    pushRoundScreenCap(vertices, context, screenPoints[0], screenPoints[1], half, color);
+    pushRoundScreenCap(vertices, context, screenPoints.at(-1), screenPoints.at(-2), half, color);
+  }
+}
+
+function pushRoundScreenCap(vertices, context, center, inside, radius, color) {
+  const angle = Math.atan2(center.y - inside.y, center.x - inside.x) - Math.PI / 2;
+  let a = {x: center.x + radius * Math.cos(angle), y: center.y + radius * Math.sin(angle)};
+  for (let index = 1; index <= 4; index++) {
+    const next = angle + index * Math.PI / 4;
+    const b = {x: center.x + radius * Math.cos(next), y: center.y + radius * Math.sin(next)};
+    pushScreenTriangle(vertices, context, center, a, b, color);
+    a = b;
   }
 }
 

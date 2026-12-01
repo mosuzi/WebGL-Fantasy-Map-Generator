@@ -3,7 +3,9 @@ import {buildObjectPickingIndex, CITY_PICK_RADIUS_CSS_PX, pickCity, pickGridCell
 import {goodDisplayName} from "../generator/economy-display-properties.js";
 import {manualLabelPlacement} from "./manual-label-path.js";
 import {isSharedCubicCurve, sampleCentripetalCatmullRom} from "../geometry/cubic-path.js";
-import {routeCurveTolerance, routeVisualPath, ROUTE_CURVE_MAX_OFFSET, ROUTE_VISUAL_MAX_OFFSET} from "../geometry/route-visual-path.js";
+import {routeCurveTolerance, routeVisualPath, ROUTE_VISUAL_MAX_OFFSET} from "../geometry/route-visual-path.js";
+import {sampleRiverCenterline} from "../geometry/river-centerline.js";
+import {invalidateRouteRiverPaths} from "../geometry/route-river-path.js";
 import {invalidateSeaRouteWater, setSeaRouteShoreSurface} from "../geometry/sea-route-water.js";
 import {bindVertexBuffer, createProgram} from "./gl-utils.js";
 import {createRenderContext, worldToNdcPoint, worldToScreenPixel} from "./render-context.js";
@@ -24,7 +26,6 @@ import {
   clamp,
   isWorldPoint,
   mix,
-  smoothWorldPathWithValues,
 } from "./geometry.js";
 import {
   boundaryLineModeForOptions,
@@ -170,7 +171,7 @@ import {isLabelTargetHighlighted, matchesLabelTarget, shouldShowDefaultSelection
 import {showListHoverOutline} from "./list-hover-outline.js";
 import {DEFAULT_VISUAL_THEME_ID, resolveVisualTheme} from "./themes.js";
 import {DEFAULT_STATE_BORDER_BLEND, normalizeStateBorderBlendStyle} from "./state-border-blend-style.js";
-import {drawRouteMeshBatches, emptyRouteDrawRanges, resolveRouteStyle, SELECTED_ROUTE_COLOR} from "./route-style.js";
+import {drawRouteMeshBatches, emptyRouteDrawRanges, resolveRouteStyle, SELECTED_ROUTE_COLOR, WATER_ROUTE_COLOR} from "./route-style.js";
 import {emptyOceanCurrentLayerStats, pushOceanCurrentLayer} from "./ocean-current-layer.js";
 import {pushMilitaryFrontLayer} from "./military-front-layer.js";
 import {snapshotViewportCamera, viewportBufferTransform} from "./viewport-buffer-transform.js";
@@ -2496,6 +2497,7 @@ export class PlaceholderMapRenderer {
     this.shoreVisualPaths = after;
     commitShorePathIndexes(this.map, before, after);
     invalidateSeaRouteWater(this.map, crossings);
+    invalidateRouteRiverPaths(this.map);
     this.gpuResidentHardShoreLineVertices = new Float32Array();
     this.gpuResidentSmoothShoreLineVertices = new Float32Array();
     this.gpuResidentShoreSurfaceCache.clear();
@@ -3171,6 +3173,13 @@ export class PlaceholderMapRenderer {
     const refreshed = refreshRiversInPickingIndex(this.objectPickingIndex, this.map.rivers?.rivers || [], this.map);
     if (binding) adoptObjectPickingResourceBinding(this, binding);
     return refreshed;
+  }
+
+  refreshRouteRiverPaths() {
+    if (!this.map) return;
+    invalidateRouteRiverPaths(this.map);
+    this.dynamicBuffersDirty.routes = true;
+    if (this.layerVisibility.routes) this.scheduleRouteBufferRefresh();
   }
 
   refreshRoutePickingIndex(binding = null) {
@@ -4002,18 +4011,6 @@ export class PlaceholderMapRenderer {
       gl.drawArrays(gl.TRIANGLES, 0, this.politicalMeshDebugVertexCount);
       gl.disable(gl.BLEND);
     }
-    const routePreviewTransform = viewportBufferTransform(this.routeBufferCamera, this.camera);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.routeBuffer);
-    gl.uniform1f(this.locations.scale, routePreviewTransform.scale);
-    gl.uniform2f(this.locations.offset, routePreviewTransform.offsetX, routePreviewTransform.offsetY);
-    bindVertexBuffer(gl, this.locations);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    if (this.layerVisibility.routes) {
-      drawRouteMeshBatches(gl, this.routeDrawRanges);
-      if (this.routeVertexCount > 0) layerOrder.push("routes");
-    }
-    gl.disable(gl.BLEND);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.tradeFlowBuffer);
     gl.uniform1f(this.locations.scale, 1);
     gl.uniform2f(this.locations.offset, 0, 0);
@@ -4046,6 +4043,18 @@ export class PlaceholderMapRenderer {
       if (this.riverVertexCount > 0) layerOrder.push("rivers");
     }
     gl.disable(gl.BLEND);
+    if (this.layerVisibility.routes && this.routeVertexCount > 0) {
+      const routePreviewTransform = viewportBufferTransform(this.routeBufferCamera, this.camera);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.routeBuffer);
+      gl.uniform1f(this.locations.scale, routePreviewTransform.scale);
+      gl.uniform2f(this.locations.offset, routePreviewTransform.offsetX, routePreviewTransform.offsetY);
+      bindVertexBuffer(gl, this.locations);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      drawRouteMeshBatches(gl, this.routeDrawRanges);
+      gl.disable(gl.BLEND);
+      layerOrder.push("routes");
+    }
     let gridCellsDrawCalls = 0;
     if (this.layerVisibility.gridCells && this.gridCellDiagnostics.ready && this.gridCellDiagnosticsVertexCount > 0) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.gridCellDiagnosticsBuffer);
@@ -4414,7 +4423,8 @@ export class PlaceholderMapRenderer {
     const riverControlPoint = pickRiverControlPoint(this.riverWaypointPreview, world.x, world.y, this.pickThresholdWorld(13));
     const lake = hasGridCell ? pickLakeObject(this.map, result) : null;
     const politicalObject = hasGridCell ? pickPoliticalObject(this.map, result, this.colorMode) : null;
-    const object = militaryIcon || markerIcon || labelHit || diplomacyRelation || tradeFlow || lake || cityObject || marker || military || riverControlPoint || river || route || politicalObject;
+    const riverOrRoute = route?.riverNavigation ? route : river || route;
+    const object = militaryIcon || markerIcon || labelHit || diplomacyRelation || tradeFlow || lake || cityObject || marker || military || riverControlPoint || riverOrRoute || politicalObject;
     this.lastObjectCandidateCount = (labelHit ? 1 : 0) + (cityObject?.candidateCount || 0) + (marker?.candidateCount || 0) + (military?.candidateCount || 0) + (highlightedConnector?.candidateCount || tradeFlow?.candidateCount || 0) + (route?.candidateCount || 0) + (river?.candidateCount || 0) + (riverControlPoint ? 1 : 0) + (lake ? 1 : 0) + (politicalObject ? 1 : 0);
     const gridPackCellCount = Number.isInteger(result.gridCell)
       ? Number(this.gridCellDiagnostics.packCounts?.[result.gridCell] || 0)
@@ -8377,11 +8387,6 @@ function pushGradientTriangle(vertices, context, a, b, c, colorA, colorB, colorC
   pushWorldVertex(vertices, context, c, colorC);
 }
 
-const LINE_SMOOTHING = Object.freeze({
-  river: Object.freeze({iterations: 1, factor: 0.2}),
-  riverSelection: Object.freeze({iterations: 1, factor: 0.18})
-});
-
 function viewportWorldBounds(map, camera, canvas, marginPx = 0) {
   if (!map?.metadata || !camera || !canvas) return null;
   const width = Math.max(1, canvas.width || canvas.clientWidth || 1);
@@ -8646,13 +8651,7 @@ function getRiverRenderPath(river, {map, spacing, stats}, points, bank) {
     stats.maxFlux = Math.max(stats.maxFlux, runningFlux);
   }
 
-  let path;
-  if (isSharedCubicCurve(river.visualCurve)) {
-    const sampled = sampleCentripetalCatmullRom(points, {values: widths});
-    path = {points: sampled.points, widths: sampled.values};
-  } else {
-    path = smoothWorldPathWithValues(points, widths, LINE_SMOOTHING.river);
-  }
+  const path = sampleRiverCenterline(river, points, widths);
   // Coincident samples must represent one station for both the budget and mesh.
   let count = 0;
   for (let i = 0; i < path.points.length; i++) {
@@ -8948,10 +8947,12 @@ async function buildRouteMeshVerticesAsync(map, camera, canvas, selection, objec
 function createRouteMeshBuild(map, camera, canvas, selection, objectHighlights, visualTheme) {
   const context = createRenderContext(map, {camera, canvas});
   const projection = createLineWidthProjection({map, camera, canvas});
+  const overscan = viewportLineOverscanBackingPx(canvas);
   return {
     context,
     projection,
-    viewportBounds: viewportWorldBounds(map, camera, canvas, viewportLineOverscanBackingPx(canvas)),
+    viewportBounds: viewportWorldBounds(map, camera, canvas, overscan),
+    overscan,
     visualTheme,
     selection,
     objectHighlights,
@@ -8970,8 +8971,7 @@ function pushRouteMesh(build, route) {
     return true;
   }
   build.stats.sourcePoints += route.points.length;
-  const margin = route.type === "searoute" ? ROUTE_VISUAL_MAX_OFFSET : ROUTE_CURVE_MAX_OFFSET;
-  if (!worldPathIntersectsBounds(route.points, build.viewportBounds, margin)) {
+  if (!worldPathIntersectsBounds(route.points, build.viewportBounds, ROUTE_VISUAL_MAX_OFFSET)) {
     build.stats.culledRoutes++;
     return true;
   }
@@ -9001,25 +9001,33 @@ function pushRouteMesh(build, route) {
   const widthPx = renderedProjection.backingWidth;
   recordProjectedWidth(build.stats, baseProjection);
   if (selected) build.stats.selectedHaloRoutes++;
-  const dash = !selected && style.dash ? {
-    dashPx: style.dash[0] * build.projection.backingPerCss,
-    gapPx: style.dash[1] * build.projection.backingPerCss,
-    maxPieces: MAX_ROUTE_DASH_PIECES
-  } : null;
-  const isMaskedSeaRoute = route.type === "searoute" && !selected;
-  const target = isMaskedSeaRoute ? build.seaLandVertices : build.vertices;
-  const before = target.length;
-  pushScreenPolyline(target, build.context, points, color, widthPx, dash, 0);
-  let addedVertices = (target.length - before) / 6;
-  if (isMaskedSeaRoute && addedVertices > 0) {
-    const [red, green, blue, alpha] = withProjectedLineAlpha(style.seaColor, baseProjection.alpha);
-    // 水陆颜色由同一组位置顶点生成，避免跨岸时两次细分产生不同轮廓。
-    for (let index = before; index < target.length; index += 6) {
-      build.seaWaterVertices.push(target[index], target[index + 1], red, green, blue, alpha);
+  const sea = route.type === "searoute";
+  const startLength = build.vertices.length + build.seaLandVertices.length + build.seaWaterVertices.length;
+  if (selected || (!sea && !path.sections.some(section => section.river))) {
+    pushScreenPolyline(build.vertices, build.context, points, color, widthPx, null, 0);
+  } else {
+    const waterColor = withProjectedLineAlpha(WATER_ROUTE_COLOR, baseProjection.alpha);
+    const dash = {
+      dashPx: Math.max(8 * build.projection.backingPerCss, 2.5 * widthPx),
+      gapPx: Math.max(10 * build.projection.backingPerCss, 3 * widthPx),
+      paddingPx: build.overscan,
+      maxPieces: MAX_ROUTE_DASH_PIECES
+    };
+    for (const {start, end, river} of path.sections) {
+      const sectionPoints = start === 0 && end === points.length - 1 ? points : points.slice(start, end + 1);
+      if (river) {
+        pushScreenPolyline(build.vertices, build.context, sectionPoints, waterColor, widthPx, dash, 0);
+        build.stats.riverNavigationSections++;
+      } else if (sea) {
+        pushScreenPolyline(build.seaLandVertices, build.context, sectionPoints, color, widthPx, null, 0);
+        pushScreenPolyline(build.seaWaterVertices, build.context, sectionPoints, waterColor, widthPx, dash, 0);
+      } else {
+        pushScreenPolyline(build.vertices, build.context, sectionPoints, color, widthPx, null, 0);
+      }
     }
-    addedVertices *= 2;
-    build.stats.maskedSeaRoutes++;
+    if (sea) build.stats.maskedSeaRoutes++;
   }
+  const addedVertices = (build.vertices.length + build.seaLandVertices.length + build.seaWaterVertices.length - startLength) / 6;
   if (addedVertices <= 0) return true;
   build.stats.renderedRoutes++;
   build.stats.vertices += addedVertices;
@@ -9108,6 +9116,7 @@ function emptyRouteRenderStats(projection = null) {
     selectedHaloCssPx: ROUTE_SELECTION_HALO_CSS_PX,
     selectedHaloRoutes: 0,
     maskedSeaRoutes: 0,
+    riverNavigationSections: 0,
     pointBudgetExceeded: false,
     vertexBudgetExceeded: false,
     aborted: false

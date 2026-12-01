@@ -8,9 +8,9 @@ import {reassessGeneratedProvincialCapitals} from "./provincial-capitals.js";
 import {createCityScaleContext, defaultCityVisual, deriveCityScale, resolveCityVisual} from "../runtime/city-visuals.js";
 import {reconcileSettlementCellIdentity} from "../runtime/settlement-cell-index.js";
 import {cityDevelopmentEffects, cityRoadPriority, estimateCityPopulationPotential} from "./city-development.js";
+import {isNavigableRiverCell} from "../geometry/river-navigation.js";
 
 const MIN_PASSABLE_SEA_TEMP = -4;
-const MIN_NAVIGABLE_FLUX = 100;
 const RIVER_ROUTE_TYPE_MODIFIER = 1.5;
 const GOOD_SOURCE_MARKER = 2;
 const NON_NAVIGABLE_LAKE_GROUPS = new Set(["dry", "frozen", "lava"]);
@@ -1553,10 +1553,6 @@ function countPositive(values = []) {
   let count = 0;
   for (const value of values || []) if (value > 0) count++;
   return count;
-}
-
-function isNavigableRiverCell(cells, cell) {
-  return Boolean(cells.r?.[cell]) && (cells.fl?.[cell] || 0) >= MIN_NAVIGABLE_FLUX;
 }
 
 function resolveLakeDrainFeature(pack, lakeFeatureId, riversById) {

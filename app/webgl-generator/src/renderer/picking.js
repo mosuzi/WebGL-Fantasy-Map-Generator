@@ -3,7 +3,7 @@ import {riverShorePoints} from "../geometry/river-shores.js";
 import {riverDeltaBranches} from "../geometry/river-deltas.js";
 import {resolveBiomeDescriptor} from "../generator/biome-registry.js";
 import {isSharedCubicCurve, sampleCentripetalCatmullRom} from "../geometry/cubic-path.js";
-import {routeVisualPath, ROUTE_CURVE_MAX_OFFSET, ROUTE_VISUAL_MAX_OFFSET} from "../geometry/route-visual-path.js";
+import {routeVisualPath, ROUTE_VISUAL_MAX_OFFSET} from "../geometry/route-visual-path.js";
 import {markerPresentationRecords} from "../domains/markers/presentation.js";
 import {visibleSocialOwnerId} from "./color-modes.js";
 
@@ -250,8 +250,11 @@ export function pickRoute(map, index, worldX, worldY, maxDistance) {
   for (const segment of routeSegments) {
     candidateCount++;
     const route = segment.route;
-    const allowance = route.type === "searoute" ? ROUTE_VISUAL_MAX_OFFSET : ROUTE_CURVE_MAX_OFFSET;
-    const distance = routeSegmentDistance(map, segment, worldX, worldY, maxDistance + allowance);
+    if (distanceToSegment(worldX, worldY, segment.a, segment.b) > radius) continue;
+    const path = routeVisualPath(route, undefined, map);
+    const span = path.spans[segment.index];
+    if (!span) continue;
+    const distance = pathSpanDistance(path.points, span[0], span[1], worldX, worldY);
     if (distance > maxDistance || (best && distance >= best.distance)) continue;
     const from = map.settlements.cities[route.from];
     const to = map.settlements.cities[route.to];
@@ -263,7 +266,9 @@ export function pickRoute(map, index, worldX, worldY, maxDistance) {
       from: from?.name || "unknown",
       to: to?.name || "unknown",
       distance,
-      candidateCount
+      candidateCount,
+      riverNavigation: path.sections.some(({start, end, river}) => river &&
+        pathSpanDistance(path.points, Math.max(start, span[0]), Math.min(end, span[1]), worldX, worldY) <= distance + 1e-6)
     };
   }
 
@@ -271,14 +276,9 @@ export function pickRoute(map, index, worldX, worldY, maxDistance) {
   return best;
 }
 
-function routeSegmentDistance(map, segment, x, y, radius) {
-  // 规范线段继续用于索引，只有候选命中曲线范围时才检查细分线段。
-  if (distanceToSegment(x, y, segment.a, segment.b) > radius) return Infinity;
-  const {points, spans} = routeVisualPath(segment.route, undefined, map);
-  const span = spans[segment.index];
-  if (!span) return Infinity;
+function pathSpanDistance(points, start, end, x, y) {
   let distance = Infinity;
-  for (let i = span[0]; i < span[1]; i++) {
+  for (let i = start; i < end; i++) {
     distance = Math.min(distance, distanceToSegment(x, y, points[i], points[i + 1]));
   }
   return distance;
