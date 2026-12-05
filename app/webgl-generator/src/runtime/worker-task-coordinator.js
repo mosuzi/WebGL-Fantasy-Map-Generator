@@ -593,6 +593,7 @@ export function createWorkerTaskCoordinator({createWorker, getBinding, validateB
           signal: streamController.signal,
           packetUnits: runOptions.streamPacketUnits,
           recordUnits: runOptions.streamRecordUnits,
+          packReferenceArrays: runOptions.streamPackReferenceArrays,
           sliceBytes: runOptions.streamSliceBytes,
           budgetMs: runOptions.streamBudgetMs,
           yieldToMain: runOptions.streamYieldToMain,

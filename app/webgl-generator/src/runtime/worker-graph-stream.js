@@ -22,15 +22,16 @@ export async function* encodeWorkerGraph(value, options = {}) {
   const budgetMs = Math.max(1, Number(options.budgetMs) || 6);
   const yieldToMain = typeof options.yieldToMain === "function" ? options.yieldToMain : defaultYield;
   const report = typeof options.onProgress === "function" ? options.onProgress : () => {};
+  const packReferenceArrays = options.packReferenceArrays === true;
   const streamChecksum = options.checksum === true ? createStreamChecksum() : null;
   const ids = new Map();
   const nodes = [];
   let deadline = now() + budgetMs;
   let discoveredEntries = 0;
 
-  const checkpoint = async (force = false) => {
+  const sliceExpired = () => now() >= deadline;
+  const checkpoint = async () => {
     throwIfAborted(signal);
-    if (!force && now() < deadline) return;
     await yieldToMain();
     throwIfAborted(signal);
     deadline = now() + budgetMs;
@@ -57,6 +58,7 @@ export async function* encodeWorkerGraph(value, options = {}) {
     return {type: REFERENCE_VALUE, id};
   };
 
+  throwIfAborted(signal);
   const root = encodeValue(value);
   for (let index = 0; index < nodes.length; index += 1) {
     const node = nodes[index];
@@ -65,39 +67,47 @@ export async function* encodeWorkerGraph(value, options = {}) {
       node.buffer = encodeValue(source.buffer).id;
     } else if (node.kind === "object" || node.kind === "array") {
       let denseNumeric = node.kind === "array";
-      let denseNumericEntries = 0;
+      let denseReferences = denseNumeric && packReferenceArrays && source.length >= recordUnits;
+      let denseEntries = 0;
       for (const key in source) {
         if (!Object.prototype.hasOwnProperty.call(source, key)) continue;
         const item = source[key];
-        if (denseNumeric && isCanonicalArrayIndex(key, source.length) && typeof item === "number") denseNumericEntries += 1;
-        else denseNumeric = false;
-        encodeValue(item);
+        if (denseNumeric || denseReferences) {
+          const sequential = key === String(denseEntries++);
+          denseNumeric = denseNumeric && sequential && typeof item === "number";
+          denseReferences = denseReferences && sequential && item !== null && typeof item === "object";
+        }
+        if (typeof item !== "number") encodeValue(item);
         discoveredEntries += 1;
-        await checkpoint();
+        if ((discoveredEntries & 127) === 0 && sliceExpired()) await checkpoint();
       }
-      if (denseNumeric && denseNumericEntries === source.length) node.kind = "numeric-array";
+      if ((denseNumeric || denseReferences) && denseEntries === source.length) {
+        if (denseNumeric) node.kind = "numeric-array";
+        else if (denseReferences) node.packedReferences = true;
+      }
     } else if (node.kind === "map") {
       for (const [key, item] of source) {
         encodeValue(key);
         encodeValue(item);
         discoveredEntries += 1;
-        await checkpoint();
+        if ((discoveredEntries & 127) === 0 && sliceExpired()) await checkpoint();
       }
     } else if (node.kind === "set") {
       for (const item of source) {
         encodeValue(item);
         discoveredEntries += 1;
-        await checkpoint();
+        if ((discoveredEntries & 127) === 0 && sliceExpired()) await checkpoint();
       }
     }
   }
   report("discover", {nodes: nodes.length, entries: discoveredEntries});
-  await checkpoint(true);
+  await checkpoint();
 
   let sequence = 0;
   let records = [];
   let units = 0;
   const makePacket = (transferables = [], done = false) => {
+    throwIfAborted(signal);
     const packetSequence = sequence++;
     if (streamChecksum) updateStreamChecksumValue(streamChecksum, ["packet", packetSequence, done, records]);
     const message = {
@@ -134,10 +144,10 @@ export async function* encodeWorkerGraph(value, options = {}) {
         const buffer = node.source.slice(offset, Math.min(node.source.byteLength, offset + bufferChunkBytes));
         addRecord({type: "buffer-chunk", id: node.id, offset, buffer});
         yield makePacket([buffer]);
-        await checkpoint();
+        if (sliceExpired()) await checkpoint();
       }
     } else {
-      const buffer = await copyArrayBuffer(node.source, sliceBytes, checkpoint);
+      const buffer = await copyArrayBuffer(node.source, sliceBytes, sliceExpired, checkpoint);
       addRecord({type: "buffer", id: node.id, buffer});
       bufferTransfers.push(buffer);
       bufferTransferBytes += buffer.byteLength;
@@ -147,7 +157,7 @@ export async function* encodeWorkerGraph(value, options = {}) {
         bufferTransferBytes = 0;
       }
     }
-    await checkpoint();
+    if (sliceExpired()) await checkpoint();
   }
   if (bufferTransfers.length || records.length) yield makePacket(bufferTransfers);
 
@@ -157,7 +167,7 @@ export async function* encodeWorkerGraph(value, options = {}) {
   for (const node of nodes) {
     if (node.kind !== "numeric-array") continue;
     if (numericBatch.length && numericValues + node.source.length > numericBatchValues) {
-      const packed = await packNumericArrays(numericBatch, checkpoint);
+      const packed = await packNumericArrays(numericBatch, sliceExpired, checkpoint);
       addRecord(packed.record, numericBatch.length);
       yield makePacket([packed.buffer]);
       numericBatch = [];
@@ -166,16 +176,16 @@ export async function* encodeWorkerGraph(value, options = {}) {
     numericBatch.push(node);
     numericValues += node.source.length;
     if (numericValues >= numericBatchValues || numericBatch.length >= packetUnits) {
-      const packed = await packNumericArrays(numericBatch, checkpoint);
+      const packed = await packNumericArrays(numericBatch, sliceExpired, checkpoint);
       addRecord(packed.record, numericBatch.length);
       yield makePacket([packed.buffer]);
       numericBatch = [];
       numericValues = 0;
     }
-    await checkpoint();
+    if (sliceExpired()) await checkpoint();
   }
   if (numericBatch.length) {
-    const packed = await packNumericArrays(numericBatch, checkpoint);
+    const packed = await packNumericArrays(numericBatch, sliceExpired, checkpoint);
     addRecord(packed.record, numericBatch.length);
     yield makePacket([packed.buffer]);
   }
@@ -184,20 +194,35 @@ export async function* encodeWorkerGraph(value, options = {}) {
     if (node.kind === "buffer" || node.kind === "view" || node.kind === "numeric-array") continue;
     addRecord(createDefinitionRecord(node));
     if (units >= packetUnits) yield makePacket();
-    await checkpoint();
+    if (sliceExpired()) await checkpoint();
   }
   for (const node of nodes) {
     if (node.kind !== "view") continue;
     addRecord(createViewRecord(node));
     if (units >= packetUnits) yield makePacket();
-    await checkpoint();
+    if (sliceExpired()) await checkpoint();
   }
   if (records.length) yield makePacket();
   report("definitions", {nodes: nodes.length});
 
   for (const node of nodes) {
     const source = node.source;
-    if (node.kind === "object" || node.kind === "array") {
+    if (node.packedReferences) {
+      // 连续的对象数组只传引用编号，保留别名和循环引用。
+      for (let start = 0; start < source.length;) {
+        const count = Math.min(recordUnits, source.length - start);
+        const references = new Uint32Array(count);
+        for (let index = 0; index < count; index++) {
+          const reference = ids.get(source[start + index]);
+          if (reference === undefined) throw graphError("worker_graph_reference_missing", "Worker 图数组引用尚未定义");
+          references[index] = reference;
+        }
+        addRecord({type: "array-references", id: node.id, start, references}, count);
+        start += count;
+        if (units >= packetUnits) yield makePacket();
+        if (sliceExpired()) await checkpoint();
+      }
+    } else if (node.kind === "object" || node.kind === "array") {
       let entries = [];
       for (const key in source) {
         if (!Object.prototype.hasOwnProperty.call(source, key)) continue;
@@ -206,7 +231,7 @@ export async function* encodeWorkerGraph(value, options = {}) {
           addRecord({type: "properties", id: node.id, entries}, entries.length);
           entries = [];
           if (units >= packetUnits) yield makePacket();
-          await checkpoint();
+          if (sliceExpired()) await checkpoint();
         }
       }
       if (entries.length) addRecord({type: "properties", id: node.id, entries}, entries.length);
@@ -218,7 +243,7 @@ export async function* encodeWorkerGraph(value, options = {}) {
           addRecord({type: "map-entries", id: node.id, entries}, entries.length);
           entries = [];
           if (units >= packetUnits) yield makePacket();
-          await checkpoint();
+          if (sliceExpired()) await checkpoint();
         }
       }
       if (entries.length) addRecord({type: "map-entries", id: node.id, entries}, entries.length);
@@ -230,14 +255,15 @@ export async function* encodeWorkerGraph(value, options = {}) {
           addRecord({type: "set-values", id: node.id, entries}, entries.length);
           entries = [];
           if (units >= packetUnits) yield makePacket();
-          await checkpoint();
+          if (sliceExpired()) await checkpoint();
         }
       }
       if (entries.length) addRecord({type: "set-values", id: node.id, entries}, entries.length);
     }
     if (units >= packetUnits) yield makePacket();
-    await checkpoint();
+    if (sliceExpired()) await checkpoint();
   }
+  throwIfAborted(signal);
   addRecord({type: "root", value: root});
   addRecord({type: "end", nodes: nodes.length, entries: discoveredEntries});
   yield makePacket([], true);
@@ -394,6 +420,17 @@ export function createWorkerGraphDecoder(options = {}) {
       }
       return;
     }
+    if (record.type === "array-references") {
+      const target = getNode(record.id);
+      const start = assertLength(record.start);
+      const references = record.references;
+      if (!Array.isArray(target) || !(references instanceof Uint32Array) || start + references.length > target.length) {
+        throw graphError("worker_graph_array_references_invalid", "Worker 图数组引用范围无效");
+      }
+      for (let index = 0; index < references.length; index++) target[start + index] = getNode(references[index]);
+      decodedEntries += references.length;
+      return;
+    }
     if (record.type === "properties") {
       const target = getNode(record.id);
       if (!Array.isArray(record.entries)) throw graphError("worker_graph_entries_invalid", "Worker 图属性记录无效");
@@ -544,18 +581,18 @@ function assertTypedArrayConstructor(name) {
   return Constructor;
 }
 
-async function copyArrayBuffer(source, sliceBytes, checkpoint) {
+async function copyArrayBuffer(source, sliceBytes, sliceExpired, checkpoint) {
   const output = new ArrayBuffer(source.byteLength);
   const input = new Uint8Array(source);
   const target = new Uint8Array(output);
   for (let offset = 0; offset < input.length; offset += sliceBytes) {
     target.set(input.subarray(offset, Math.min(input.length, offset + sliceBytes)), offset);
-    await checkpoint();
+    if (sliceExpired()) await checkpoint();
   }
   return output;
 }
 
-async function packNumericArrays(nodes, checkpoint) {
+async function packNumericArrays(nodes, sliceExpired, checkpoint) {
   const entries = [];
   const total = nodes.reduce((sum, node) => sum + node.source.length, 0);
   const values = new Float64Array(total);
@@ -564,17 +601,12 @@ async function packNumericArrays(nodes, checkpoint) {
     entries.push(node.id, offset, node.source.length);
     for (let index = 0; index < node.source.length; index += 1) {
       values[offset + index] = node.source[index];
-      if ((index & 2047) === 2047) await checkpoint();
+      if ((index & 2047) === 2047 && sliceExpired()) await checkpoint();
     }
     offset += node.source.length;
-    await checkpoint();
+    if (sliceExpired()) await checkpoint();
   }
   return {record: {type: "numeric-arrays", entries, buffer: values.buffer}, buffer: values.buffer};
-}
-
-function isCanonicalArrayIndex(key, length) {
-  const index = Number(key);
-  return Number.isSafeInteger(index) && index >= 0 && index < length && String(index) === key;
 }
 
 function defineEnumerableProperty(target, key, value) {

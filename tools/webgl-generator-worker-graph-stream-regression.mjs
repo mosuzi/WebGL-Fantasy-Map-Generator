@@ -58,6 +58,18 @@ assert.equal({}.safeOwnKey, undefined);
 assert.ok(fixtureClone.packetStats.every(item => item.records <= 16));
 assert.equal(sharedBuffer.byteLength, 96, "正式输入 buffer 不得被转移或脱离");
 
+const sharedRow = [1, 2];
+const referenceRows = Array(24).fill(sharedRow);
+referenceRows[12] = referenceRows;
+const rowsWithProperty = Array(16).fill(sharedRow);
+rowsWithProperty.label = "保留附加属性";
+const referenceClone = await cloneWorkerGraphByPackets({referenceRows, rowsWithProperty}, {
+  packReferenceArrays: true, packetUnits: 16, recordUnits: 8, yieldToMain: async () => {}
+});
+assert.equal(referenceClone.value.referenceRows[12], referenceClone.value.referenceRows);
+assert.equal(referenceClone.value.referenceRows[0], referenceClone.value.rowsWithProperty[0]);
+assert.deepEqual(referenceClone.value.rowsWithProperty, rowsWithProperty);
+
 const checksumPackets = [];
 for await (const packet of encodeWorkerGraph({map: {cells: [1, 2, 3]}, kind: "zones"}, {
   streamId: "checksum",
@@ -179,6 +191,7 @@ for await (const packet of encodeWorkerGraph({map, kind: "zones"}, {
   streamId: `map-${cellsTarget}`,
   packetUnits: 4096,
   recordUnits: 512,
+  packReferenceArrays: cellsTarget === 100000,
   sliceBytes: 128 * 1024,
   budgetMs: 3,
   yieldToMain: () => new Promise(resolve => setTimeout(() => {

@@ -6331,6 +6331,8 @@ async function exportMapArchiveViaWorker(state, documentRef, {operation = null, 
   const output = await state.workerTaskCoordinator.run(REGENERATION_WORKER_TASK, {map, mode: "archive-export", archive}, {
     binding,
     signal: operation?.signal || null,
+    streamPacketUnits: 16 * 1024,
+    streamPackReferenceArrays: true,
     onProgress: (stage, detail = {}) => operation?.report(stage, {
       ...detail,
       message: progressMessage?.(stage, detail) || detail.message || "正在整理地图存档"
