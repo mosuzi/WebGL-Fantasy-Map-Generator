@@ -6309,7 +6309,7 @@ async function exportPackGeoJsonViaWorker(state, documentRef, options = {}, rang
 
 async function exportMapArchiveViaWorker(state, documentRef, {operation = null, encoding = "webfmg-v3", resultType = "bytes", progressMessage = null} = {}) {
   assertMapAvailable(state);
-  const map = state.map;
+  const map = {...state.map};
   const units = normalizeUnitPreferences(readControlPreferences(documentRef).units);
   const archive = {
     operation: MAP_FILE_IO_WORKER_OPERATIONS.EXPORT,
@@ -6327,29 +6327,22 @@ async function exportMapArchiveViaWorker(state, documentRef, {operation = null, 
     resultType
   };
   const binding = createRegenerationWorkerBinding(state, operation);
+  // 存档必须包含当前地图的全部编辑，计算副本只同步命令声明的字段。
   const output = await state.workerTaskCoordinator.run(REGENERATION_WORKER_TASK, {map, mode: "archive-export", archive}, {
     binding,
     signal: operation?.signal || null,
-    sessionMode: "map-mirror",
-    sessionPayload: {mode: "archive-export", archive},
     onProgress: (stage, detail = {}) => operation?.report(stage, {
       ...detail,
       message: progressMessage?.(stage, detail) || detail.message || "正在整理地图存档"
     })
   });
-  try {
-    if (output.mode !== "archive-export" || !output.archive || !sameRegenerationWorkerBinding(output.binding, binding)) {
-      const error = new Error("地图存档 Worker 返回了无效结果");
-      error.code = "worker_protocol_binding_mismatch";
-      throw error;
-    }
-    validateWholeMapExportResult({binding, output: output.archive, sourceMap: map});
-  } catch (error) {
-    invalidatePendingWholeMapWorkerSession(state, output, "archive-export-result-invalid");
+  if (output.mode !== "archive-export" || !output.archive || !sameRegenerationWorkerBinding(output.binding, binding)) {
+    const error = new Error("地图存档 Worker 返回了无效结果");
+    error.code = "worker_protocol_binding_mismatch";
     throw error;
   }
-  const worker = await commitRegenerationWorkerSession(state, output.worker, operation, {expectedRevisionDelta: 0});
-  return {...output.archive, worker};
+  validateWholeMapExportResult({binding, output: output.archive, sourceMap: map});
+  return {...output.archive, worker: output.worker};
 }
 
 async function parseMapDocumentViaWorker(state, documentRef, input, {operation = null, source = "api", sourceFile = null} = {}) {

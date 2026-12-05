@@ -247,10 +247,10 @@ assert.ok(importFlow.indexOf("validateWholeMapAdoptionEnvelope") < importFlow.in
 assert.match(importFlow, /omitAdoptionHandoff:\s*true/u, "导入 Worker 不得重复编码 canonical handoff");
 assert.match(importFlow, /externalCanonical:\s*true/u, "导入必须显式声明外部 canonical 文档契约");
 const exportFlow = appSource.slice(appSource.indexOf("async function exportMapArchiveViaWorker"), appSource.indexOf("async function parseMapDocumentViaWorker"));
-assert.ok(exportFlow.indexOf("validateWholeMapExportResult") < exportFlow.indexOf("commitRegenerationWorkerSession"), "导出必须在 session commit 前校验整图回执");
+assert.match(exportFlow, /validateWholeMapExportResult[\s\S]*return \{\.\.\.output\.archive/u, "导出必须先校验整图回执");
+assert.doesNotMatch(exportFlow, /sessionMode|sessionPayload|commitRegenerationWorkerSession/u, "存档不能使用计算副本");
 assert.match(generationFlow, /catch \(error\)[\s\S]*invalidatePendingWholeMapWorkerSession\(state, output, "generation-adoption-preload-failed"\)/u, "生成 preload 失败必须释放 pending session");
 assert.match(importFlow, /catch \(error\)[\s\S]*invalidatePendingWholeMapWorkerSession\(state, output, "map-import-preload-failed"\)/u, "导入 preload 失败必须释放 pending session");
-assert.match(exportFlow, /catch \(error\)[\s\S]*invalidatePendingWholeMapWorkerSession\(state, output, "archive-export-result-invalid"\)/u, "导出结果失败必须立即释放 pending session");
 const cleanupSource = appSource.slice(appSource.indexOf("function invalidatePendingWholeMapWorkerSession"), appSource.indexOf("function storageClock"));
 const cleanupCalls = [];
 const cleanupOutput = {worker: {session: {id: "pending-whole-map", pending: true}}};

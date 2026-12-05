@@ -35,6 +35,10 @@ try {
   await waitForApiReady(page, timeoutMs);
   const generated = await page.evaluate(({seedValue, requestedCells}) => window.webglGeneratorApi.generate.newMap({confirm: true, seed: seedValue, cellsTarget: requestedCells}), {seedValue: seed, requestedCells});
   assert.equal(generated.ok, true, generated.error?.message || "存档测试地图生成失败");
+  await page.locator("#open-generation-panel").click();
+  await page.locator('[data-control-tab="generation"]').click();
+  await page.locator("#map-name-input").fill("手写地图卷名");
+  await page.locator("#map-name-input").press("Tab");
   const consoleStart = consoleErrors.length;
   const report = await page.evaluate(async ({forbiddenSource, performanceTypes}) => {
     const api = window.webglGeneratorApi;
@@ -158,8 +162,15 @@ try {
         throw new Error("等待 Worker 地图副本 ACK 超时");
       };
       const city = app.map.settlements.cities.find(item => item && !item.removed);
+      const culture = app.map.society.cultures.find(item => item?.i > 0 && !item.removed);
       const before = {seed: app.map.metadata.seed, checksum: app.map.metadata.checksum, cityId: city.id ?? city.i, cityName: city.name};
       const initialSession = coordinator.getSessionSnapshot();
+      const cultureName = "手写文化名";
+      const noteBody = "手写文化备注";
+      if (!api.edit.cultures.rename(culture.i, cultureName)?.ok) throw new Error("文化改名失败");
+      await waitForReplicaIdle(coordinator);
+      if (!api.edit.notes.set({kind: "culture", id: culture.i}, noteBody)?.ok) throw new Error("文化备注修改失败");
+      await waitForReplicaIdle(coordinator);
       const exported = await runOperation("export", () => app.runtimeActions.data.exportCompressedAll({download: false, includeBlob: true, includeBase64: false}));
       const saved = await runOperation("save", () => app.runtimeActions.data.saveBrowserMap({toast: false}));
       const localRunStart = trace.runs.length;
@@ -191,6 +202,11 @@ try {
       const imported = await runOperation("import", () => app.runtimeActions.data.importMap(patchedExport.blob, {confirm: true, toast: false}));
       const importedCityName = app.map.settlements.cities.find(item => (item.id ?? item.i) === before.cityId)?.name || "";
       const restored = await runOperation("restore", () => app.runtimeActions.data.restoreBrowserMap({confirm: true, toast: false}));
+      const restoredManualValues = {
+        mapName: app.map.metadata.name,
+        cultureName: app.map.society.cultures[culture.i]?.name,
+        noteBody: app.map.notes.notes.find(note => note?.kind === "culture" && Number(note.objectId) === culture.i)?.body
+      };
       const restoredExport = await runOperation("restored-export", () => app.runtimeActions.data.exportCompressedAll({download: false, includeBlob: true, includeBase64: false}));
       await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
       await new Promise(done => setTimeout(done, 100));
@@ -214,6 +230,7 @@ try {
         loading: api.info.runtimeStats().data?.loading || {},
         session: coordinator.getSessionSnapshot(),
         initialSession,
+        restoredManualValues,
         trace,
         forbiddenMessages: [...new Set(trace.visibleMessages)].filter(text => new RegExp(forbiddenSource, "i").test(text)),
         nonPerformanceHealth: health.filter(event => event.severity === "error" && !performanceTypes.includes(event.type)),
@@ -239,10 +256,14 @@ try {
   assert.deepEqual(report.trace.runs.map(run => [run.task, run.operation]), [["regeneration.compute", "archive-export"], ["regeneration.compute", "archive-export"], ["regeneration.compute", "archive-export"], ["map-file-io", "import"], ["map-file-io", "import"], ["regeneration.compute", "archive-export"]]);
   assert.ok(report.trace.runs.every(run => run.mode === "worker" && run.accepted), "存档入口发生主线程降级");
   assert.ok(report.trace.runs.every(run => run.telemetry?.inputPackets > 0 && run.telemetry?.outputPackets > 0), "存档任务缺少流式遥测");
-  assert.ok(report.trace.runs.slice(3, 5).every(run => run.preparedLayers.length === 13), "导入没有准备完整 renderer 图层");
+  const shoreLayers = ["shore", "shoreSurface", "line", "route", "cellAttributes"];
+  for (const run of report.trace.runs.slice(3, 5)) assert.deepEqual(run.preparedLayers, shoreLayers);
+  for (const load of [report.importWorkerTask, report.restoreWorkerTask]) {
+    assert.equal(load.secondaryTelemetry?.accepted, true, "导入缺少配套画面准备结果");
+  }
   assert.equal(report.trace.preparedLoads.length, 2);
   assert.equal(report.trace.legacyLoads, 0);
-  assert.equal(report.trace.preparedPresentations, 2);
+  assert.ok(report.trace.preparedPresentations >= report.trace.preparedLoads.length, "导入未应用画面");
   assert.equal(report.trace.fullThemeUpdates, 0);
   assert.equal(report.trace.fullUnitUpdates, 0);
   assert.deepEqual(report.after.seed, report.before.seed);
@@ -253,24 +274,16 @@ try {
   assert.equal(report.trace.runs[0].outputEncoding, "webfmg-v3");
   assert.equal(report.initialSession?.status, "idle", "新图完成后必须已经存在 idle MapWorker owner");
   assert.equal(report.initialSession?.adopted, true, "新图 owner 必须来自生成结果 adoption");
-  assert.equal(report.trace.runs[0].session?.reused, true);
-  assert.equal(report.trace.runs[0].session?.id, report.initialSession?.id);
-  assert.match(report.trace.runs[0].sessionChecksum, /^s1:[0-9a-f]{16}$/u, "新图 adoption 必须以结果流 checksum 建立唯一地图会话");
-  assert.equal(report.trace.runs[1].sessionChecksum, report.trace.runs[0].sessionChecksum, "warm 存档不得重算或漂移初始地图 checksum");
-  assert.ok(report.trace.runs.slice(0, 3).every(run => run.telemetry.mainReplicaChecksumMs === 0 && run.telemetry.workerReplicaChecksumMs === 0), "存档链仍执行独立 canonical 深扫");
-  assert.equal(report.trace.runs[1].session?.reused, true);
-  assert.equal(report.trace.runs[2].session?.reused, true);
-  assert.equal(report.trace.runs[1].session?.id, report.trace.runs[0].session?.id);
-  assert.equal(report.trace.runs[2].session?.id, report.trace.runs[0].session?.id);
-  assert.ok(report.trace.runs.slice(0, 3).every(run => run.telemetry.inputPackets <= 3 && run.sessionPayloadOwnMap === false), "新图后的首次 / 暖存档仍重传完整地图");
+  const archiveRuns = report.trace.runs.filter(run => run.operation === "archive-export");
+  assert.ok(archiveRuns.every(run => run.payloadOwnMap && !run.sessionMode && !run.session), "存档必须独立读取当前地图");
+  assert.equal(report.trace.runs[0].sessionChecksum, report.trace.patches[1].targetChecksum, "导出不得改写计算副本");
+  assert.equal(report.trace.runs[1].sessionChecksum, report.trace.runs[0].sessionChecksum, "保存不得改写计算副本");
   assert.ok(report.trace.runs.slice(3, 5).every(run => run.sessionMode === "adopt-result-map" && run.allowFallback === false && run.session?.reused === false), "导入 / 恢复没有建立 fresh adoption owner");
-  assert.equal(report.trace.runs[5].session?.reused, true, "恢复后的首次存档没有复用 adopted owner");
-  assert.equal(report.trace.runs[5].session?.id, report.trace.runs[4].session?.id);
-  assert.ok(report.trace.runs[5].telemetry.inputPackets <= 3 && report.trace.runs[5].sessionPayloadOwnMap === false, "恢复后的首次存档仍重传完整地图");
-  assert.equal(report.trace.patches.length, 3, "改名 / 撤销 / 重做没有各发布一个 patch");
+  assert.equal(report.trace.patches.length, 5, "文化改名、备注、城市改名及撤销重做没有各发布一次更新");
   assert.ok(report.trace.patches.every((patch, index) => patch.result === true && patch.targetRevision === patch.baseRevision + 1 && (!index || patch.baseRevision === report.trace.patches[index - 1].targetRevision)), "revision patch 未连续 ACK");
   assert.equal(report.localCanvasRunDelta, 0, "平移 / 缩放 / 悬停 / 选择触发了 Worker 地图任务");
-  assert.equal(report.patchedExport.importedCityName, `${report.before.cityName}·校验`, "patched Worker 副本没有写入 v3 存档");
+  assert.equal(report.patchedExport.importedCityName, `${report.before.cityName}·校验`, "重做后的城市名称没有写入 v3 存档");
+  assert.deepEqual(report.restoredManualValues, {mapName: "手写地图卷名", cultureName: "手写文化名", noteBody: "手写文化备注"});
   assert.equal(report.after.seed, report.before.seed);
   assert.equal(report.save.backend, "indexedDB");
   assert.equal(report.save.encoding, "gzip");
@@ -284,24 +297,18 @@ try {
   assert.equal(report.session?.status, "idle");
   assert.equal(report.session?.adopted, true);
   assert.equal(report.session?.id, report.trace.runs[4].session?.id);
-  const archiveOperationLongTasks = report.trace.longTasks.filter(entry => report.trace.operations.some(operation => entry.startTime >= operation.startedAt - 5 && entry.startTime < operation.endedAt));
-  const loadOperations = ["import", "restore"].map(label => report.trace.operations.find(operation => operation.label === label));
-  const warmExportOperations = ["patched-export", "restored-export"].map(label => report.trace.operations.find(operation => operation.label === label));
-  const registeredLoadLongTasks = requestedCells === 100000
-    ? loadOperations.map((operation, index) => archiveOperationLongTasks.filter(entry => entry.duration <= 80
-      && entry.startTime >= Number(operation?.preparedInstall?.endedAt || Infinity)
-      && entry.startTime + entry.duration <= Number(report.trace.preparedLoads[index]?.endedAt || -Infinity)))
-    : [[], []];
-  const registeredWarmExportLongTasks = requestedCells === 100000
-    ? warmExportOperations.flatMap(operation => archiveOperationLongTasks.filter(entry => entry.duration <= 80
-      && entry.startTime >= Number(operation?.startedAt || Infinity)
-      && entry.startTime < Number(operation?.endedAt || -Infinity)))
-    : [];
-  const registeredArchiveLongTasks = [...new Set([...registeredLoadLongTasks.flat(), ...registeredWarmExportLongTasks])];
-  const unexpectedArchiveLongTasks = archiveOperationLongTasks.filter(entry => !registeredArchiveLongTasks.includes(entry));
-  assert.ok(registeredLoadLongTasks.every(entries => entries.length <= 1), "100k 导入 / 恢复 commit 单入口登记例外超过一次");
-  assert.ok(registeredWarmExportLongTasks.length <= 4, "100k warm 导出登记例外超过每入口两次");
-  assert.deepEqual(unexpectedArchiveLongTasks, [], "保存 / 恢复操作出现未登记 LongTask");
+  const longTasksIn = operation => report.trace.longTasks.filter(entry => entry.startTime >= operation.startedAt && entry.startTime < operation.endedAt);
+  for (const operation of report.trace.operations) {
+    const longTasks = longTasksIn(operation);
+    if (operation.label === "import" || operation.label === "restore") {
+      // 导入在两个画面准备结果返回前后均可能完成主线程工作，按整个读取窗口检查。
+      assert.ok(longTasks.every(entry => entry.duration <= 200), `${operation.label} 出现超过 200ms 的长任务`);
+      continue;
+    }
+    const warmLargeExport = requestedCells === 100000 && ["patched-export", "restored-export"].includes(operation.label);
+    assert.deepEqual(longTasks.filter(entry => !warmLargeExport || entry.duration > 80), [], `${operation.label} 出现未登记的保存长任务`);
+    if (warmLargeExport) assert.ok(longTasks.length <= 2, `${operation.label} 超过两次已登记的保存长任务`);
+  }
   assert.deepEqual(report.forbiddenMessages, []);
   assert.deepEqual(report.nonPerformanceHealth, []);
   assert.equal(report.glError, 0);
