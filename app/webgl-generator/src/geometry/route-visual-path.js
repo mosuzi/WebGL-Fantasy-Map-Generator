@@ -1,4 +1,5 @@
 import {centripetalCatmullRomToBezier} from "./cubic-path.js";
+import {routeWorldWidth} from "../renderer/line-width-projection.js";
 import {isSeaRouteCurveClear, SEA_ROUTE_MAX_DETOUR, seaRouteAnchor, seaRouteDetour, seaRouteLegLength, seaRouteWater} from "./sea-route-water.js";
 import {routeRiverPaths, ROUTE_RIVER_MAX_OFFSET} from "./route-river-path.js";
 
@@ -24,14 +25,16 @@ export function routeVisualPath(route, tolerance = ROUTE_CURVE_FINE_TOLERANCE, m
   const sea = route.type === "searoute";
   const water = sea ? seaRouteWater(map) : null;
   const riverPaths = routeRiverPaths(map, route);
+  const routeLinks = riverPaths ? map?.pack?.cells?.routes : null;
   const key = water || riverPaths ? route : source;
   let entry = cache.get(key);
-  if (entry?.sea !== sea || entry.source !== source || entry.water !== water || entry.riverPaths !== riverPaths ||
+  if (entry?.sea !== sea || entry.source !== source || entry.water !== water || entry.riverPaths !== riverPaths || entry.routeLinks !== routeLinks ||
       (water && (entry.cells !== route.cells || shoreChanged(entry, water)))) {
     if (water) water.visited = new Set();
     try {
-      entry = createRouteCurve(source, sea, water, route);
+      entry = createRouteCurve(source, sea, water, route, map, riverPaths);
       entry.riverPaths = riverPaths;
+      entry.routeLinks = routeLinks;
       entry.shoreBuckets = water?.visited;
       entry.shoreRevision = water?.revision;
       cache.set(key, entry);
@@ -41,23 +44,19 @@ export function routeVisualPath(route, tolerance = ROUTE_CURVE_FINE_TOLERANCE, m
   }
   const previous = entry.paths.get(tolerance);
   if (previous) return previous;
-  const {cubics, indexes, first, anchors, invalid, duplicates} = entry;
+  const {cubics, indexes, riverLegs, first, anchors, invalid, duplicates} = entry;
   const points = first ? [first] : [];
   const spans = [];
   const sections = [];
-  const riverLegs = riverPaths && cubics.map(({startIndex}) => {
-    const original = indexes[startIndex];
-    return original.length === 1 && original !== indexes[startIndex - 1] && original !== indexes[startIndex + 1]
-      ? riverPaths.get(original[0]) : null;
-  });
   for (const {startIndex: index, p0, p1, p2, p3} of cubics) {
     const start = points.length - 1;
     const river = riverLegs?.[index];
     if (river) {
-      // Keep city and junction anchors at entrances and exits. Consecutive legs on the same river share a station.
-      appendSection(points, sections, [river[0]], false);
+      appendConnection(points, sections, river[0], river[1], tolerance);
       appendSection(points, sections, river, true);
-      if (!samePoint(river.at(-1), riverLegs[index + 1]?.[0])) appendSection(points, sections, [p3], false);
+      if (!samePoint(river.at(-1), riverLegs[index + 1]?.[0])) {
+        appendConnection(points, sections, p3, cubics[index + 1]?.p1, tolerance);
+      }
     } else {
       appendCurve(points, p0, p1, p2, p3, tolerance ** 2, MAX_SPLITS);
       includeSection(sections, start, points.length - 1, false);
@@ -69,6 +68,16 @@ export function routeVisualPath(route, tolerance = ROUTE_CURVE_FINE_TOLERANCE, m
   const path = {points, spans, sections, anchors, invalid, duplicates};
   entry.paths.set(tolerance, path);
   return path;
+}
+
+function appendConnection(points, sections, end, next, tolerance) {
+  const start = points.at(-1);
+  if (samePoint(start, end)) return;
+  const index = points.length - 1;
+  const a = joinHandle(start, end, points[index - 1]);
+  const b = joinHandle(end, start, next);
+  appendCurve(points, start, a, b, end, tolerance ** 2, MAX_SPLITS);
+  includeSection(sections, index, points.length - 1, false);
 }
 
 function appendSection(points, sections, addition, river) {
@@ -97,7 +106,7 @@ function shoreChanged(entry, water) {
   return false;
 }
 
-function createRouteCurve(source, sea, water, route) {
+function createRouteCurve(source, sea, water, route, map, riverPaths) {
   let knots = [];
   let indexes = [];
   let invalid = 0;
@@ -166,6 +175,34 @@ function createRouteCurve(source, sea, water, route) {
   } else {
     indexes = indexes.map(index => [index]);
   }
+  const riverLegs = riverPaths && indexes.slice(0, knots.length - 1).map((original, index) => {
+    return original.length === 1 && original !== indexes[index - 1] && original !== indexes[index + 1]
+      ? riverPaths.get(original[0]) : null;
+  });
+  if (riverLegs) {
+    const keptAnchors = knots.map((_, index) => {
+      if (index === 0 || index === knots.length - 1) return true;
+      if (sea) return false;
+      const station = riverLegs[index]?.[0];
+      const continuousRiver = samePoint(riverLegs[index - 1]?.at(-1), station);
+      // If the junction already falls within the continuous stroke, sending the path out and back makes a false spur.
+      if (continuousRiver && Math.hypot(knots[index][0] - station[0], knots[index][1] - station[1]) <= routeWorldWidth(route.level) / 2) return false;
+      return isRouteJunction(map, route, indexes[index][0], continuousRiver);
+    });
+    for (const [index, leg] of riverLegs.entries()) {
+      if (!leg) continue;
+      const enter = keptAnchors[index] && !samePoint(leg[0], knots[index]);
+      const leave = keptAnchors[index + 1] && !samePoint(leg.at(-1), knots[index + 1]);
+      riverLegs[index] = trimRiverConnection(leg, knots[index], knots[index + 1], enter, leave);
+    }
+    if (!sea) {
+      for (let index = 1; index + 1 < knots.length; index++) {
+        const point = riverLegs[index - 1]?.at(-1) || riverLegs[index]?.[0];
+        // Regular waypoints can move to the river. Cities and branching roads retain their shared anchor.
+        if (point && !keptAnchors[index] && !samePoint(point, knots[index - 1]) && !samePoint(point, knots[index + 1])) knots[index] = point;
+      }
+    }
+  }
   const cubics = centripetalCatmullRomToBezier(knots, {alpha: sea ? 0.5 : 0.1});
   const scales = new Float64Array(knots.length).fill(1);
   // 一个节点两侧共用切线缩放，避免限制外扩时产生新的折角。
@@ -177,6 +214,11 @@ function createRouteCurve(source, sea, water, route) {
     const {startIndex: index, p0, p1, p2, p3} = segment;
     segment.p1 = towards(p0, p1, scales[index]);
     segment.p2 = towards(p3, p2, scales[index + 1]);
+    if (!riverLegs?.[index]) {
+      const fromRiver = riverLegs?.[index - 1], toRiver = riverLegs?.[index + 1];
+      if (samePoint(p0, fromRiver?.at(-1))) segment.p1 = joinHandle(p0, p3, fromRiver.at(-2));
+      if (samePoint(p3, toRiver?.[0])) segment.p2 = joinHandle(p3, p0, toRiver[1]);
+    }
     if (wet[index] && wet[index + 1] && !isSeaRouteCurveClear(water, p0, segment.p1, segment.p2, p3)) {
       let low = 0, high = 1;
       for (let test = 0; test < 5; test++) {
@@ -188,7 +230,47 @@ function createRouteCurve(source, sea, water, route) {
       segment.p2 = towards(p3, segment.p2, low);
     }
   }
-  return {sea, source, water, cells: route.cells, cubics, indexes, first: knots[0], anchors, invalid, duplicates, paths: new Map()};
+  return {sea, source, water, cells: route.cells, cubics, indexes, riverLegs, first: knots[0], anchors, invalid, duplicates, paths: new Map()};
+}
+
+function trimRiverConnection(points, start, end, enter, leave) {
+  if (!enter && !leave) return points;
+  const dx = end[0] - start[0], dy = end[1] - start[1];
+  const length = Math.hypot(dx, dy);
+  if (!length) return null;
+  const along = point => ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / length;
+  // Leave room to approach a real junction without first sailing past it and doubling back.
+  const clearance = (a, b) => Math.min(length / 4, Math.hypot(a[0] - b[0], a[1] - b[1]) / 2);
+  const low = enter ? clearance(start, points[0]) : -Infinity;
+  const high = leave ? length - clearance(end, points.at(-1)) : Infinity;
+  let first = 0, last = points.length - 1;
+  while (first < last && along(points[first]) < low && along(points[first + 1]) <= low) first++;
+  while (last > first && along(points[last]) > high && along(points[last - 1]) >= high) last--;
+  if (first >= last || along(points[last]) <= low || along(points[first]) >= high) return null;
+  const trimmed = points.slice(first, last + 1);
+  const a = along(points[first]);
+  const b = along(points[last]);
+  if (a < low) trimmed[0] = towards(points[first], points[first + 1], (low - a) / (along(points[first + 1]) - a));
+  if (b > high) trimmed[trimmed.length - 1] = towards(points[last], points[last - 1], (b - high) / (b - along(points[last - 1])));
+  return trimmed;
+}
+
+function isRouteJunction(map, route, index, continuousRiver) {
+  const cells = map?.pack?.cells;
+  const cell = route.packCells[index];
+  if (!continuousRiver && cells?.burg?.[cell]) return true;
+  const previous = Number(route.packCells[index - 1]), next = Number(route.packCells[index + 1]);
+  return Object.keys(cells?.routes?.[cell] || {}).some(key => Number(key) !== previous && Number(key) !== next);
+}
+
+function joinHandle(anchor, end, neighbor) {
+  if (!neighbor) return towards(anchor, end, 1 / 3);
+  const x = anchor[0] - neighbor[0], y = anchor[1] - neighbor[1];
+  const dx = end[0] - anchor[0], dy = end[1] - anchor[1];
+  if (x * dx + y * dy <= 0) return towards(anchor, end, 1 / 3);
+  const scale = Math.min(1, Math.hypot(dx, dy) / (3 * Math.hypot(x, y)));
+  const handle = [anchor[0] + x * scale, anchor[1] + y * scale];
+  return towards(anchor, handle, handleScale(anchor, handle, end));
 }
 
 function handleScale(start, handle, end) {

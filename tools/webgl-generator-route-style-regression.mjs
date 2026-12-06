@@ -197,6 +197,22 @@ const editedPath = routeVisualPath(inland, undefined, mixedMap);
 assert.ok(editedPath.points.some(point => point[1] < 90));
 assert.equal(pickRoute(mixedMap, mixedPicking, ...riverMidpoint, 0.2), null, "改河线后复用规范索引也不能拾取旧显示坐标");
 
+const portPoint = [18, 20];
+const portRoute = {id: 406, type: "road", packCells: [0, 1, 2], points: [[0, 20], portPoint, [42, 20]]};
+const riverFork = [21, 21];
+const portMap = {
+  pack: {cells: {p: [[0, 20], riverFork, [42, 20]], r: [1, 1, 2], fl: [150, 150, 150], burg: [0, 1, 0],
+    routes: {1: {0: 406, 2: 406, 3: 407}}}},
+  rivers: {rivers: [{id: 1, cells: [0, 1], points: [[0, 20], riverFork]}, {id: 2, cells: [1, 2], points: [riverFork, [42, 20]]}]}
+};
+const portPath = routeVisualPath(portRoute, undefined, portMap);
+assert.ok(portPath.points.some(point => point[0] === portPoint[0] && point[1] === portPoint[1]), "沿河线必须经过原有城镇");
+assert.ok(portPath.points.slice(1).every((point, index) => point[0] >= portPath.points[index][0]), "进城前不得先越过城镇再折返");
+assert.equal(portPath.sections.filter(section => section.river).length, 2, "城镇两侧的实际共享河段都应沿河显示");
+const bankJunction = [21, 21.1];
+const alongPort = routeVisualPath({...portRoute, points: [[0, 20], bankJunction, [42, 20]]}, undefined, portMap);
+assert.deepEqual(alongPort.sections.map(section => section.river), [true], "路口落在通航线笔画内时不得再往返画出短刺");
+
 const selectedMap = {metadata: map.metadata, settlements: {routes: [routes.sea]}};
 const selected = buildRouteMeshVertices(selectedMap, camera, canvas, {kind: OBJECT_KIND.ROUTE, id: routes.sea.id}, [], theme);
 assert.ok(selected.drawRanges.ordinary.count > 0, "选中海路必须进入不受海陆 depth 裁切的普通 batch");

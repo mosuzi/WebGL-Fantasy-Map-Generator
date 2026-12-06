@@ -9015,14 +9015,15 @@ function pushRouteMesh(build, route) {
     };
     for (const {start, end, river} of path.sections) {
       const sectionPoints = start === 0 && end === points.length - 1 ? points : points.slice(start, end + 1);
+      const capEnds = {start: start === 0, end: end === points.length - 1};
       if (river) {
         pushScreenPolyline(build.vertices, build.context, sectionPoints, waterColor, widthPx, dash, 0);
         build.stats.riverNavigationSections++;
       } else if (sea) {
-        pushScreenPolyline(build.seaLandVertices, build.context, sectionPoints, color, widthPx, null, 0);
+        pushScreenPolyline(build.seaLandVertices, build.context, sectionPoints, color, widthPx, null, 0, capEnds);
         pushScreenPolyline(build.seaWaterVertices, build.context, sectionPoints, waterColor, widthPx, dash, 0);
       } else {
-        pushScreenPolyline(build.vertices, build.context, sectionPoints, color, widthPx, null, 0);
+        pushScreenPolyline(build.vertices, build.context, sectionPoints, color, widthPx, null, 0, capEnds);
       }
     }
     if (sea) build.stats.maskedSeaRoutes++;

@@ -133,7 +133,7 @@ function pushWorldCircle(vertices, context, center, radius, color, segments = 10
   }
 }
 
-export function pushScreenPolyline(vertices, context, points, color, widthPx, dash = null, minimumSpacing = 0.5) {
+export function pushScreenPolyline(vertices, context, points, color, widthPx, dash = null, minimumSpacing = 0.5, capEnds = null) {
   const screenPoints = points
     .map(point => worldToScreenPixel(context, point))
     .filter((point, index, list) => index === 0 || Math.hypot(point.x - list[index - 1].x, point.y - list[index - 1].y) > minimumSpacing);
@@ -142,7 +142,7 @@ export function pushScreenPolyline(vertices, context, points, color, widthPx, da
     pushDashedScreenPolyline(vertices, context, screenPoints, color, widthPx, dash);
     return;
   }
-  pushSolidScreenPolyline(vertices, context, screenPoints, color, widthPx);
+  pushSolidScreenPolyline(vertices, context, screenPoints, color, widthPx, false, capEnds);
 }
 
 export function pushVariableScreenPolyline(vertices, context, points, widths, color, colors = null) {
@@ -230,7 +230,7 @@ function visibleSegmentInterval(start, end, canvas, padding) {
   return [low, high];
 }
 
-function pushSolidScreenPolyline(vertices, context, screenPoints, color, widthPx, roundCaps = false) {
+function pushSolidScreenPolyline(vertices, context, screenPoints, color, widthPx, roundCaps = false, capEnds = null) {
   const half = widthPx / 2;
   const left = [];
   const right = [];
@@ -248,7 +248,9 @@ function pushSolidScreenPolyline(vertices, context, screenPoints, color, widthPx
     const miter = normalForVector(tangent.x, tangent.y);
     const dot = Math.max(0.3, Math.abs(miter.x * normalAfter.x + miter.y * normalAfter.y));
     const length = Math.min(half / dot, half * 2.6);
-    const capShift = roundCaps ? 0 : index === 0 ? -half : index === screenPoints.length - 1 ? half : 0;
+    let capShift = 0;
+    if (!roundCaps && index === 0 && capEnds?.start !== false) capShift = -half;
+    if (!roundCaps && index === screenPoints.length - 1 && capEnds?.end !== false) capShift = half;
     const capBase = {
       x: current.x + tangent.x * capShift,
       y: current.y + tangent.y * capShift
@@ -280,29 +282,64 @@ function pushRoundScreenCap(vertices, context, center, inside, radius, color) {
 }
 
 function pushVariableSolidScreenPolyline(vertices, context, screenPoints, widthPxByPoint, color, colors = null) {
-  const left = [];
-  const right = [];
-
+  let end = null;
   for (let index = 0; index < screenPoints.length; index++) {
     const half = Math.max(0, widthPxByPoint[index] / 2);
-    const previous = screenPoints[Math.max(0, index - 1)];
     const current = screenPoints[index];
-    const next = screenPoints[Math.min(screenPoints.length - 1, index + 1)];
-    const before = normalizeScreenVector(current.x - previous.x, current.y - previous.y);
-    const after = normalizeScreenVector(next.x - current.x, next.y - current.y);
-    const blended = normalizeScreenVector(before.x + after.x, before.y + after.y);
-    const tangent = index === 0 ? after : index === screenPoints.length - 1 ? before : (blended.x || blended.y ? blended : after);
-    const normal = normalForVector(tangent.x, tangent.y);
-    left.push({x: current.x + normal.x * half, y: current.y + normal.y * half});
-    right.push({x: current.x - normal.x * half, y: current.y - normal.y * half});
+    const previous = screenPoints[index - 1], next = screenPoints[index + 1];
+    const stationColor = colors?.[index] || color;
+    const {incoming, outgoing, join} = variableLineStation(current, previous, next, half);
+    if (end) {
+      const startColor = colors?.[index - 1] || color;
+      pushScreenGradientTriangle(vertices, context, end[0], incoming[0], incoming[1], startColor, stationColor, stationColor);
+      pushScreenGradientTriangle(vertices, context, end[0], incoming[1], end[1], startColor, stationColor, startColor);
+    }
+    if (join) pushVariableLineJoin(vertices, context, current, half, join, stationColor);
+    end = outgoing;
   }
+}
 
-  for (let index = 0; index < left.length - 1; index++) {
-    const startColor = colors?.[index] || color;
-    const endColor = colors?.[index + 1] || startColor;
-    pushScreenGradientTriangle(vertices, context, left[index], left[index + 1], right[index + 1], startColor, endColor, endColor);
-    pushScreenGradientTriangle(vertices, context, left[index], right[index + 1], right[index], startColor, endColor, startColor);
+function variableLineStation(point, previous, next, radius) {
+  const before = previous && normalizeScreenVector(point.x - previous.x, point.y - previous.y);
+  const after = next && normalizeScreenVector(next.x - point.x, next.y - point.y);
+  const incoming = perpendicularEnds(point, before || after, radius);
+  const outgoing = next && previous ? perpendicularEnds(point, after, radius) : incoming;
+  if (!before || !after || !radius) return {incoming, outgoing};
+  const dot = before.x * after.x + before.y * after.y;
+  const angle = Math.atan2(before.x * after.y - before.y * after.x, dot);
+  if (Math.abs(angle) < 1e-6) return {incoming, outgoing: incoming};
+
+  // Both strips retain their own perpendicular width. Trim the inside overlap when the two banks meet locally.
+  const inside = angle > 0 ? 0 : 1;
+  const outside = 1 - inside;
+  const reach = radius * Math.tan(angle / 2);
+  const limit = Math.min(Math.hypot(point.x - previous.x, point.y - previous.y), Math.hypot(next.x - point.x, next.y - point.y)) / 2;
+  let base = point;
+  if (Math.abs(reach) <= limit) {
+    const edge = incoming[inside];
+    const inset = Math.abs(reach);
+    base = {x: edge.x - before.x * inset, y: edge.y - before.y * inset};
+    incoming[inside] = outgoing[inside] = base;
   }
+  return {incoming, outgoing, join: {base, angle, start: incoming[outside], end: outgoing[outside]}};
+}
+
+function perpendicularEnds(point, tangent, radius) {
+  const x = -tangent.y * radius, y = tangent.x * radius;
+  return [{x: point.x + x, y: point.y + y}, {x: point.x - x, y: point.y - y}];
+}
+
+function pushVariableLineJoin(vertices, context, point, radius, {base, angle, start, end}, color) {
+  const initial = Math.atan2(start.y - point.y, start.x - point.x);
+  const steps = Math.max(1, Math.ceil(Math.abs(angle) / (Math.PI / 8)));
+  let a = start;
+  for (let step = 1; step < steps; step++) {
+    const direction = initial + angle * step / steps;
+    const b = {x: point.x + radius * Math.cos(direction), y: point.y + radius * Math.sin(direction)};
+    pushScreenTriangle(vertices, context, base, a, b, color);
+    a = b;
+  }
+  pushScreenTriangle(vertices, context, base, a, end, color);
 }
 
 function interpolateScreenPoint(start, dx, dy, t) {

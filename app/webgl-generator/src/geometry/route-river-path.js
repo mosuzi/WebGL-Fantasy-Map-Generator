@@ -32,8 +32,10 @@ export function routeRiverPaths(map, route) {
     if (!edge) continue;
     const points = readRiverEdge(map, cells, index.centerlines, edge, from);
     const start = route.points[step], end = route.points[step + 1];
-    if (!points || !isWorldPoint(start) || !isWorldPoint(end) ||
-        points.some(point => distanceToLegSquared(point, start, end) > maxOffsetSquared)) continue;
+    if (!points || !isWorldPoint(start) || !isWorldPoint(end)) continue;
+    const offset = Math.min(maxOffsetSquared, pointDistanceSquared(start, end));
+    if (pointDistanceSquared(start, points[0]) > offset || pointDistanceSquared(end, points.at(-1)) > offset ||
+        points.some(point => distanceToLegSquared(point, start, end) > offset)) continue;
     sections ??= new Map();
     sections.set(step, points);
   }
@@ -116,4 +118,8 @@ function distanceToLegSquared(point, start, end) {
   const lengthSquared = dx * dx + dy * dy;
   const along = lengthSquared ? Math.max(0, Math.min(1, ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / lengthSquared)) : 0;
   return (point[0] - start[0] - along * dx) ** 2 + (point[1] - start[1] - along * dy) ** 2;
+}
+
+function pointDistanceSquared(a, b) {
+  return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2;
 }

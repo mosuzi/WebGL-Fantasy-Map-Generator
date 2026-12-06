@@ -54,21 +54,21 @@ function bankGeometry(map, spacing) {
 
 // Portion of the segment that can paint this cell, clipped in both axes
 // against its bounding box expanded by the maximum shoulder radius.
-function segmentAreaInBox(bounds, k, a, b, length, radius) {
+function clipSegmentInBox(bounds, k, a, b, radius) {
   let start = 0, end = 1;
   for (let axis = 0; axis < 2; axis++) {
     const low = bounds[k + axis] - radius, high = bounds[k + axis + 2] + radius;
     const delta = b[axis] - a[axis];
     if (delta === 0) {
-      if (a[axis] < low || a[axis] > high) return 0;
+      if (a[axis] < low || a[axis] > high) return null;
       continue;
     }
     const u = (low - a[axis]) / delta, v = (high - a[axis]) / delta;
     start = Math.max(start, Math.min(u, v));
     end = Math.min(end, Math.max(u, v));
-    if (start > end) return 0;
+    if (start > end) return null;
   }
-  return 2 * radius * (length * (end - start) + 2 * radius);
+  return {start, end};
 }
 
 // Bound the combined painted area of every channel touching each land polygon.
@@ -98,14 +98,21 @@ export function createRiverBankBudget(map, spacing, projection) {
             for (const id of bins[y * columns + x] || []) {
               if (map.grid.cells.h[id] < 20 || visited[id] === segment) continue;
               visited[id] = segment;
-              const area = segmentAreaInBox(bounds, id * 5, a, b, length, radius);
-              if (!area) continue;
+              const clipped = clipSegmentInBox(bounds, id * 5, a, b, radius);
+              if (!clipped) continue;
               let cell = cells.get(id);
               if (!cell) {
-                cell = {area: 0, strokes: []};
+                cell = {area: 0, strokes: [], reach: null};
                 cells.set(id, cell);
               }
-              cell.area += area;
+              // Bound a connected reach as one stroke. Internal sample points do not add more end caps.
+              const previous = cell.reach;
+              const connected = clipped.start === 0 && previous?.touchesEnd && previous.scales === scales && previous.index === i - 1;
+              const reachLength = length * (clipped.end - clipped.start) + (connected ? previous.length : 0);
+              const reachRadius = connected ? Math.max(previous.radius, radius) : radius;
+              const area = 2 * reachRadius * (reachLength + 2 * reachRadius);
+              cell.area += area - (connected ? previous.area : 0);
+              cell.reach = {scales, index: i, touchesEnd: clipped.end === 1, length: reachLength, radius: reachRadius, area};
               cell.strokes.push(scales, i);
             }
           }

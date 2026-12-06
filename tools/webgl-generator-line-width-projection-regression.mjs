@@ -11,6 +11,7 @@ import {
 import {pushVariableScreenPolyline} from "../app/webgl-generator/src/renderer/mesh-writer.js";
 import {buildRiverMeshVertices} from "../app/webgl-generator/src/renderer/placeholder-renderer.js";
 import {createRiverVisualCurveDescriptor} from "../app/webgl-generator/src/geometry/cubic-path.js";
+import {createRiverBankBudget} from "../app/webgl-generator/src/renderer/river-banks.js";
 
 const map = {metadata: {graphWidth: 1000, graphHeight: 600}};
 const projection = (scale, dpr = 1) => createLineWidthProjection({
@@ -79,6 +80,36 @@ for (let offset = 5; offset < singleColorVertices.length; offset += 6) {
   assert.equal(singleColorVertices[offset], riverColor[3], "不传逐点 colors 时必须保持单色调用兼容");
 }
 
+const bend = [];
+pushVariableScreenPolyline(bend, {map, camera: {scale: 1, offsetX: 0, offsetY: 0}, canvas: {width: 1000, height: 600}},
+  [[100, 100], [200, 100], [200, 200]], [12, 12, 12], riverColor);
+for (const axis of [0, 1]) {
+  const cut = axis === 0 ? 185 : 115;
+  const bounds = [];
+  for (let offset = 0; offset < bend.length; offset += 18) {
+    const triangle = [0, 6, 12].map(i => [500 * (1 + bend[offset + i]), 300 * (1 - bend[offset + i + 1])]);
+    for (const [n, a] of triangle.entries()) {
+      const b = triangle[(n + 1) % 3];
+      if ((a[axis] < cut) === (b[axis] < cut)) continue;
+      const t = (cut - a[axis]) / (b[axis] - a[axis]);
+      bounds.push(a[1 - axis] + t * (b[1 - axis] - a[1 - axis]));
+    }
+  }
+  assert.ok(Math.abs(Math.max(...bounds) - Math.min(...bounds) - 12) < 1e-7, "同一河宽在弯道两侧的法向截面均应为 12px");
+}
+
+const budgetMap = {
+  metadata: {graphWidth: 10, graphHeight: 10},
+  grid: {cells: {v: [[0, 1, 2, 3]], h: [35]}, vertices: {p: [[0, 0], [10, 0], [10, 10], [0, 10]]}}
+};
+for (const count of [2, 101]) {
+  const budget = createRiverBankBudget(budgetMap, 10, projection(1));
+  const scales = new Float64Array(count).fill(1);
+  budget.include({points: Array.from({length: count}, (_, i) => [1 + i * 8 / (count - 1), 5]), widths: Array(count).fill(3), scales});
+  budget.apply();
+  assert.ok(scales.every(value => value === 1), "同一段河道不得因加密采样而压窄");
+}
+
 const dpr1 = projectWorldLineWidth(routeWorldWidth("primary"), projection(2, 1));
 const dpr2 = projectWorldLineWidth(routeWorldWidth("primary"), projection(2, 2));
 assert.equal(dpr1.cssWidth, dpr2.cssWidth, "DPR 不得改变 CSS 语义宽度");
@@ -121,7 +152,7 @@ assert.match(rendererSource, /withProjectedLineAlpha\(color, projected\.alpha\)/
 assert.match(rendererSource, /minWorldWidth:[\s\S]{0,500}?minCssWidth:[\s\S]{0,500}?lod:/, "渲染统计必须包含 world / CSS 宽度与 LOD");
 assert.match(rendererSource, /pickRoute\([\s\S]{0,160}?pickThresholdWorld\(7\)/, "路线 picking 必须保留 7px 屏幕容差");
 assert.match(rendererSource, /pickRiver\([\s\S]{0,160}?pickThresholdWorld\(9\)/, "河流 picking 必须保留 9px 屏幕容差");
-assert.match(pickingSource, /export function pickRoute\([\s\S]{0,700}?distance > maxDistance/, "路线 picking 必须继续使用独立 maxDistance");
+assert.match(sourceBetween(pickingSource, "export function pickRoute(", "function pathSpanDistance("), /distance > maxDistance/, "路线 picking 必须继续使用独立 maxDistance");
 assert.match(pickingSource, /export function pickRiver\([\s\S]{0,700}?distance > maxDistance/, "河流 picking 必须继续使用独立 maxDistance");
 assert.match(selectionSource, /\[OBJECT_KIND\.RIVER\]: "river screen-space mesh"/, "河流高亮必须继续使用独立屏幕 mesh");
 assert.match(selectionSource, /const widthPx = \(4\.2 \+ fluxFactor \* 2\.4\) \* pixelRatio/, "河流高亮屏幕宽度不得随基础层投影改变");
