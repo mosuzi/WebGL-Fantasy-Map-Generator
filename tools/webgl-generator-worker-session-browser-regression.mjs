@@ -867,13 +867,14 @@ async function runSessionFaultAndInvalidationGate(page, cdp, consoleDiagnostic) 
   const preparedFailClosed = await traceSessionGate(page, consoleDiagnostic, "prepared-fail-closed", "全部 prepared 坏包均在 commit 前拒绝", () => runPreparedFailClosedGate(page));
   const hardCellSurface = await traceSessionGate(page, consoleDiagnostic, "hard-cell-surface", "两格局部 surface range/patch 按实际布局完成", () => runHardCellSurfaceGate(page, cdp));
   const latePan = await traceSessionGate(page, consoleDiagnostic, "late-pan", "prepare 期相机漂移按既有 obsolete 断言完成", () => runLatePanGate(page));
+  const routeLatePan = await traceSessionGate(page, consoleDiagnostic, "route-late-pan", "道路重算按新视野完成一次提交", () => runLatePanGate(page, "routes"));
   const committedDisplayReplay = await traceSessionGate(page, consoleDiagnostic, "committed-display-replay", "display replay 按既有 session/LongTask 断言完成", () => runCommittedDisplayReplayGate(page));
   const deferredCoalescing = await traceSessionGate(page, consoleDiagnostic, "deferred-coalescing", "deferred latest-wins 合并按既有断言完成", () => runDeferredCoalescingGate(page));
   const deferredReplayFault = await traceSessionGate(page, consoleDiagnostic, "deferred-unit-fault", "unit replay fault/recovery 按既有断言完成", () => runDeferredReplayFaultGate(page));
   const deferredThemeFault = await traceSessionGate(page, consoleDiagnostic, "deferred-theme-fault", "theme replay fault/recovery 按既有断言完成", () => runDeferredThemeFaultGate(page));
   const committedLateContext = await traceSessionGate(page, consoleDiagnostic, "committed-late-context", "九段 late context 与 rollback 按既有断言完成", () => runCommittedLateContextGate(page));
   const pendingViewport = await traceSessionGate(page, consoleDiagnostic, "pending-viewport", "success/fault pending viewport 按既有断言完成", () => runPendingViewportGate(page));
-  return {noOp, invalidation, fault, races, atomicBusy, unitPreferences, politicalDebug, routePendingFault, preparedFailClosed, hardCellSurface, latePan, committedDisplayReplay, deferredCoalescing, deferredReplayFault, deferredThemeFault, committedLateContext, pendingViewport, longTasks: (await readSignals(page)).longTasks};
+  return {noOp, invalidation, fault, races, atomicBusy, unitPreferences, politicalDebug, routePendingFault, preparedFailClosed, hardCellSurface, latePan, routeLatePan, committedDisplayReplay, deferredCoalescing, deferredReplayFault, deferredThemeFault, committedLateContext, pendingViewport, longTasks: (await readSignals(page)).longTasks};
 }
 
 async function runNoOpLateRaceGate(page) {
@@ -2245,12 +2246,13 @@ async function runSurfaceRangeHeightGate(page, {probeKey, label, expectedHistory
   };
 }
 
-async function runLatePanGate(page) {
+async function runLatePanGate(page, kind = "markers") {
   await createMap(page, "worker-session-late-pan", 10000);
   await installOverlayPause(page);
   await clearLongTasks(page);
   const initial = await page.evaluate(() => JSON.stringify(window.__webglGeneratorApp.renderer.camera));
-  const pending = page.evaluate(() => window.webglGeneratorApi.generate.regenerate("markers", {confirm: true}));
+  const undoBefore = await page.evaluate(() => window.__webglGeneratorApp.editHistory.getStats().undo);
+  const pending = page.evaluate(kind => window.webglGeneratorApi.generate.regenerate(kind, {confirm: true}), kind);
   try {
     await page.waitForFunction(() => window.__task322OverlayPause?.started === true, null, {timeout: 120000});
     const moved = await page.evaluate(() => {
@@ -2268,9 +2270,15 @@ async function runLatePanGate(page) {
     assert.notEqual(moved, initial, "late-pan 夹具未改变 camera");
     await releaseOverlayPause(page);
     const response = await pending;
-    assert.equal(response?.ok, false, "late-pan 后过期 Worker 结果仍提交");
-    assert.equal(response?.error?.code, "operation_obsolete", "late-pan 过期结果没有按 expected obsolete 返回");
-    assert.equal(response?.error?.details?.internalCode, "render-overlay-preparation-obsolete", "late-pan 没有保留底层 overlay obsolete 诊断码");
+    if (kind === "routes") {
+      assert.equal(response?.ok, true, JSON.stringify(response?.error));
+      assert.equal(response.data.worker.session.committed, true, "道路应提交新视野下的准备结果");
+      assert.equal(response.data.history.undo, undoBefore + 1, "视口变化后只应提交一次道路历史");
+    } else {
+      assert.equal(response?.ok, false, "late-pan 后过期 Worker 结果仍提交");
+      assert.equal(response?.error?.code, "operation_obsolete", "late-pan 过期结果没有按 expected obsolete 返回");
+      assert.equal(response?.error?.details?.internalCode, "render-overlay-preparation-obsolete", "late-pan 没有保留底层 overlay obsolete 诊断码");
+    }
     await page.waitForTimeout(300);
     const after = await page.evaluate(() => ({
       camera: JSON.stringify(window.__webglGeneratorApp.renderer.camera),

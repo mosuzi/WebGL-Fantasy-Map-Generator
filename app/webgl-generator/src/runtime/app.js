@@ -13944,12 +13944,13 @@ async function regenerateMapAttributeViaWorker(state, documentRef, kind, options
     politicalMeshDebugMode: state.renderer?.politicalMeshDebugMode,
     hasCellVisual: Boolean(state.renderer?.cellVisualMesh?.cells?.length)
   });
-  return executeWorkerMapMutation(state, documentRef, {
+  const mutation = {
     task: "regeneration.compute",
     targetKind,
     userLabel: targetKind,
     payload: {kind: targetKind, options: workerOptions},
     renderLayers,
+    followActiveView: targetKind === "routes",
     preserveRoutePicking: targetKind === "rivers",
     rebuildPickingFromMap: targetKind === "cities",
     effects: {
@@ -14031,7 +14032,23 @@ async function regenerateMapAttributeViaWorker(state, documentRef, kind, options
       affectedFactory: map => workerRegenerationAffected(map, targetKind)
     }),
     assertCommitted: phase => assertWorkerRegenerationConstraint(constraintBundle, state.map, targetKind, phase)
-  }, operation);
+  };
+  if (targetKind !== "routes") return executeWorkerMapMutation(state, documentRef, mutation, operation);
+
+  const map = state.map;
+  const binding = createRegenerationWorkerBinding(state, operation);
+  const viewport = createWorkerRegenerationViewportToken(state);
+  try {
+    return await executeWorkerMapMutation(state, documentRef, mutation, operation);
+  } catch (error) {
+    // 画面安装期间的视口变化会回滚本次提交。只有原地图和事务绑定都复原时才重新应用。
+    if (error?.code !== "operation_obsolete" || state.map !== map || !validateRegenerationWorkerBinding(state, binding) ||
+        createWorkerRegenerationViewportToken(state) === viewport) throw error;
+    await yieldToBrowser(documentRef);
+    operation?.throwIfCancelled?.();
+    if (state.map !== map || !validateRegenerationWorkerBinding(state, binding)) throw error;
+    return executeWorkerMapMutation(state, documentRef, mutation, operation);
+  }
 }
 
 async function executeWorkerMapMutation(state, documentRef, mutation, operation = null) {
