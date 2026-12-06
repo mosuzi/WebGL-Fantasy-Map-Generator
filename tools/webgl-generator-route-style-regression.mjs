@@ -68,6 +68,26 @@ for (let row = 0; row < waterRows; row++) {
   }
 }
 const coastalRoute = {id: 71, type: "searoute", cells: [land - 2, land - 1, land + 2], points: [[15, 25], [35, 25], [55, 25]]};
+const sparseTrail = {id: 215, type: "trail", points: [[40.03, 34.17], [20.09, 18.61], [17.72, 14.38]]};
+const enclosedTrail = {id: 221, type: "trail", points: [[65, 25], [65, 15], [5, 15]]};
+const landGrid = structuredClone(waterGrid);
+landGrid.metadata.spacing = 11.76;
+landGrid.cells.h.fill(50);
+landGrid.cells.h[1 * waterColumns + 3] = 18;
+const landMap = {metadata: waterBounds, grid: landGrid, settlements: {routes: [sparseTrail, enclosedTrail], cities: []}};
+const sparseBefore = structuredClone(sparseTrail);
+const sparsePath = routeVisualPath(sparseTrail, undefined, landMap);
+const [a, b] = sparseTrail.points;
+const dx = b[0] - a[0], dy = b[1] - a[1];
+const sparseBend = sparsePath.points.slice(0, sparsePath.spans[0][1] + 1);
+assert.deepEqual([sparseBend[0], sparseBend.at(-1), sparsePath.points.at(-1)], sparseTrail.points, "稀疏小径应保留全部路点和连接点");
+assert.ok(sparseBend.some(([x, y]) => Math.abs((x - a[0]) * dy - (y - a[1]) * dx) / Math.hypot(dx, dy) > 1.5), "真实旧档比例的近直线路段应形成缓弯");
+assert.ok(sparseBend.slice(1).every(([x, y], index) => (x - sparseBend[index][0]) * dx + (y - sparseBend[index][1]) * dy > 0), "缓弯不得形成折返");
+assert.deepEqual(sparseTrail, sparseBefore);
+const dryPath = routeVisualPath(enclosedTrail, undefined, landMap);
+assert.deepEqual(dryPath.points.slice(dryPath.spans[1][0]), routeVisualPath(enclosedTrail).points.slice(routeVisualPath(enclosedTrail).spans[1][0]), "原折线过水时不得为平滑新增路径");
+const backtrack = {type: "road", points: [[6, 7], [8, 9], [6, 7], [5, 9]]};
+assert.ok(routeVisualPath(backtrack).points.every(point => point.every(Number.isFinite)), "原路折返不得产生非有限的绘制坐标");
 const coastMap = {metadata: waterBounds, grid: waterGrid, settlements: {routes: [coastalRoute], cities: []}};
 const coastalData = structuredClone(coastalRoute);
 const coastPicking = buildObjectPickingIndex(coastMap);

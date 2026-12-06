@@ -23,23 +23,24 @@ export function routeVisualPath(route, tolerance = ROUTE_CURVE_FINE_TOLERANCE, m
   const source = route?.points;
   if (!Array.isArray(source)) return emptyPath;
   const sea = route.type === "searoute";
-  const water = sea ? seaRouteWater(map) : null;
+  const landSpacing = !sea && (route.type === "trail" || route.type === "road") ? map?.grid?.metadata?.spacing : 0;
+  const shore = sea || landSpacing > 0 ? seaRouteWater(map) : null;
   const riverPaths = routeRiverPaths(map, route);
   const routeLinks = riverPaths ? map?.pack?.cells?.routes : null;
-  const key = water || riverPaths ? route : source;
+  const key = shore || riverPaths ? route : source;
   let entry = cache.get(key);
-  if (entry?.sea !== sea || entry.source !== source || entry.water !== water || entry.riverPaths !== riverPaths || entry.routeLinks !== routeLinks ||
-      (water && (entry.cells !== route.cells || shoreChanged(entry, water)))) {
-    if (water) water.visited = new Set();
+  if (entry?.sea !== sea || entry.source !== source || entry.shore !== shore || entry.riverPaths !== riverPaths || entry.routeLinks !== routeLinks ||
+      (shore && (entry.cells !== route.cells || shoreChanged(entry, shore)))) {
+    if (shore) shore.visited = new Set();
     try {
-      entry = createRouteCurve(source, sea, water, route, map, riverPaths);
+      entry = createRouteCurve(source, sea, shore, route, map, riverPaths, landSpacing);
       entry.riverPaths = riverPaths;
       entry.routeLinks = routeLinks;
-      entry.shoreBuckets = water?.visited;
-      entry.shoreRevision = water?.revision;
+      entry.shoreBuckets = shore?.visited;
+      entry.shoreRevision = shore?.revision;
       cache.set(key, entry);
     } finally {
-      if (water) water.visited = null;
+      if (shore) shore.visited = null;
     }
   }
   const previous = entry.paths.get(tolerance);
@@ -48,7 +49,7 @@ export function routeVisualPath(route, tolerance = ROUTE_CURVE_FINE_TOLERANCE, m
   const points = first ? [first] : [];
   const spans = [];
   const sections = [];
-  for (const {startIndex: index, p0, p1, p2, p3} of cubics) {
+  for (const {startIndex: index, p0, p1, p2, p3, bend} of cubics) {
     const start = points.length - 1;
     const river = riverLegs?.[index];
     if (river) {
@@ -58,7 +59,11 @@ export function routeVisualPath(route, tolerance = ROUTE_CURVE_FINE_TOLERANCE, m
         appendConnection(points, sections, p3, cubics[index + 1]?.p1, tolerance);
       }
     } else {
-      appendCurve(points, p0, p1, p2, p3, tolerance ** 2, MAX_SPLITS);
+      if (bend) {
+        for (const part of bend) appendCurve(points, ...part, tolerance ** 2, MAX_SPLITS);
+      } else {
+        appendCurve(points, p0, p1, p2, p3, tolerance ** 2, MAX_SPLITS);
+      }
       includeSection(sections, start, points.length - 1, false);
     }
     for (const sourceIndex of indexes[index]) {
@@ -106,7 +111,8 @@ function shoreChanged(entry, water) {
   return false;
 }
 
-function createRouteCurve(source, sea, water, route, map, riverPaths) {
+function createRouteCurve(source, sea, shore, route, map, riverPaths, landSpacing) {
+  const water = sea ? shore : null;
   let knots = [];
   let indexes = [];
   let invalid = 0;
@@ -218,6 +224,7 @@ function createRouteCurve(source, sea, water, route, map, riverPaths) {
       const fromRiver = riverLegs?.[index - 1], toRiver = riverLegs?.[index + 1];
       if (samePoint(p0, fromRiver?.at(-1))) segment.p1 = joinHandle(p0, p3, fromRiver.at(-2));
       if (samePoint(p3, toRiver?.[0])) segment.p2 = joinHandle(p3, p0, toRiver[1]);
+      if (landSpacing > 0 && shore && !fromRiver && !toRiver) segment.bend = landRouteBend(segment, landSpacing, shore);
     }
     if (wet[index] && wet[index + 1] && !isSeaRouteCurveClear(water, p0, segment.p1, segment.p2, p3)) {
       let low = 0, high = 1;
@@ -230,7 +237,45 @@ function createRouteCurve(source, sea, water, route, map, riverPaths) {
       segment.p2 = towards(p3, segment.p2, low);
     }
   }
-  return {sea, source, water, cells: route.cells, cubics, indexes, riverLegs, first: knots[0], anchors, invalid, duplicates, paths: new Map()};
+  return {sea, source, shore, cells: route.cells, cubics, indexes, riverLegs, first: knots[0], anchors, invalid, duplicates, paths: new Map()};
+}
+
+function landRouteBend({p0, p1, p2, p3}, spacing, shore) {
+  const dx = p3[0] - p0[0], dy = p3[1] - p0[1];
+  const length = Math.hypot(dx, dy);
+  if (length < spacing * 1.15) return null;
+  const nx = -dy / length, ny = dx / length;
+  const lateral = point => (point[0] - p0[0]) * nx + (point[1] - p0[1]) * ny;
+  const left = lateral(p1), right = lateral(p2);
+  const bow = Math.min(ROUTE_CURVE_MAX_OFFSET, spacing * 0.15, length * 0.1);
+  if (Math.max(Math.abs(left), Math.abs(right)) > bow) return null;
+  const cell = shore.locate(p0);
+  if (cell === null || shore.isWater(cell)) return null;
+
+  // 只给稀疏路点间的近直线补一处缓弯。两端位置、切线和整条曲线的前进方向保持原样。
+  const midpointOffset = (left + right) * 0.375;
+  const direction = Math.abs(midpointOffset) > 1e-6 ? Math.sign(midpointOffset) : Math.sign(dx || dy);
+  const {graphWidth, graphHeight} = shore.grid.metadata;
+  const margin = bow * 3;
+  // 远离岸线时，包住控制点的范围都在陆地上，无需逐个查询采样点。
+  const inland = [p0, p3].every(([x, y]) => x >= margin && y >= margin && x <= graphWidth - margin && y <= graphHeight - margin)
+    && shore.clear(p0, p3, margin);
+  for (const side of [direction, -direction]) {
+    const [first, second] = splitCurve(p0, p1, p2, p3);
+    const offset = bow * side - midpointOffset;
+    const shift = point => [point[0] + nx * offset, point[1] + ny * offset];
+    first[2] = shift(first[2]);
+    first[3] = second[0] = shift(first[3]);
+    second[1] = shift(second[1]);
+    if (inland) return [first, second];
+    const points = [p0];
+    for (const part of [first, second]) appendCurve(points, ...part, ROUTE_CURVE_FINE_TOLERANCE ** 2, MAX_SPLITS);
+    if (points.every((point, index) => {
+      const cell = shore.locate(point);
+      return cell !== null && !shore.isWater(cell) && (index === 0 || shore.clear(points[index - 1], point, 0));
+    })) return [first, second];
+  }
+  return null;
 }
 
 function trimRiverConnection(points, start, end, enter, leave) {
@@ -279,10 +324,11 @@ function handleScale(start, handle, end) {
   const hx = handle[0] - start[0];
   const hy = handle[1] - start[1];
   const length = Math.hypot(dx, dy);
+  if (!length) return 1;
   const along = (dx * hx + dy * hy) / length;
   if (along < 0) return 0;
   const across = Math.abs(dx * hy - dy * hx) / length;
-  return Math.min(1, length / (2 * along), Math.min(ROUTE_CURVE_MAX_OFFSET, length * 0.25) / across);
+  return Math.min(1, length / (2 * Math.abs(along)), Math.min(ROUTE_CURVE_MAX_OFFSET, length * 0.25) / across);
 }
 
 function appendCurve(points, a, b, c, d, toleranceSquared, splits) {
@@ -295,11 +341,14 @@ function appendCurve(points, a, b, c, d, toleranceSquared, splits) {
     points.push(d);
     return;
   }
+  for (const part of splitCurve(a, b, c, d)) appendCurve(points, ...part, toleranceSquared, splits - 1);
+}
+
+function splitCurve(a, b, c, d) {
   const ab = towards(a, b, 0.5), bc = towards(b, c, 0.5), cd = towards(c, d, 0.5);
   const abc = towards(ab, bc, 0.5), bcd = towards(bc, cd, 0.5);
   const middle = towards(abc, bcd, 0.5);
-  appendCurve(points, a, ab, abc, middle, toleranceSquared, splits - 1);
-  appendCurve(points, middle, bcd, cd, d, toleranceSquared, splits - 1);
+  return [[a, ab, abc, middle], [middle, bcd, cd, d]];
 }
 
 function towards(a, b, t) {
