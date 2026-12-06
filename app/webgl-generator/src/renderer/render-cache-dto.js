@@ -15,10 +15,23 @@ export function packCellVisualMesh(mesh, binding = {}, options = {}) {
     ? {offsets: new Uint32Array(cells.length + 1), values: new Float64Array()}
     : packPointLists(cells.map(cell => cell.points || []));
   const cellTriangles = packFloatLists(cells.map(cell => cell.ndcTriangles || []), Float32Array);
-  const edgeEntries = compact
-    ? []
-    : [...(mesh?.edgeCurves instanceof Map ? mesh.edgeCurves : new Map())].sort((a, b) => a[0].localeCompare(b[0]));
-  const edgePoints = packPointLists(edgeEntries.map(([, points]) => points || []));
+  const edgeCurves = !compact && mesh?.edgeCurves instanceof Map ? mesh.edgeCurves : new Map();
+  const edgeCells = new Int32Array(edgeCurves.size * 2);
+  const edgeLists = new Array(edgeCurves.size);
+  let edgeIndex = 0;
+  // 两个数组使用同一边序，解包后仍以边 ID 查找，无需为每个包排序。
+  for (const [key, points] of edgeCurves) {
+    const pair = parseEdgeKey(key);
+    edgeCells[edgeIndex * 2] = pair?.[0] ?? -1;
+    edgeCells[edgeIndex * 2 + 1] = pair?.[1] ?? -1;
+    edgeLists[edgeIndex++] = points || [];
+  }
+  const edgePoints = packPointLists(edgeLists);
+  const centers = new Float64Array(cells.length * 2);
+  for (let index = 0; index < cells.length; index++) {
+    centers[index * 2] = Number(cells[index].center?.[0]) || 0;
+    centers[index * 2 + 1] = Number(cells[index].center?.[1]) || 0;
+  }
   const shoreEdges = (compact ? [] : [...(mesh?.shoreEdges instanceof Set ? mesh.shoreEdges : new Set())])
     .map(parseEdgeKey)
     .filter(Boolean)
@@ -36,7 +49,7 @@ export function packCellVisualMesh(mesh, binding = {}, options = {}) {
     binding: normalizeBinding(binding),
     transferMode,
     cellIds: Int32Array.from(cells.map(cell => Number(cell.cell))),
-    centers: Float64Array.from(cells.flatMap(cell => [Number(cell.center?.[0]) || 0, Number(cell.center?.[1]) || 0])),
+    centers,
     boundaryPointCounts: Uint32Array.from(cells.map(cell => Number(cell.points?.length) || 0)),
     cellPointOffsets: cellPoints.offsets,
     cellPoints: cellPoints.values,
@@ -46,7 +59,7 @@ export function packCellVisualMesh(mesh, binding = {}, options = {}) {
     triangulationFallbacks: compact ? [] : cells.map(cell => structuredCloneSafe(cell.triangulationFallback ?? null)),
     fallbackCellIndexes: Int32Array.from(fallbackEntries.map(([index]) => index)),
     fallbackKinds: fallbackEntries.map(([, fallback]) => structuredCloneSafe(fallback)),
-    edgeCells: Int32Array.from(edgeEntries.flatMap(([key]) => parseEdgeKey(key) || [-1, -1])),
+    edgeCells,
     edgePointOffsets: edgePoints.offsets,
     edgePoints: edgePoints.values,
     shoreEdges: Int32Array.from(shoreEdges.flat()),
@@ -614,7 +627,7 @@ function normalizeBinding(value = {}) {
 }
 
 function structuredCloneSafe(value) {
-  return value === undefined ? undefined : structuredClone(value);
+  return value == null ? value : structuredClone(value);
 }
 
 function createRenderChunkGate(options = {}) {
@@ -628,25 +641,18 @@ function createRenderChunkGate(options = {}) {
   const yieldToMain = typeof options.yieldToMain === "function" ? options.yieldToMain : defaultRenderYield;
   let units = 0;
   let deadline = renderNow() + budgetMs;
+  assertCurrent();
   return {
     async checkpoint(stage, completed, total) {
-      assertCurrent();
       units++;
       const current = renderNow();
-      const finished = Number(total) > 0 && Number(completed) >= Number(total);
-      const chunkBoundary = units >= chunkUnits;
-      const report = finished || chunkBoundary || current >= deadline;
-      if (report) options.onProgress?.(stage, {completed, total});
-      if (chunkBoundary) {
-        units = 0;
-        await yieldToMain();
+      const shouldYield = units >= chunkUnits || current >= deadline;
+      const finished = total > 0 && completed >= total;
+      if (shouldYield || finished) {
         assertCurrent();
-        deadline = renderNow() + budgetMs;
-        return;
+        options.onProgress?.(stage, {completed, total});
       }
-      if (current < deadline) {
-        return;
-      }
+      if (!shouldYield) return;
       units = 0;
       await yieldToMain();
       assertCurrent();

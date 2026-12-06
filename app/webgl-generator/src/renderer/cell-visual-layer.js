@@ -448,8 +448,9 @@ function buildCellVisualNdcTriangles(context, points, safeFanCenter = null) {
   const ndc = new Float32Array(indices.length * 2);
   let offset = 0;
   const fanPoints = safeHardFan ? [safeFanCenter, ...triangulation.points] : triangulation.points;
+  const projectedPoints = fanPoints.map(point => worldToNdcPoint(context, point));
   for (const pointIndex of indices) {
-    const point = worldToNdcPoint(context, fanPoints[pointIndex]);
+    const point = projectedPoints[pointIndex];
     ndc[offset++] = point[0];
     ndc[offset++] = point[1];
   }
@@ -475,7 +476,7 @@ export function triangulateCellVisualBoundarySafely(points) {
   }
   const source = points.map(point => [point[0], point[1]]);
   const cleaned = cleanCellVisualBoundary(source);
-  const retried = cleaned.length !== source.length || cleaned.some((point, index) => !pointsNear(point, source[index], 0.000000001));
+  const retried = cleaned.length !== source.length;
   const candidate = retried ? cleaned : source;
   if (candidate.length < 3) {
     return {
@@ -701,11 +702,15 @@ function buildValidatedHardBoundaryFanIndices(points, center) {
 
 function cleanCellVisualBoundary(points) {
   if (!points.length) return [];
-  const span = Math.max(
-    Math.max(...points.map(point => point[0])) - Math.min(...points.map(point => point[0])),
-    Math.max(...points.map(point => point[1])) - Math.min(...points.map(point => point[1])),
-    1
-  );
+  let [minX, minY] = points[0];
+  let maxX = minX, maxY = minY;
+  for (const [x, y] of points) {
+    minX = Math.min(minX, x);
+    maxX = Math.max(maxX, x);
+    minY = Math.min(minY, y);
+    maxY = Math.max(maxY, y);
+  }
+  const span = Math.max(maxX - minX, maxY - minY, 1);
   const epsilon = Math.max(0.0000001, span * 0.00000001);
   let cleaned = [];
   for (const point of points) {
@@ -819,10 +824,8 @@ function buildCellVisualBoundary(map, cell, edgeCurves, shoreEdges) {
     const a = vertexIds[index];
     const b = vertexIds[(index + 1) % vertexIds.length];
     const curve = cellVisualEdgeCurve(map, a, b, edgeCurves, shoreEdges);
-    const directed = a <= b ? curve : [...curve].reverse();
-    for (let pointIndex = 0; pointIndex < directed.length; pointIndex++) {
-      if (points.length && pointIndex === 0) continue;
-      points.push(directed[pointIndex]);
+    for (let pointIndex = points.length ? 1 : 0; pointIndex < curve.length; pointIndex++) {
+      points.push(curve[a <= b ? pointIndex : curve.length - 1 - pointIndex]);
     }
   }
 

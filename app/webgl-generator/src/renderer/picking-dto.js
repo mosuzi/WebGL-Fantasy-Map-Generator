@@ -87,10 +87,11 @@ export function rebindObjectPickingDto(dto, map, expectedBinding = null) {
 
 export async function rebindObjectPickingDtoInChunks(dto, map, expectedBinding = null, options = {}) {
   const validation = assertPickingDtoShape(dto, expectedBinding);
+  const gate = createPickingChunkGate(options);
+  gate.assertCurrent();
   const objects = canonicalPickingObjects(map);
   const riverPath = riverPathsForRebind(map);
   const buckets = new Map();
-  const gate = createPickingChunkGate(options);
   assertPointReferenceCounts(dto);
   for (const entry of validation.entries) validatePackedIdTable(entry);
   let previousBucket = -1;
@@ -118,7 +119,7 @@ export async function rebindObjectPickingDtoInChunks(dto, map, expectedBinding =
   }
   assertReboundUniqueSegmentCount(routeSegments, dto.stats.routeSegmentCount, "route");
   assertReboundUniqueSegmentCount(riverSegments, dto.stats.riverSegmentCount, "river");
-  gate.assertCurrent();
+  gate.finish(validation.bucketCount);
   return {
     bucketSize: dto.bucketSize,
     columns: dto.columns,
@@ -429,8 +430,8 @@ async function rebindPointReferencesInChunks(target, packed, bucketIndex, object
     const object = objects.get(id);
     if (!object) throw pickingDtoError("picking-rebind-missing", `picking ${kind} #${id} 已不存在`, {kind, id});
     target.push(object);
-    if ((index - start + 1) % 256 === 0 || index + 1 === end) {
-      const pending = gate.checkpoint(index - start + 1, end - start);
+    if ((index - start + 1) % 256 === 0) {
+      const pending = gate.checkpoint(bucketIndex, packed.offsets.length - 1);
       if (pending) await pending;
     }
   }
@@ -451,8 +452,8 @@ async function rebindSegmentReferencesInChunks(target, packed, bucketIndex, obje
     }
     unique.add(packed.idIndexes[index], segment, points.length - 1);
     target.push({kind, [kind]: object, index: segment, a: points[segment], b: points[segment + 1]});
-    if ((index - start + 1) % 256 === 0 || index + 1 === end) {
-      const pending = gate.checkpoint(index - start + 1, end - start);
+    if ((index - start + 1) % 256 === 0) {
+      const pending = gate.checkpoint(bucketIndex, packed.offsets.length - 1);
       if (pending) await pending;
     }
   }
@@ -545,28 +546,20 @@ function createPickingChunkGate(options = {}) {
   let deadline = pickingNow() + budgetMs;
   return {
     checkpoint(completed, total) {
-      assertCurrent();
       units++;
-      const current = pickingNow();
-      const finished = Number(total) > 0 && Number(completed) >= Number(total);
-      const chunkBoundary = units >= chunkUnits;
-      const report = finished || chunkBoundary || current >= deadline;
-      if (report) options.onProgress?.("picking-rebind", {completed, total});
-      if (chunkBoundary) {
-        units = 0;
-        return Promise.resolve(yieldToMain()).then(() => {
-          assertCurrent();
-          deadline = pickingNow() + budgetMs;
-        });
-      }
-      if (current < deadline) {
-        return null;
-      }
+      if (units < chunkUnits && pickingNow() < deadline) return null;
+      assertCurrent();
+      options.onProgress?.("picking-rebind", {completed, total});
       units = 0;
       return Promise.resolve(yieldToMain()).then(() => {
         assertCurrent();
         deadline = pickingNow() + budgetMs;
       });
+    },
+    finish(total) {
+      assertCurrent();
+      options.onProgress?.("picking-rebind", {completed: total, total});
+      assertCurrent();
     },
     assertCurrent
   };

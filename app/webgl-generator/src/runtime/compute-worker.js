@@ -229,13 +229,14 @@ self.addEventListener("messageerror", event => {
 
 async function sendResultStream(state, result, context, {checksum = false} = {}) {
   const startedAt = now();
+  const regenerationResult = state.request.task === "regeneration.compute" && !checksum;
   let packets = 0;
   let postMaxMs = 0;
   let ackWaitMs = 0;
   let streamChecksum = null;
   for await (const packet of encodeWorkerGraph(result, {
     streamId: state.outputStreamId,
-    packetUnits: 1024,
+    packetUnits: regenerationResult ? 2048 : 1024,
     recordUnits: 128,
     numericBatchValues: 32 * 1024,
     sliceBytes: 128 * 1024,
@@ -243,6 +244,7 @@ async function sendResultStream(state, result, context, {checksum = false} = {})
     bufferChunkBytes: checksum ? (state.request.task === "generation.compute" ? 1024 : 256) * 1024 : 0,
     budgetMs: 4,
     checksum,
+    packReferenceArrays: regenerationResult,
     onProgress(stage, detail) {
       context.report(`result-stream-${stage}`, detail);
     }

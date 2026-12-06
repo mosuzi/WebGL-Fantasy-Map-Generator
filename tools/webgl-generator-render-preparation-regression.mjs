@@ -581,6 +581,12 @@ async function verifyPickingDto() {
   assert.equal(rebound.buckets.size, expectedIndex.buckets.size);
   assert.equal(reboundAsync.buckets.size, expectedIndex.buckets.size);
   assert.ok(chunkYields > 0, "picking 回绑必须支持预算式让出主线程");
+  const progress = [];
+  await rebindObjectPickingDtoInChunks(dto, map, binding, {
+    budgetMs: Number.MAX_SAFE_INTEGER,
+    onProgress: (stage, detail) => progress.push({stage, ...detail})
+  });
+  assert.deepEqual(progress, [{stage: "picking-rebind", completed: dto.bucketIds.length, total: dto.bucketIds.length}], "一次预算内只报告整个拾取索引的完成进度");
   const pickingAbort = new AbortController();
   await assert.rejects(
     rebindObjectPickingDtoInChunks(structuredClone(dto), map, binding, {
@@ -721,6 +727,8 @@ async function verifyPackedCaches() {
     yieldToMain: async () => { unpackYields++; }
   });
   assert.deepEqual(summarizeCellVisualMesh(asyncCellVisual), summarizeCellVisualMesh(cellVisual));
+  assert.deepEqual(asyncCellVisual.edgeCurves, cellVisual.edgeCurves);
+  assert.deepEqual(unpacked.cellVisual.edgeCurves, cellVisual.edgeCurves);
   assert.ok(unpackYields > 0, "10000 cells 缓存解包必须支持预算式让出主线程");
   assert.ok(unpackYields < 100, "cell visual 解包让步过碎");
   const unpackAbort = new AbortController();
@@ -764,6 +772,12 @@ async function verifyPackedCaches() {
   assertTypedFingerprint(prepared.layers.politicalDebug.vertices, political.states.vertices, "politicalDebug.states.vertices");
   for (const key of ["base", "landCorrections", "waterCorrections", "landCovers", "waterCovers"]) {
     assertTypedFingerprint(prepared.layers.surface[key], expectedSurface[key], `surface.${key}`);
+  }
+  const boundarySurface = await executeRenderPreparationTask({
+    map, binding, camera, canvas, colorMode: "height", cellVisualGeometryMode: "boundary-only", layers: ["surface"]
+  });
+  for (const key of ["base", "cellVisualCorrection", "landCorrections", "waterCorrections", "landCovers", "waterCovers"]) {
+    assertTypedFingerprint(boundarySurface.layers.surface[key], expectedSurface[key], `boundary-only surface.${key}`);
   }
   for (const key of ["vertices", "shoreVertices", "oceanCurrentVertices"]) {
     assertTypedFingerprint(prepared.layers.line[key], expectedLine[key], `line.${key}`);

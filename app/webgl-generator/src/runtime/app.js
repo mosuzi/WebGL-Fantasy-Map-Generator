@@ -14816,7 +14816,12 @@ function createWorkerRegenerationRenderRequest(state, targetKind, binding, layer
   const renderer = state.renderer;
   const canvasSize = renderer?.canvasSize || {};
   const requestedLayers = Array.isArray(layers) ? [...layers] : renderPreparationLayersForRegeneration(targetKind);
-  if (targetKind !== "generation"
+  // 河流和国家重算不会改地块几何。常驻画面只消费共享边修正，无需生成或替换整份剖分缓存。
+  const boundaryOnlySurface = (targetKind === "rivers" || targetKind === "states")
+    && requestedLayers.includes("surface")
+    && !requestedLayers.includes("cell-visual")
+    && renderer?.canPresentGpuResidentColorMode?.(renderer.colorMode);
+  if (!boundaryOnlySurface && targetKind !== "generation"
     && requestedLayers.includes("surface")
     && !requestedLayers.includes("cell-visual")
     && !state.renderer?.cellVisualMesh?.cells?.length) {
@@ -14851,6 +14856,7 @@ function createWorkerRegenerationRenderRequest(state, targetKind, binding, layer
     ...(targetKind !== "generation" && requestedLayers.includes("route") && !requestedLayers.includes("shore")
       && renderer?.landCorrectionVertices instanceof Float32Array ? {routeShoreVertices: renderer.landCorrectionVertices} : {}),
     ...(targetKind === "generation" ? {cellVisualTransferMode: "runtime-compact"} : {}),
+    ...(boundaryOnlySurface ? {cellVisualGeometryMode: "boundary-only"} : {}),
     ...(pickingComponents.length ? {pickingComponents} : {}),
     ...(surfacePatchScope ? {surfacePatchScope} : {}),
     camera: {...(renderer?.camera || {})},
