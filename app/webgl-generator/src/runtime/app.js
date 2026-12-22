@@ -4955,7 +4955,7 @@ function clampDebugLoadDelay(value) {
   return Math.max(0, Math.min(MAX_DEBUG_LOAD_DELAY_MS, Math.round(value)));
 }
 
-function requestGenerate(state, documentRef, actions = state.runtimeActions) {
+function requestGenerate(state, documentRef, actions = state.runtimeActions, temporary = false) {
   try {
     const activeOperation = state.runtimeOperation?.getSnapshot?.().current;
     if (activeOperation) {
@@ -4971,7 +4971,11 @@ function requestGenerate(state, documentRef, actions = state.runtimeActions) {
     const loadingOwner = `generate-request:${requestId}`;
     setGenerationStatus(documentRef, options, "等待生成任务");
     setMythicGenerationLoading(documentRef, true, "request", loadingOwner);
-    void actions.generate.newMap({...options, confirm: true}).catch(error => {
+    void actions.generate.newMap({...options, confirm: true}).then(() => {
+      if (temporary && requestId === state.pendingGenerateRequestId) {
+        showMapToast(documentRef, "浏览器存档未能恢复，当前为临时地图。原档已保留，可刷新重试或将当前地图另存为文件。", 9000, {tone: "error"});
+      }
+    }).catch(error => {
       if (requestId !== state.pendingGenerateRequestId) return;
       clearOwnedGenerationLoading(documentRef, loadingOwner);
       if (!state.map) failStartupLoading(documentRef, error);
@@ -5016,16 +5020,24 @@ async function restoreBrowserStoredMapOrGenerate(state, documentRef) {
     const result = await state.runtimeActions.data.restoreBrowserMap({confirm: true, startup: true, toast: false});
     if (result.restored) return;
   } catch {
-    showMapToast(documentRef, "浏览器存档恢复失败，原存档已保留；当前将生成临时地图", 5200, {tone: "error"});
+    state.browserSaveProtected = true;
   }
-  requestGenerate(state, documentRef, state.runtimeActions);
+  requestGenerate(state, documentRef, state.runtimeActions, state.browserSaveProtected);
 }
 
 async function restoreMapFromBrowserStorageViaApi(state, documentRef, options = {}, operation = null) {
   if (options.confirm !== true) throw new Error("恢复浏览器存档会替换当前地图并清空编辑历史，需要显式传入 {confirm: true}");
   dismissMapToast(documentRef);
-  const stored = await readBrowserMapStorage(documentRef);
+  // 保护的是浏览器里的存档位置，切换前台地图也不能解除。
+  state.browserSaveProtected = true;
+  let stored;
+  try {
+    stored = await readBrowserMapStorage(documentRef);
+  } catch (cause) {
+    throw new Error("浏览器存档读取失败，原档已保留，请稍后重试。", {cause});
+  }
   if (!stored) {
+    state.browserSaveProtected = false;
     updateGenerationLoading(documentRef, false);
     return {restored: false, reason: "missing", effects: []};
   }
@@ -5060,13 +5072,18 @@ async function restoreMapFromBrowserStorageViaApi(state, documentRef, options = 
       workerTimings: importedDocument.timings
     }, operation);
     updateGenerationLoading(documentRef, false);
-    setFileOperationStatus(documentRef, "已恢复浏览器保存的地图。");
-    if (!importedDocument.upgrade?.needed && options.toast !== false) {
+    state.browserSaveProtected = Boolean(stored.partialRead);
+    const warning = "只能读取一份副本，可能不是最新存档。请刷新重试或将当前地图另存为文件。";
+    setFileOperationStatus(documentRef, stored.partialRead ? warning : "已恢复浏览器保存的地图。");
+    if (stored.partialRead) {
+      showMapToast(documentRef, warning, 9000, {tone: "error"});
+    } else if (!importedDocument.upgrade?.needed && options.toast !== false) {
       showMapToast(documentRef, options.startup ? "已恢复浏览器保存的地图" : "地图已从浏览器恢复");
     }
     return {
       ...imported,
       restored: true,
+      partialRead: Boolean(stored.partialRead),
       storageKey: stored.storageKey || BROWSER_MAP_STORAGE_KEY,
       storageBackend: stored.backend,
       effects: [...new Set([...(imported.effects || []), "browser-storage-read", ...(stored.directBinary ? ["browser-storage-binary-read"] : []), ...(stored.fallback ? ["browser-storage-fallback-read"] : [])])]
@@ -6178,6 +6195,10 @@ async function saveMapToBrowserStorage(state, documentRef, saveAction = state.ru
   clearLegacyBrowserStorageSaveStatus(documentRef);
   try {
     const result = await saveAction({source: "ui"});
+    if (result?.cancelled) {
+      showMapToast(documentRef, "已取消保存，原存档已保留");
+      return result;
+    }
     showMapToast(documentRef, "保存成功");
     return result;
   } catch (error) {
@@ -6186,8 +6207,20 @@ async function saveMapToBrowserStorage(state, documentRef, saveAction = state.ru
   }
 }
 
-async function saveMapToBrowserStorageViaApi(state, documentRef, _options = {}, operation = null) {
+async function saveMapToBrowserStorageViaApi(state, documentRef, options = {}, operation = null) {
   assertMapAvailable(state);
+  if (state.browserSaveProtected) {
+    const stored = await readBrowserMapStorage(documentRef).catch(() => undefined);
+    if (stored === undefined || stored?.partialRead) {
+      throw new Error("仍无法核实原存档，请稍后重试或将地图另存为文件。");
+    }
+    if (stored) {
+      if (options.source !== "ui") throw new Error("原存档尚未完整恢复，请重新读取或从保存菜单确认覆盖。");
+      if (!documentRef.defaultView?.confirm?.("浏览器中有未完整恢复的存档。用当前地图覆盖后，原档将无法恢复。确定覆盖吗？")) {
+        return {saved: false, cancelled: true, effects: []};
+      }
+    }
+  }
   const saveTicket = state.saveState?.capture();
   const exported = await exportMapArchiveViaWorker(state, documentRef, {
     operation,
@@ -6211,6 +6244,7 @@ async function saveMapToBrowserStorageViaApi(state, documentRef, _options = {}, 
     ? await writeBrowserMapStorageBinary(documentRef, exported.data, state.map, {originalBytes: exported.originalBytes})
     : await writeBrowserMapStorage(documentRef, raw);
   const writeMs = elapsedStorageMs(documentRef, writeStartedAt);
+  state.browserSaveProtected = false;
   const storedMetadata = stored.record?.metadata || payload?.metadata || {};
   state.saveState?.record(saveTicket, "browser");
   return {

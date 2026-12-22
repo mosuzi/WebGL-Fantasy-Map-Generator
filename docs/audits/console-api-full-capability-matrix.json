@@ -1,37 +1,37 @@
 {
   "schemaVersion": 1,
-  "sourceDigest": "5d99eb6ecd2377a006c841e1dff51ff0719ece662b90c348fc85f653d3570699",
+  "sourceDigest": "73c0aea1fa7d00d38723da72a8ca8f35ae8cc02e6d2d00263dd43d32cd6261e8",
   "sourceRoots": [
     "app/webgl-generator/index.html",
     "app/webgl-generator/src/**/*.{js,vue}",
     "app/webgl-generator/src/runtime/**/*-commands.js"
   ],
   "denominator": {
-    "interactionSurfaces": 107,
-    "includedInteractionSurfaces": 88,
-    "excludedInteractionSurfaces": 19,
+    "interactionSurfaces": 119,
+    "includedInteractionSurfaces": 85,
+    "excludedInteractionSurfaces": 34,
     "canvasModes": 30,
-    "runtimeActions": 269,
+    "runtimeActions": 271,
     "apiActionBindings": 267,
-    "commandAndInspectorExports": 216,
+    "commandAndInspectorExports": 223,
     "publicApiMethods": 329
   },
   "statusPolicy": {
     "covered": "公共 API 已存在且与底层 action / command 或只读 helper 共路径",
     "excluded": "纯 UI 壳层或安全边界，必须有非空理由",
     "deferredOwned": "适合参数化，但已明确归属另一权威任务",
-    "gap": "适合参数化且没有公共 API，必须在第 200 项关闭"
+    "gap": "适合参数化但没有公共 API，严格审计必须报告并失败"
   },
   "totals": {
-    "rows": 1229,
-    "covered": 1155,
-    "excluded": 74,
+    "rows": 1250,
+    "covered": 1162,
+    "excluded": 86,
     "deferred-owned": 0,
-    "gap": 0,
+    "gap": 2,
     "unknown": 0,
     "unclassified": 0,
     "missingExclusionReason": 0,
-    "unownedParameterizableGap": 0
+    "unownedParameterizableGap": 2
   },
   "rows": [
     {
@@ -402,7 +402,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "not-applicable",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -605,7 +605,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -1040,7 +1040,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "not-applicable",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -1098,7 +1098,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -1301,7 +1301,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -1765,7 +1765,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -1823,7 +1823,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -2113,7 +2113,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -2432,7 +2432,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -2461,7 +2461,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -2490,7 +2490,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -3708,7 +3708,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -3940,7 +3940,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -4027,7 +4027,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -4607,7 +4607,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -5042,7 +5042,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -5129,7 +5129,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "not-applicable",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -5187,7 +5187,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -5970,7 +5970,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -6115,7 +6115,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -6202,7 +6202,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -6289,7 +6289,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -6347,7 +6347,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -6376,7 +6376,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -6579,7 +6579,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -6587,6 +6587,33 @@
       "status": "covered",
       "owner": "",
       "exclusionReason": ""
+    },
+    {
+      "matrixId": "action:layers.setMapEdgeFade",
+      "capabilityId": "layers.setMapEdgeFade",
+      "title": "Runtime action layers.setMapEdgeFade",
+      "sourceKind": "runtime-action",
+      "sourceFiles": [
+        "app/webgl-generator/src/runtime/app.js"
+      ],
+      "uiEntry": "",
+      "action": "layers.setMapEdgeFade",
+      "commandOrInspector": "",
+      "apiMethods": [],
+      "inputSpace": "method-schema",
+      "mutates": "runtime-or-display-state",
+      "preflight": "按方法描述",
+      "businessCodes": [],
+      "confirm": "按 API 确认清单",
+      "undoOrRollback": "按方法元数据",
+      "async": true,
+      "compatibility": "UI 与 API 共用同一 runtime action",
+      "evidence": [
+        "app/webgl-generator/src/runtime/console-api.js"
+      ],
+      "status": "gap",
+      "owner": "",
+      "exclusionReason": "runtime action layers.setMapEdgeFade 尚未进入公共 API"
     },
     {
       "matrixId": "action:layers.setMaxCityLabels",
@@ -6608,7 +6635,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -6666,7 +6693,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -6695,7 +6722,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -6703,6 +6730,33 @@
       "status": "covered",
       "owner": "",
       "exclusionReason": ""
+    },
+    {
+      "matrixId": "action:layers.setStateBorderBlend",
+      "capabilityId": "layers.setStateBorderBlend",
+      "title": "Runtime action layers.setStateBorderBlend",
+      "sourceKind": "runtime-action",
+      "sourceFiles": [
+        "app/webgl-generator/src/runtime/app.js"
+      ],
+      "uiEntry": "",
+      "action": "layers.setStateBorderBlend",
+      "commandOrInspector": "",
+      "apiMethods": [],
+      "inputSpace": "method-schema",
+      "mutates": "runtime-or-display-state",
+      "preflight": "按方法描述",
+      "businessCodes": [],
+      "confirm": "按 API 确认清单",
+      "undoOrRollback": "按方法元数据",
+      "async": true,
+      "compatibility": "UI 与 API 共用同一 runtime action",
+      "evidence": [
+        "app/webgl-generator/src/runtime/console-api.js"
+      ],
+      "status": "gap",
+      "owner": "",
+      "exclusionReason": "runtime action layers.setStateBorderBlend 尚未进入公共 API"
     },
     {
       "matrixId": "action:layers.setTheme",
@@ -6724,7 +6778,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -6753,7 +6807,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -6782,7 +6836,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "UI 与 API 共用同一 runtime action",
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
@@ -7886,7 +7940,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -8156,7 +8210,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "not-applicable",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -8216,7 +8270,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "not-applicable",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -8246,7 +8300,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "not-applicable",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -8396,7 +8450,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "not-applicable",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -8426,7 +8480,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -8456,7 +8510,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -8486,7 +8540,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -8546,7 +8600,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -8576,7 +8630,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -8876,7 +8930,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "not-applicable",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -8936,7 +8990,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -9146,7 +9200,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -9626,7 +9680,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -9686,7 +9740,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -9986,7 +10040,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -10316,7 +10370,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -10346,7 +10400,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -10376,7 +10430,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -11636,7 +11690,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -11876,7 +11930,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -11966,7 +12020,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -12566,7 +12620,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -13016,7 +13070,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -13106,7 +13160,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "not-applicable",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -13166,7 +13220,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -13976,7 +14030,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -14096,7 +14150,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -14126,7 +14180,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -14156,7 +14210,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -14216,7 +14270,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -14306,7 +14360,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -14336,7 +14390,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -14366,7 +14420,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -14576,7 +14630,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -14636,7 +14690,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -14666,7 +14720,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -14696,7 +14750,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -14726,7 +14780,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -14756,7 +14810,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -15266,7 +15320,7 @@
       "businessCodes": [],
       "confirm": "按 API 确认清单",
       "undoOrRollback": "按方法元数据",
-      "async": false,
+      "async": true,
       "compatibility": "旧 API action 路径保持可调用",
       "evidence": [
         "tools/webgl-generator-api-action-convergence-regression.mjs"
@@ -16393,7 +16447,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -16455,7 +16509,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -16951,7 +17005,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -17013,7 +17067,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -17044,7 +17098,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -17199,7 +17253,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -17230,7 +17284,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -17261,7 +17315,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -17292,7 +17346,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -17354,7 +17408,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -17385,7 +17439,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -17602,7 +17656,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -17943,7 +17997,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -18005,7 +18059,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -18222,7 +18276,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -18718,7 +18772,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -18780,7 +18834,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -19090,7 +19144,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -19431,7 +19485,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -19462,7 +19516,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -19493,7 +19547,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -20795,7 +20849,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -21043,7 +21097,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -21136,7 +21190,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -21756,7 +21810,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -22221,7 +22275,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -22314,7 +22368,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -22376,7 +22430,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -23213,7 +23267,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -23337,7 +23391,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -23368,7 +23422,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -23399,7 +23453,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -23461,7 +23515,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -23554,7 +23608,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -23709,7 +23763,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -23771,7 +23825,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -24205,7 +24259,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -24267,7 +24321,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -24298,7 +24352,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -24329,7 +24383,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -24360,7 +24414,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -24391,7 +24445,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -25073,7 +25127,7 @@
       "businessCodes": [],
       "confirm": "由 methodMetadata.requiresConfirm 发现",
       "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
-      "async": false,
+      "async": true,
       "compatibility": "受 API 主版本和方法稳定性契约保护",
       "evidence": [
         "tools/webgl-generator-api-capabilities-regression.mjs",
@@ -26192,6 +26246,38 @@
       "inputSpace": "domain-options / object-ref / cell-ids / changes",
       "mutates": "none",
       "preflight": "inspectBiomeAssignment",
+      "businessCodes": [],
+      "confirm": "按领域 API 确认清单",
+      "undoOrRollback": "not-applicable-or-domain-contract",
+      "async": false,
+      "compatibility": "领域 API 复用该 command / inspector 或同一纯 helper",
+      "evidence": [
+        "app/webgl-generator/src/runtime/biome-edit-commands.js"
+      ],
+      "status": "covered",
+      "owner": "",
+      "exclusionReason": ""
+    },
+    {
+      "matrixId": "command:biome-edit-commands.js:inspectClimateWarnings",
+      "capabilityId": "biome.inspectClimateWarnings",
+      "title": "biome-edit-commands.js / inspectClimateWarnings",
+      "sourceKind": "command-or-inspector",
+      "sourceFiles": [
+        "app/webgl-generator/src/runtime/biome-edit-commands.js"
+      ],
+      "uiEntry": "",
+      "action": "",
+      "commandOrInspector": "inspectClimateWarnings",
+      "apiMethods": [
+        "edit.biomes.applySuitability",
+        "edit.biomes.assignCells",
+        "edit.biomes.inspectAssignment",
+        "edit.biomes.inspectSuitability"
+      ],
+      "inputSpace": "domain-options / object-ref / cell-ids / changes",
+      "mutates": "none",
+      "preflight": "inspectClimateWarnings",
       "businessCodes": [],
       "confirm": "按领域 API 确认清单",
       "undoOrRollback": "not-applicable-or-domain-contract",
@@ -28335,6 +28421,52 @@
       "businessCodes": [],
       "confirm": "按领域 API 确认清单",
       "undoOrRollback": "EditHistory / transaction",
+      "async": false,
+      "compatibility": "领域 API 复用该 command / inspector 或同一纯 helper",
+      "evidence": [
+        "app/webgl-generator/src/runtime/height-edit-commands.js"
+      ],
+      "status": "covered",
+      "owner": "",
+      "exclusionReason": ""
+    },
+    {
+      "matrixId": "command:height-edit-commands.js:restoreHeightBrushPreview",
+      "capabilityId": "height.restoreHeightBrushPreview",
+      "title": "height-edit-commands.js / restoreHeightBrushPreview",
+      "sourceKind": "command-or-inspector",
+      "sourceFiles": [
+        "app/webgl-generator/src/runtime/height-edit-commands.js"
+      ],
+      "uiEntry": "",
+      "action": "",
+      "commandOrInspector": "restoreHeightBrushPreview",
+      "apiMethods": [
+        "edit.height.applyChanges",
+        "edit.height.applyGlobalTransform",
+        "edit.height.applyRangeTransform",
+        "edit.height.applySeafloorReset",
+        "edit.height.applySelectionSmoothing",
+        "edit.height.applyTerrainProgram",
+        "edit.height.applyTerrainTemplate",
+        "edit.height.inspectChanges",
+        "edit.height.inspectGlobalTransform",
+        "edit.height.inspectRangeTransform",
+        "edit.height.inspectSeafloorReset",
+        "edit.height.inspectSelectionSmoothing",
+        "edit.height.inspectTerrainProgram",
+        "edit.height.inspectTerrainTemplate",
+        "edit.height.rebuildAllDerived",
+        "edit.height.rebuildBaseDerived",
+        "edit.height.rebuildDownstreamDerived",
+        "generate.regenerate"
+      ],
+      "inputSpace": "domain-options / object-ref / cell-ids / changes",
+      "mutates": "domain-data-or-preview",
+      "preflight": "由领域 API 参数校验或 inspector 提供",
+      "businessCodes": [],
+      "confirm": "按领域 API 确认清单",
+      "undoOrRollback": "not-applicable-or-domain-contract",
       "async": false,
       "compatibility": "领域 API 复用该 command / inspector 或同一纯 helper",
       "evidence": [
@@ -31042,6 +31174,62 @@
       "uiEntry": "",
       "action": "",
       "commandOrInspector": "createSetMilitaryBaseCommand",
+      "apiMethods": [
+        "edit.military.clearBattleEvents",
+        "edit.military.importBattleEvents",
+        "edit.military.inspectBase",
+        "edit.military.inspectBattle",
+        "edit.military.inspectMoveStation",
+        "edit.military.inspectRatios",
+        "edit.military.inspectStatus",
+        "edit.military.moveStation",
+        "edit.military.recordBattleEvent",
+        "edit.military.rename",
+        "edit.military.resolveBattle",
+        "edit.military.setBase",
+        "edit.military.setRatios",
+        "edit.military.setStatus",
+        "edit.military.setStatusBatch",
+        "generate.regenerate",
+        "selection.clear",
+        "selection.clearHighlights",
+        "selection.flash",
+        "selection.get",
+        "selection.highlight",
+        "selection.locate",
+        "selection.pick",
+        "selection.resolve",
+        "selection.select",
+        "selection.startEditing",
+        "selection.stopEditing",
+        "selection.toggleEditing"
+      ],
+      "inputSpace": "domain-options / object-ref / cell-ids / changes",
+      "mutates": "domain-data-or-preview",
+      "preflight": "由领域 API 参数校验或 inspector 提供",
+      "businessCodes": [],
+      "confirm": "按领域 API 确认清单",
+      "undoOrRollback": "EditHistory / transaction",
+      "async": false,
+      "compatibility": "领域 API 复用该 command / inspector 或同一纯 helper",
+      "evidence": [
+        "app/webgl-generator/src/runtime/military-edit-commands.js"
+      ],
+      "status": "covered",
+      "owner": "",
+      "exclusionReason": ""
+    },
+    {
+      "matrixId": "command:military-edit-commands.js:createSetMilitaryManpowerCommand",
+      "capabilityId": "military.createSetMilitaryManpowerCommand",
+      "title": "military-edit-commands.js / createSetMilitaryManpowerCommand",
+      "sourceKind": "command-or-inspector",
+      "sourceFiles": [
+        "app/webgl-generator/src/runtime/military-edit-commands.js"
+      ],
+      "uiEntry": "",
+      "action": "",
+      "commandOrInspector": "createSetMilitaryManpowerCommand",
       "apiMethods": [
         "edit.military.clearBattleEvents",
         "edit.military.importBattleEvents",
@@ -34286,6 +34474,69 @@
       "exclusionReason": ""
     },
     {
+      "matrixId": "command:social-expansion-edit-commands.js:createSaveCultureParametersCommand",
+      "capabilityId": "culture.createSaveCultureParametersCommand",
+      "title": "social-expansion-edit-commands.js / createSaveCultureParametersCommand",
+      "sourceKind": "command-or-inspector",
+      "sourceFiles": [
+        "app/webgl-generator/src/runtime/social-expansion-edit-commands.js"
+      ],
+      "uiEntry": "",
+      "action": "",
+      "commandOrInspector": "createSaveCultureParametersCommand",
+      "apiMethods": [
+        "edit.cultures.add",
+        "edit.cultures.applyExpansion",
+        "edit.cultures.assignCells",
+        "edit.cultures.delete",
+        "edit.cultures.inspectExpansion",
+        "edit.cultures.inspectLifecycle",
+        "edit.cultures.rename",
+        "edit.cultures.setColor",
+        "edit.cultures.setParent",
+        "namebases.bind",
+        "namebases.bindAndRename",
+        "namebases.clear",
+        "namebases.copyBuiltin",
+        "namebases.create",
+        "namebases.delete",
+        "namebases.export",
+        "namebases.import",
+        "namebases.inspectBindAndRename",
+        "namebases.inspectReplacement",
+        "namebases.list",
+        "namebases.renameObjects",
+        "namebases.replace",
+        "namebases.update",
+        "selection.clear",
+        "selection.clearHighlights",
+        "selection.flash",
+        "selection.get",
+        "selection.highlight",
+        "selection.locate",
+        "selection.pick",
+        "selection.resolve",
+        "selection.select",
+        "selection.startEditing",
+        "selection.stopEditing",
+        "selection.toggleEditing"
+      ],
+      "inputSpace": "domain-options / object-ref / cell-ids / changes",
+      "mutates": "domain-data-or-preview",
+      "preflight": "由领域 API 参数校验或 inspector 提供",
+      "businessCodes": [],
+      "confirm": "按领域 API 确认清单",
+      "undoOrRollback": "EditHistory / transaction",
+      "async": false,
+      "compatibility": "领域 API 复用该 command / inspector 或同一纯 helper",
+      "evidence": [
+        "app/webgl-generator/src/runtime/social-expansion-edit-commands.js"
+      ],
+      "status": "covered",
+      "owner": "",
+      "exclusionReason": ""
+    },
+    {
       "matrixId": "command:social-expansion-edit-commands.js:inspectCultureExpansion",
       "capabilityId": "culture.inspectCultureExpansion",
       "title": "social-expansion-edit-commands.js / inspectCultureExpansion",
@@ -35140,6 +35391,65 @@
       "exclusionReason": ""
     },
     {
+      "matrixId": "command:state-edit-commands.js:createSetStateProvinceSuffixCommand",
+      "capabilityId": "state.createSetStateProvinceSuffixCommand",
+      "title": "state-edit-commands.js / createSetStateProvinceSuffixCommand",
+      "sourceKind": "command-or-inspector",
+      "sourceFiles": [
+        "app/webgl-generator/src/runtime/state-edit-commands.js"
+      ],
+      "uiEntry": "",
+      "action": "",
+      "commandOrInspector": "createSetStateProvinceSuffixCommand",
+      "apiMethods": [
+        "edit.states.add",
+        "edit.states.applyChanges",
+        "edit.states.createAtCell",
+        "edit.states.delete",
+        "edit.states.inspectCapitalChange",
+        "edit.states.inspectCreateAtCell",
+        "edit.states.inspectDelete",
+        "edit.states.inspectMerge",
+        "edit.states.inspectSplit",
+        "edit.states.inspectTerritoryTransfer",
+        "edit.states.merge",
+        "edit.states.rename",
+        "edit.states.setCapital",
+        "edit.states.setColor",
+        "edit.states.setGovernment",
+        "edit.states.setGovernmentBatch",
+        "edit.states.split",
+        "edit.states.transferTerritory",
+        "generate.regenerate",
+        "selection.clear",
+        "selection.clearHighlights",
+        "selection.flash",
+        "selection.get",
+        "selection.highlight",
+        "selection.locate",
+        "selection.pick",
+        "selection.resolve",
+        "selection.select",
+        "selection.startEditing",
+        "selection.stopEditing",
+        "selection.toggleEditing"
+      ],
+      "inputSpace": "domain-options / object-ref / cell-ids / changes",
+      "mutates": "domain-data-or-preview",
+      "preflight": "由领域 API 参数校验或 inspector 提供",
+      "businessCodes": [],
+      "confirm": "按领域 API 确认清单",
+      "undoOrRollback": "EditHistory / transaction",
+      "async": false,
+      "compatibility": "领域 API 复用该 command / inspector 或同一纯 helper",
+      "evidence": [
+        "app/webgl-generator/src/runtime/state-edit-commands.js"
+      ],
+      "status": "covered",
+      "owner": "",
+      "exclusionReason": ""
+    },
+    {
       "matrixId": "command:state-edit-commands.js:createSetStatesGovernmentBatchCommand",
       "capabilityId": "state.createSetStatesGovernmentBatchCommand",
       "title": "state-edit-commands.js / createSetStatesGovernmentBatchCommand",
@@ -35150,6 +35460,65 @@
       "uiEntry": "",
       "action": "",
       "commandOrInspector": "createSetStatesGovernmentBatchCommand",
+      "apiMethods": [
+        "edit.states.add",
+        "edit.states.applyChanges",
+        "edit.states.createAtCell",
+        "edit.states.delete",
+        "edit.states.inspectCapitalChange",
+        "edit.states.inspectCreateAtCell",
+        "edit.states.inspectDelete",
+        "edit.states.inspectMerge",
+        "edit.states.inspectSplit",
+        "edit.states.inspectTerritoryTransfer",
+        "edit.states.merge",
+        "edit.states.rename",
+        "edit.states.setCapital",
+        "edit.states.setColor",
+        "edit.states.setGovernment",
+        "edit.states.setGovernmentBatch",
+        "edit.states.split",
+        "edit.states.transferTerritory",
+        "generate.regenerate",
+        "selection.clear",
+        "selection.clearHighlights",
+        "selection.flash",
+        "selection.get",
+        "selection.highlight",
+        "selection.locate",
+        "selection.pick",
+        "selection.resolve",
+        "selection.select",
+        "selection.startEditing",
+        "selection.stopEditing",
+        "selection.toggleEditing"
+      ],
+      "inputSpace": "domain-options / object-ref / cell-ids / changes",
+      "mutates": "domain-data-or-preview",
+      "preflight": "由领域 API 参数校验或 inspector 提供",
+      "businessCodes": [],
+      "confirm": "按领域 API 确认清单",
+      "undoOrRollback": "EditHistory / transaction",
+      "async": false,
+      "compatibility": "领域 API 复用该 command / inspector 或同一纯 helper",
+      "evidence": [
+        "app/webgl-generator/src/runtime/state-edit-commands.js"
+      ],
+      "status": "covered",
+      "owner": "",
+      "exclusionReason": ""
+    },
+    {
+      "matrixId": "command:state-edit-commands.js:createStateBrushPreparation",
+      "capabilityId": "state.createStateBrushPreparation",
+      "title": "state-edit-commands.js / createStateBrushPreparation",
+      "sourceKind": "command-or-inspector",
+      "sourceFiles": [
+        "app/webgl-generator/src/runtime/state-edit-commands.js"
+      ],
+      "uiEntry": "",
+      "action": "",
+      "commandOrInspector": "createStateBrushPreparation",
       "apiMethods": [
         "edit.states.add",
         "edit.states.applyChanges",
@@ -36412,6 +36781,38 @@
       ],
       "inputSpace": "domain-options / object-ref / cell-ids / changes",
       "mutates": "none",
+      "preflight": "由领域 API 参数校验或 inspector 提供",
+      "businessCodes": [],
+      "confirm": "按领域 API 确认清单",
+      "undoOrRollback": "not-applicable-or-domain-contract",
+      "async": false,
+      "compatibility": "领域 API 复用该 command / inspector 或同一纯 helper",
+      "evidence": [
+        "app/webgl-generator/src/runtime/suitability-edit-commands.js"
+      ],
+      "status": "covered",
+      "owner": "",
+      "exclusionReason": ""
+    },
+    {
+      "matrixId": "command:suitability-edit-commands.js:restoreSuitabilityEdit",
+      "capabilityId": "biome.restoreSuitabilityEdit",
+      "title": "suitability-edit-commands.js / restoreSuitabilityEdit",
+      "sourceKind": "command-or-inspector",
+      "sourceFiles": [
+        "app/webgl-generator/src/runtime/suitability-edit-commands.js"
+      ],
+      "uiEntry": "",
+      "action": "",
+      "commandOrInspector": "restoreSuitabilityEdit",
+      "apiMethods": [
+        "edit.biomes.applySuitability",
+        "edit.biomes.assignCells",
+        "edit.biomes.inspectAssignment",
+        "edit.biomes.inspectSuitability"
+      ],
+      "inputSpace": "domain-options / object-ref / cell-ids / changes",
+      "mutates": "domain-data-or-preview",
       "preflight": "由领域 API 参数校验或 inspector 提供",
       "businessCodes": [],
       "confirm": "按领域 API 确认清单",
@@ -39031,62 +39432,6 @@
       "exclusionReason": "动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。"
     },
     {
-      "matrixId": "surface:fixed-overlay:action-dock:marker-panel",
-      "capabilityId": "ui-shell",
-      "title": "MarkerPanel 动作坞",
-      "sourceKind": "interaction-surface",
-      "sourceFiles": [
-        "app/webgl-generator/src/ui/vue/components/MarkerPanel.vue",
-        "app/webgl-generator/src/ui/vue/components/base/UiActionDock.vue"
-      ],
-      "uiEntry": "fixed-overlay:action-dock:marker-panel",
-      "action": "",
-      "commandOrInspector": "",
-      "apiMethods": [],
-      "inputSpace": "not-applicable",
-      "mutates": "ui-shell",
-      "preflight": "not-applicable",
-      "businessCodes": [],
-      "confirm": "not-applicable",
-      "undoOrRollback": "not-applicable",
-      "async": false,
-      "compatibility": "不改变地图 schema",
-      "evidence": [
-        "tools/webgl-generator-interaction-surface-inventory.mjs"
-      ],
-      "status": "excluded",
-      "owner": "",
-      "exclusionReason": "动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。"
-    },
-    {
-      "matrixId": "surface:fixed-overlay:action-dock:measurement-panel",
-      "capabilityId": "ui-shell",
-      "title": "MeasurementPanel 动作坞",
-      "sourceKind": "interaction-surface",
-      "sourceFiles": [
-        "app/webgl-generator/src/ui/vue/components/MeasurementPanel.vue",
-        "app/webgl-generator/src/ui/vue/components/base/UiActionDock.vue"
-      ],
-      "uiEntry": "fixed-overlay:action-dock:measurement-panel",
-      "action": "",
-      "commandOrInspector": "",
-      "apiMethods": [],
-      "inputSpace": "not-applicable",
-      "mutates": "ui-shell",
-      "preflight": "not-applicable",
-      "businessCodes": [],
-      "confirm": "not-applicable",
-      "undoOrRollback": "not-applicable",
-      "async": false,
-      "compatibility": "不改变地图 schema",
-      "evidence": [
-        "tools/webgl-generator-interaction-surface-inventory.mjs"
-      ],
-      "status": "excluded",
-      "owner": "",
-      "exclusionReason": "动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。"
-    },
-    {
       "matrixId": "surface:fixed-overlay:action-dock:military-panel",
       "capabilityId": "ui-shell",
       "title": "MilitaryPanel 动作坞",
@@ -39096,34 +39441,6 @@
         "app/webgl-generator/src/ui/vue/components/base/UiActionDock.vue"
       ],
       "uiEntry": "fixed-overlay:action-dock:military-panel",
-      "action": "",
-      "commandOrInspector": "",
-      "apiMethods": [],
-      "inputSpace": "not-applicable",
-      "mutates": "ui-shell",
-      "preflight": "not-applicable",
-      "businessCodes": [],
-      "confirm": "not-applicable",
-      "undoOrRollback": "not-applicable",
-      "async": false,
-      "compatibility": "不改变地图 schema",
-      "evidence": [
-        "tools/webgl-generator-interaction-surface-inventory.mjs"
-      ],
-      "status": "excluded",
-      "owner": "",
-      "exclusionReason": "动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。"
-    },
-    {
-      "matrixId": "surface:fixed-overlay:action-dock:notes-panel",
-      "capabilityId": "ui-shell",
-      "title": "NotesPanel 动作坞",
-      "sourceKind": "interaction-surface",
-      "sourceFiles": [
-        "app/webgl-generator/src/ui/vue/components/NotesPanel.vue",
-        "app/webgl-generator/src/ui/vue/components/base/UiActionDock.vue"
-      ],
-      "uiEntry": "fixed-overlay:action-dock:notes-panel",
       "action": "",
       "commandOrInspector": "",
       "apiMethods": [],
@@ -39227,62 +39544,6 @@
       "exclusionReason": "动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。"
     },
     {
-      "matrixId": "surface:fixed-overlay:action-dock:river-panel",
-      "capabilityId": "ui-shell",
-      "title": "RiverPanel 动作坞",
-      "sourceKind": "interaction-surface",
-      "sourceFiles": [
-        "app/webgl-generator/src/ui/vue/components/RiverPanel.vue",
-        "app/webgl-generator/src/ui/vue/components/base/UiActionDock.vue"
-      ],
-      "uiEntry": "fixed-overlay:action-dock:river-panel",
-      "action": "",
-      "commandOrInspector": "",
-      "apiMethods": [],
-      "inputSpace": "not-applicable",
-      "mutates": "ui-shell",
-      "preflight": "not-applicable",
-      "businessCodes": [],
-      "confirm": "not-applicable",
-      "undoOrRollback": "not-applicable",
-      "async": false,
-      "compatibility": "不改变地图 schema",
-      "evidence": [
-        "tools/webgl-generator-interaction-surface-inventory.mjs"
-      ],
-      "status": "excluded",
-      "owner": "",
-      "exclusionReason": "动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。"
-    },
-    {
-      "matrixId": "surface:fixed-overlay:action-dock:route-panel",
-      "capabilityId": "ui-shell",
-      "title": "RoutePanel 动作坞",
-      "sourceKind": "interaction-surface",
-      "sourceFiles": [
-        "app/webgl-generator/src/ui/vue/components/RoutePanel.vue",
-        "app/webgl-generator/src/ui/vue/components/base/UiActionDock.vue"
-      ],
-      "uiEntry": "fixed-overlay:action-dock:route-panel",
-      "action": "",
-      "commandOrInspector": "",
-      "apiMethods": [],
-      "inputSpace": "not-applicable",
-      "mutates": "ui-shell",
-      "preflight": "not-applicable",
-      "businessCodes": [],
-      "confirm": "not-applicable",
-      "undoOrRollback": "not-applicable",
-      "async": false,
-      "compatibility": "不改变地图 schema",
-      "evidence": [
-        "tools/webgl-generator-interaction-surface-inventory.mjs"
-      ],
-      "status": "excluded",
-      "owner": "",
-      "exclusionReason": "动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。"
-    },
-    {
       "matrixId": "surface:fixed-overlay:action-dock:state-panel",
       "capabilityId": "ui-shell",
       "title": "StatePanel 动作坞",
@@ -39292,34 +39553,6 @@
         "app/webgl-generator/src/ui/vue/components/base/UiActionDock.vue"
       ],
       "uiEntry": "fixed-overlay:action-dock:state-panel",
-      "action": "",
-      "commandOrInspector": "",
-      "apiMethods": [],
-      "inputSpace": "not-applicable",
-      "mutates": "ui-shell",
-      "preflight": "not-applicable",
-      "businessCodes": [],
-      "confirm": "not-applicable",
-      "undoOrRollback": "not-applicable",
-      "async": false,
-      "compatibility": "不改变地图 schema",
-      "evidence": [
-        "tools/webgl-generator-interaction-surface-inventory.mjs"
-      ],
-      "status": "excluded",
-      "owner": "",
-      "exclusionReason": "动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。"
-    },
-    {
-      "matrixId": "surface:fixed-overlay:action-dock:zone-panel",
-      "capabilityId": "ui-shell",
-      "title": "ZonePanel 动作坞",
-      "sourceKind": "interaction-surface",
-      "sourceFiles": [
-        "app/webgl-generator/src/ui/vue/components/ZonePanel.vue",
-        "app/webgl-generator/src/ui/vue/components/base/UiActionDock.vue"
-      ],
-      "uiEntry": "fixed-overlay:action-dock:zone-panel",
       "action": "",
       "commandOrInspector": "",
       "apiMethods": [],
@@ -39483,6 +39716,60 @@
       "exclusionReason": "动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。"
     },
     {
+      "matrixId": "surface:global:app-webgl-generator-src-renderer-placeholder-renderer",
+      "capabilityId": "ui-shell",
+      "title": "视口尺寸变化",
+      "sourceKind": "interaction-surface",
+      "sourceFiles": [
+        "app/webgl-generator/src/renderer/placeholder-renderer.js"
+      ],
+      "uiEntry": "global:app-webgl-generator-src-renderer-placeholder-renderer",
+      "action": "",
+      "commandOrInspector": "",
+      "apiMethods": [],
+      "inputSpace": "not-applicable",
+      "mutates": "ui-shell",
+      "preflight": "not-applicable",
+      "businessCodes": [],
+      "confirm": "not-applicable",
+      "undoOrRollback": "not-applicable",
+      "async": false,
+      "compatibility": "不改变地图 schema",
+      "evidence": [
+        "tools/webgl-generator-interaction-surface-inventory.mjs"
+      ],
+      "status": "excluded",
+      "owner": "",
+      "exclusionReason": "已计入地图画布"
+    },
+    {
+      "matrixId": "surface:global:app-webgl-generator-src-runtime-cloud-storage",
+      "capabilityId": "ui-shell",
+      "title": "云端连接回调",
+      "sourceKind": "interaction-surface",
+      "sourceFiles": [
+        "app/webgl-generator/src/runtime/cloud-storage.js"
+      ],
+      "uiEntry": "global:app-webgl-generator-src-runtime-cloud-storage",
+      "action": "",
+      "commandOrInspector": "",
+      "apiMethods": [],
+      "inputSpace": "not-applicable",
+      "mutates": "ui-shell",
+      "preflight": "not-applicable",
+      "businessCodes": [],
+      "confirm": "not-applicable",
+      "undoOrRollback": "not-applicable",
+      "async": false,
+      "compatibility": "不改变地图 schema",
+      "evidence": [
+        "tools/webgl-generator-interaction-surface-inventory.mjs"
+      ],
+      "status": "excluded",
+      "owner": "",
+      "exclusionReason": "已计入云端连接入口"
+    },
+    {
       "matrixId": "surface:global:app-webgl-generator-src-runtime-health-monitor",
       "capabilityId": "ui-shell",
       "title": "内部健康监测 document 事件",
@@ -39537,6 +39824,87 @@
       "exclusionReason": "全局事件负责快捷键、拖动、焦点或组件桥接，不形成独立地图参数能力。"
     },
     {
+      "matrixId": "surface:global:app-webgl-generator-src-runtime-map-content-search",
+      "capabilityId": "ui-shell",
+      "title": "地图内容搜索请求",
+      "sourceKind": "interaction-surface",
+      "sourceFiles": [
+        "app/webgl-generator/src/runtime/map-content-search.js"
+      ],
+      "uiEntry": "global:app-webgl-generator-src-runtime-map-content-search",
+      "action": "",
+      "commandOrInspector": "",
+      "apiMethods": [],
+      "inputSpace": "not-applicable",
+      "mutates": "ui-shell",
+      "preflight": "not-applicable",
+      "businessCodes": [],
+      "confirm": "not-applicable",
+      "undoOrRollback": "not-applicable",
+      "async": false,
+      "compatibility": "不改变地图 schema",
+      "evidence": [
+        "tools/webgl-generator-interaction-surface-inventory.mjs"
+      ],
+      "status": "excluded",
+      "owner": "",
+      "exclusionReason": "用户入口已归入地图工具栏，内部请求转发不重复计入"
+    },
+    {
+      "matrixId": "surface:global:app-webgl-generator-src-runtime-map-save-state",
+      "capabilityId": "ui-shell",
+      "title": "离开未保存的地图",
+      "sourceKind": "interaction-surface",
+      "sourceFiles": [
+        "app/webgl-generator/src/runtime/map-save-state.js"
+      ],
+      "uiEntry": "global:app-webgl-generator-src-runtime-map-save-state",
+      "action": "",
+      "commandOrInspector": "",
+      "apiMethods": [],
+      "inputSpace": "not-applicable",
+      "mutates": "ui-shell",
+      "preflight": "not-applicable",
+      "businessCodes": [],
+      "confirm": "not-applicable",
+      "undoOrRollback": "not-applicable",
+      "async": false,
+      "compatibility": "不改变地图 schema",
+      "evidence": [
+        "tools/webgl-generator-interaction-surface-inventory.mjs"
+      ],
+      "status": "excluded",
+      "owner": "",
+      "exclusionReason": "离开页面时的未保存提示由浏览器控制，不能作为自动化写入或确认入口。"
+    },
+    {
+      "matrixId": "surface:global:app-webgl-generator-src-runtime-png-export-presets",
+      "capabilityId": "ui-shell",
+      "title": "PNG 预设请求",
+      "sourceKind": "interaction-surface",
+      "sourceFiles": [
+        "app/webgl-generator/src/runtime/png-export-presets.js"
+      ],
+      "uiEntry": "global:app-webgl-generator-src-runtime-png-export-presets",
+      "action": "",
+      "commandOrInspector": "",
+      "apiMethods": [],
+      "inputSpace": "not-applicable",
+      "mutates": "ui-shell",
+      "preflight": "not-applicable",
+      "businessCodes": [],
+      "confirm": "not-applicable",
+      "undoOrRollback": "not-applicable",
+      "async": false,
+      "compatibility": "不改变地图 schema",
+      "evidence": [
+        "tools/webgl-generator-interaction-surface-inventory.mjs"
+      ],
+      "status": "excluded",
+      "owner": "",
+      "exclusionReason": "用户入口已归入导出浮层，请求转发不重复计入"
+    },
+    {
       "matrixId": "surface:global:app-webgl-generator-src-runtime-regeneration-lock-ui-session",
       "capabilityId": "ui-shell",
       "title": "重生成锁面板关闭清理事件",
@@ -39562,6 +39930,33 @@
       "status": "excluded",
       "owner": "",
       "exclusionReason": "用户入口已归入 14 个对象列表与共享画布模式，不重复计入全局分母"
+    },
+    {
+      "matrixId": "surface:global:app-webgl-generator-src-runtime-worker-task-coordinator",
+      "capabilityId": "ui-shell",
+      "title": "后台任务消息",
+      "sourceKind": "interaction-surface",
+      "sourceFiles": [
+        "app/webgl-generator/src/runtime/worker-task-coordinator.js"
+      ],
+      "uiEntry": "global:app-webgl-generator-src-runtime-worker-task-coordinator",
+      "action": "",
+      "commandOrInspector": "",
+      "apiMethods": [],
+      "inputSpace": "not-applicable",
+      "mutates": "ui-shell",
+      "preflight": "not-applicable",
+      "businessCodes": [],
+      "confirm": "not-applicable",
+      "undoOrRollback": "not-applicable",
+      "async": false,
+      "compatibility": "不改变地图 schema",
+      "evidence": [
+        "tools/webgl-generator-interaction-surface-inventory.mjs"
+      ],
+      "status": "excluded",
+      "owner": "",
+      "exclusionReason": "内部消息不构成独立操作"
     },
     {
       "matrixId": "surface:global:app-webgl-generator-src-ui-brush-cursor-preview",
@@ -39616,6 +40011,33 @@
       "status": "excluded",
       "owner": "",
       "exclusionReason": "局部委托行为已归入对应面板，不重复计入全局分母"
+    },
+    {
+      "matrixId": "surface:global:app-webgl-generator-src-ui-label-path-editor",
+      "capabilityId": "ui-shell",
+      "title": "标签排布窗口尺寸变化",
+      "sourceKind": "interaction-surface",
+      "sourceFiles": [
+        "app/webgl-generator/src/ui/label-path-editor.js"
+      ],
+      "uiEntry": "global:app-webgl-generator-src-ui-label-path-editor",
+      "action": "",
+      "commandOrInspector": "",
+      "apiMethods": [],
+      "inputSpace": "not-applicable",
+      "mutates": "ui-shell",
+      "preflight": "not-applicable",
+      "businessCodes": [],
+      "confirm": "not-applicable",
+      "undoOrRollback": "not-applicable",
+      "async": false,
+      "compatibility": "不改变地图 schema",
+      "evidence": [
+        "tools/webgl-generator-interaction-surface-inventory.mjs"
+      ],
+      "status": "excluded",
+      "owner": "",
+      "exclusionReason": "标签排布入口已在工具栏，尺寸监听不重复计入"
     },
     {
       "matrixId": "surface:global:app-webgl-generator-src-ui-overlay-registry",
@@ -39699,6 +40121,33 @@
       "exclusionReason": "全局事件负责快捷键、拖动、焦点或组件桥接，不形成独立地图参数能力。"
     },
     {
+      "matrixId": "surface:global:app-webgl-generator-src-ui-panels-city-panel",
+      "capabilityId": "ui-shell",
+      "title": "Esc 取消移动城市",
+      "sourceKind": "interaction-surface",
+      "sourceFiles": [
+        "app/webgl-generator/src/ui/panels/city-panel.js"
+      ],
+      "uiEntry": "global:app-webgl-generator-src-ui-panels-city-panel",
+      "action": "",
+      "commandOrInspector": "",
+      "apiMethods": [],
+      "inputSpace": "not-applicable",
+      "mutates": "ui-shell",
+      "preflight": "not-applicable",
+      "businessCodes": [],
+      "confirm": "not-applicable",
+      "undoOrRollback": "not-applicable",
+      "async": false,
+      "compatibility": "不改变地图 schema",
+      "evidence": [
+        "tools/webgl-generator-interaction-surface-inventory.mjs"
+      ],
+      "status": "excluded",
+      "owner": "",
+      "exclusionReason": "已计入城市面板和画布工具"
+    },
+    {
       "matrixId": "surface:global:app-webgl-generator-src-ui-panels-development-panel",
       "capabilityId": "ui-shell",
       "title": "开发面板 AI 桥按钮监听",
@@ -39726,9 +40175,36 @@
       "exclusionReason": "局部按钮行为已归入开发面板，不重复计入全局分母"
     },
     {
+      "matrixId": "surface:global:app-webgl-generator-src-ui-panels-lazy-vue-panel",
+      "capabilityId": "ui-shell",
+      "title": "面板输入活动",
+      "sourceKind": "interaction-surface",
+      "sourceFiles": [
+        "app/webgl-generator/src/ui/panels/lazy-vue-panel.js"
+      ],
+      "uiEntry": "global:app-webgl-generator-src-ui-panels-lazy-vue-panel",
+      "action": "",
+      "commandOrInspector": "",
+      "apiMethods": [],
+      "inputSpace": "not-applicable",
+      "mutates": "ui-shell",
+      "preflight": "not-applicable",
+      "businessCodes": [],
+      "confirm": "not-applicable",
+      "undoOrRollback": "not-applicable",
+      "async": false,
+      "compatibility": "不改变地图 schema",
+      "evidence": [
+        "tools/webgl-generator-interaction-surface-inventory.mjs"
+      ],
+      "status": "excluded",
+      "owner": "",
+      "exclusionReason": "内部调度信号"
+    },
+    {
       "matrixId": "surface:global:app-webgl-generator-src-ui-vue-components-base-ui-action-dock",
       "capabilityId": "ui-shell",
-      "title": "动作坞 document 外部点击",
+      "title": "动作坞拖动、滚动与缩放",
       "sourceKind": "interaction-surface",
       "sourceFiles": [
         "app/webgl-generator/src/ui/vue/components/base/UiActionDock.vue"
@@ -39750,7 +40226,88 @@
       ],
       "status": "excluded",
       "owner": "",
-      "exclusionReason": "局部行为已按 18 个 fixed-overlay 宿主展开，不重复计入全局分母"
+      "exclusionReason": "局部行为已按 fixed-overlay 宿主展开"
+    },
+    {
+      "matrixId": "surface:global:app-webgl-generator-src-ui-vue-components-base-ui-color-picker-panel",
+      "capabilityId": "ui-shell",
+      "title": "结束取色拖动",
+      "sourceKind": "interaction-surface",
+      "sourceFiles": [
+        "app/webgl-generator/src/ui/vue/components/base/UiColorPickerPanel.vue"
+      ],
+      "uiEntry": "global:app-webgl-generator-src-ui-vue-components-base-ui-color-picker-panel",
+      "action": "",
+      "commandOrInspector": "",
+      "apiMethods": [],
+      "inputSpace": "not-applicable",
+      "mutates": "ui-shell",
+      "preflight": "not-applicable",
+      "businessCodes": [],
+      "confirm": "not-applicable",
+      "undoOrRollback": "not-applicable",
+      "async": false,
+      "compatibility": "不改变地图 schema",
+      "evidence": [
+        "tools/webgl-generator-interaction-surface-inventory.mjs"
+      ],
+      "status": "excluded",
+      "owner": "",
+      "exclusionReason": "共享取色控件拖动结束不单独计为入口"
+    },
+    {
+      "matrixId": "surface:global:app-webgl-generator-src-ui-vue-components-base-ui-object-table",
+      "capabilityId": "ui-shell",
+      "title": "拖动表头",
+      "sourceKind": "interaction-surface",
+      "sourceFiles": [
+        "app/webgl-generator/src/ui/vue/components/base/UiObjectTable.vue"
+      ],
+      "uiEntry": "global:app-webgl-generator-src-ui-vue-components-base-ui-object-table",
+      "action": "",
+      "commandOrInspector": "",
+      "apiMethods": [],
+      "inputSpace": "not-applicable",
+      "mutates": "ui-shell",
+      "preflight": "not-applicable",
+      "businessCodes": [],
+      "confirm": "not-applicable",
+      "undoOrRollback": "not-applicable",
+      "async": false,
+      "compatibility": "不改变地图 schema",
+      "evidence": [
+        "tools/webgl-generator-interaction-surface-inventory.mjs"
+      ],
+      "status": "excluded",
+      "owner": "",
+      "exclusionReason": "已计入共享表格"
+    },
+    {
+      "matrixId": "surface:global:app-webgl-generator-src-ui-vue-components-city-panel",
+      "capabilityId": "ui-shell",
+      "title": "城市面板运行时操作状态同步",
+      "sourceKind": "interaction-surface",
+      "sourceFiles": [
+        "app/webgl-generator/src/ui/vue/components/CityPanel.vue"
+      ],
+      "uiEntry": "global:app-webgl-generator-src-ui-vue-components-city-panel",
+      "action": "",
+      "commandOrInspector": "",
+      "apiMethods": [],
+      "inputSpace": "not-applicable",
+      "mutates": "ui-shell",
+      "preflight": "not-applicable",
+      "businessCodes": [],
+      "confirm": "not-applicable",
+      "undoOrRollback": "not-applicable",
+      "async": false,
+      "compatibility": "不改变地图 schema",
+      "evidence": [
+        "tools/webgl-generator-interaction-surface-inventory.mjs"
+      ],
+      "status": "excluded",
+      "owner": "",
+      "exclusionReason": "局部运行时状态已归入城市面板，不重复计入全局分母"
     },
     {
       "matrixId": "surface:global:app-webgl-generator-src-ui-vue-components-control-panel",
@@ -39778,6 +40335,114 @@
       "status": "excluded",
       "owner": "",
       "exclusionReason": "局部行为已归入 fixed-overlay:project-export，不重复计入全局分母"
+    },
+    {
+      "matrixId": "surface:global:app-webgl-generator-src-ui-vue-components-height-panel",
+      "capabilityId": "ui-shell",
+      "title": "高度工作台拖动",
+      "sourceKind": "interaction-surface",
+      "sourceFiles": [
+        "app/webgl-generator/src/ui/vue/components/HeightPanel.vue"
+      ],
+      "uiEntry": "global:app-webgl-generator-src-ui-vue-components-height-panel",
+      "action": "",
+      "commandOrInspector": "",
+      "apiMethods": [],
+      "inputSpace": "not-applicable",
+      "mutates": "ui-shell",
+      "preflight": "not-applicable",
+      "businessCodes": [],
+      "confirm": "not-applicable",
+      "undoOrRollback": "not-applicable",
+      "async": false,
+      "compatibility": "不改变地图 schema",
+      "evidence": [
+        "tools/webgl-generator-interaction-surface-inventory.mjs"
+      ],
+      "status": "excluded",
+      "owner": "",
+      "exclusionReason": "已计入高度面板"
+    },
+    {
+      "matrixId": "surface:global:app-webgl-generator-src-ui-vue-components-map-content-search",
+      "capabilityId": "ui-shell",
+      "title": "搜索结果随地图变化失效",
+      "sourceKind": "interaction-surface",
+      "sourceFiles": [
+        "app/webgl-generator/src/ui/vue/components/MapContentSearch.vue"
+      ],
+      "uiEntry": "global:app-webgl-generator-src-ui-vue-components-map-content-search",
+      "action": "",
+      "commandOrInspector": "",
+      "apiMethods": [],
+      "inputSpace": "not-applicable",
+      "mutates": "ui-shell",
+      "preflight": "not-applicable",
+      "businessCodes": [],
+      "confirm": "not-applicable",
+      "undoOrRollback": "not-applicable",
+      "async": false,
+      "compatibility": "不改变地图 schema",
+      "evidence": [
+        "tools/webgl-generator-interaction-surface-inventory.mjs"
+      ],
+      "status": "excluded",
+      "owner": "",
+      "exclusionReason": "地图变化通知属于搜索窗口内部同步"
+    },
+    {
+      "matrixId": "surface:global:app-webgl-generator-src-ui-vue-components-png-export-presets",
+      "capabilityId": "ui-shell",
+      "title": "PNG 预设服务就绪通知",
+      "sourceKind": "interaction-surface",
+      "sourceFiles": [
+        "app/webgl-generator/src/ui/vue/components/PngExportPresets.vue"
+      ],
+      "uiEntry": "global:app-webgl-generator-src-ui-vue-components-png-export-presets",
+      "action": "",
+      "commandOrInspector": "",
+      "apiMethods": [],
+      "inputSpace": "not-applicable",
+      "mutates": "ui-shell",
+      "preflight": "not-applicable",
+      "businessCodes": [],
+      "confirm": "not-applicable",
+      "undoOrRollback": "not-applicable",
+      "async": false,
+      "compatibility": "不改变地图 schema",
+      "evidence": [
+        "tools/webgl-generator-interaction-surface-inventory.mjs"
+      ],
+      "status": "excluded",
+      "owner": "",
+      "exclusionReason": "局部状态已归入导出浮层，不重复计入全局分母"
+    },
+    {
+      "matrixId": "surface:global:app-webgl-generator-src-ui-vue-components-route-panel",
+      "capabilityId": "ui-shell",
+      "title": "道路面板运行时操作状态同步",
+      "sourceKind": "interaction-surface",
+      "sourceFiles": [
+        "app/webgl-generator/src/ui/vue/components/RoutePanel.vue"
+      ],
+      "uiEntry": "global:app-webgl-generator-src-ui-vue-components-route-panel",
+      "action": "",
+      "commandOrInspector": "",
+      "apiMethods": [],
+      "inputSpace": "not-applicable",
+      "mutates": "ui-shell",
+      "preflight": "not-applicable",
+      "businessCodes": [],
+      "confirm": "not-applicable",
+      "undoOrRollback": "not-applicable",
+      "async": false,
+      "compatibility": "不改变地图 schema",
+      "evidence": [
+        "tools/webgl-generator-interaction-surface-inventory.mjs"
+      ],
+      "status": "excluded",
+      "owner": "",
+      "exclusionReason": "局部运行时状态已归入道路面板，不重复计入全局分母"
     },
     {
       "matrixId": "surface:global:app-webgl-generator-src-ui-vue-composables-use-debug-mode",
@@ -39836,7 +40501,7 @@
     {
       "matrixId": "surface:global:worker-generation",
       "capabilityId": "ui-shell",
-      "title": "生成 worker message / error / messageerror",
+      "title": "生成消息与画布指针拖动",
       "sourceKind": "interaction-surface",
       "sourceFiles": [
         "app/webgl-generator/src/runtime/app.js"
@@ -39858,7 +40523,7 @@
       ],
       "status": "excluded",
       "owner": "",
-      "exclusionReason": "worker 内部桥接事件不直接呈现为用户交互表面；用户可见加载反馈已归入 canvas:generation-feedback"
+      "exclusionReason": "生成反馈与画布工具分别计入，对应监听不重复计算"
     },
     {
       "matrixId": "surface:panel-helper:lazy-vue-panel",
@@ -40443,11 +41108,10 @@
     {
       "matrixId": "surface:panel:height-panel",
       "capabilityId": "surface-domain.height",
-      "title": "控制面板、快捷键或对象上下文入口",
+      "title": "运行时面板入口",
       "sourceKind": "interaction-surface",
       "sourceFiles": [
-        "app/webgl-generator/src/ui/panels/height-panel.js",
-        "app/webgl-generator/src/ui/vue/components/HeightPanel.vue"
+        "app/webgl-generator/src/ui/panels/height-panel.js"
       ],
       "uiEntry": "panel:height-panel",
       "action": "",
@@ -41310,6 +41974,7 @@
       "title": "画布上方常驻地图工具栏",
       "sourceKind": "interaction-surface",
       "sourceFiles": [
+        "app/webgl-generator/src/ui/vue/components/MapContentSearch.vue",
         "app/webgl-generator/src/ui/vue/components/MapToolbar.vue",
         "app/webgl-generator/src/ui/vue/state-bridge.js"
       ],
@@ -41738,6 +42403,33 @@
       "exclusionReason": "共享组件只承载输入、布局或面板生命周期；对应地图能力由宿主领域 API 登记。"
     },
     {
+      "matrixId": "surface:shared:ui-color-picker-panel",
+      "capabilityId": "ui-shell",
+      "title": "由领域面板或固定浮层复用",
+      "sourceKind": "interaction-surface",
+      "sourceFiles": [
+        "app/webgl-generator/src/ui/vue/components/base/UiColorPickerPanel.vue"
+      ],
+      "uiEntry": "shared:ui-color-picker-panel",
+      "action": "",
+      "commandOrInspector": "",
+      "apiMethods": [],
+      "inputSpace": "not-applicable",
+      "mutates": "ui-shell",
+      "preflight": "not-applicable",
+      "businessCodes": [],
+      "confirm": "not-applicable",
+      "undoOrRollback": "not-applicable",
+      "async": false,
+      "compatibility": "不改变地图 schema",
+      "evidence": [
+        "tools/webgl-generator-interaction-surface-inventory.mjs"
+      ],
+      "status": "excluded",
+      "owner": "",
+      "exclusionReason": "共享组件只承载输入、布局或面板生命周期；对应地图能力由宿主领域 API 登记。"
+    },
+    {
       "matrixId": "surface:shared:ui-detail-grid",
       "capabilityId": "ui-shell",
       "title": "无独立用户入口",
@@ -41800,6 +42492,33 @@
         "app/webgl-generator/src/ui/vue/components/base/UiFilterInput.vue"
       ],
       "uiEntry": "shared:ui-filter-input",
+      "action": "",
+      "commandOrInspector": "",
+      "apiMethods": [],
+      "inputSpace": "not-applicable",
+      "mutates": "ui-shell",
+      "preflight": "not-applicable",
+      "businessCodes": [],
+      "confirm": "not-applicable",
+      "undoOrRollback": "not-applicable",
+      "async": false,
+      "compatibility": "不改变地图 schema",
+      "evidence": [
+        "tools/webgl-generator-interaction-surface-inventory.mjs"
+      ],
+      "status": "excluded",
+      "owner": "",
+      "exclusionReason": "共享组件只承载输入、布局或面板生命周期；对应地图能力由宿主领域 API 登记。"
+    },
+    {
+      "matrixId": "surface:shared:ui-inline-value",
+      "capabilityId": "ui-shell",
+      "title": "由领域面板或固定浮层复用",
+      "sourceKind": "interaction-surface",
+      "sourceFiles": [
+        "app/webgl-generator/src/ui/vue/components/base/UiInlineValue.vue"
+      ],
+      "uiEntry": "shared:ui-inline-value",
       "action": "",
       "commandOrInspector": "",
       "apiMethods": [],
@@ -42224,14 +42943,14 @@
       "exclusionReason": "共享组件只承载输入、布局或面板生命周期；对应地图能力由宿主领域 API 登记。"
     },
     {
-      "matrixId": "surface:shared:ui-text-edit-field",
+      "matrixId": "surface:shared:ui-tree-display-panel",
       "capabilityId": "ui-shell",
       "title": "由领域面板或固定浮层复用",
       "sourceKind": "interaction-surface",
       "sourceFiles": [
-        "app/webgl-generator/src/ui/vue/components/base/UiTextEditField.vue"
+        "app/webgl-generator/src/ui/vue/components/base/UiTreeDisplayPanel.vue"
       ],
-      "uiEntry": "shared:ui-text-edit-field",
+      "uiEntry": "shared:ui-tree-display-panel",
       "action": "",
       "commandOrInspector": "",
       "apiMethods": [],
@@ -42251,14 +42970,14 @@
       "exclusionReason": "共享组件只承载输入、布局或面板生命周期；对应地图能力由宿主领域 API 登记。"
     },
     {
-      "matrixId": "surface:shared:ui-tree-display-panel",
+      "matrixId": "surface:shared:ui-window-toggle",
       "capabilityId": "ui-shell",
       "title": "由领域面板或固定浮层复用",
       "sourceKind": "interaction-surface",
       "sourceFiles": [
-        "app/webgl-generator/src/ui/vue/components/base/UiTreeDisplayPanel.vue"
+        "app/webgl-generator/src/ui/vue/components/base/UiWindowToggle.vue"
       ],
-      "uiEntry": "shared:ui-tree-display-panel",
+      "uiEntry": "shared:ui-window-toggle",
       "action": "",
       "commandOrInspector": "",
       "apiMethods": [],

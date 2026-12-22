@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
+import {runInNewContext} from "node:vm";
 import {parse} from "@babel/parser";
 
 import {generatePlaceholderMap} from "../app/webgl-generator/src/generator/index.js";
@@ -20,20 +21,21 @@ for (const [name, source] of [["setRuntimeVisualTheme", setThemeSource], ["apply
 
 assertDisplayCommitGuard(appSource);
 const oldGuardMutation = appSource.replace(
-  "if (intent.isCurrent() && !(state.renderer?.workerRenderInstallSuspended > 0)) restoreRuntimeDisplayControls(state, documentRef);",
-  "if (intent.isCurrent()) restoreRuntimeDisplayControls(state, documentRef);"
+  "if (state.renderer?.workerRenderInstallSuspended > 0) return;",
+  "void 0;"
 );
 assert.notEqual(oldGuardMutation, appSource, "未建立旧 onCommitted guard 反例");
 assert.throws(() => assertDisplayCommitGuard(oldGuardMutation), /renderer 暂停期间不得用旧 renderer 状态覆盖已接受的 display intent/u);
 const decoyMutation = oldGuardMutation.replace(
-  "    if (state.renderer?.workerRenderInstallSuspended > 0 && !activeName.startsWith(\"layers.\")) {",
+  "    const viewingDuringHeightUpdate =",
   `    const guardedDecoy = () => {
       const onCommitted = () => {
-        if (intent.isCurrent() && !(state.renderer?.workerRenderInstallSuspended > 0)) restoreRuntimeDisplayControls(state, documentRef);
+        if (state.renderer?.workerRenderInstallSuspended > 0) return;
+        restoreRuntimeDisplayControls(state, documentRef);
       };
       return onCommitted;
     };
-    if (state.renderer?.workerRenderInstallSuspended > 0 && !activeName.startsWith("layers.")) {`
+    const viewingDuringHeightUpdate =`
 );
 assert.notEqual(decoyMutation, oldGuardMutation, "未建立未调用 guarded closure 反例");
 assert.throws(() => assertDisplayCommitGuard(decoyMutation), /renderer 暂停期间不得用旧 renderer 状态覆盖已接受的 display intent/u);
@@ -140,34 +142,33 @@ function assertDisplayCommitGuard(source) {
   const committed = declarations[0].init;
   assert.equal(committed?.type, "ArrowFunctionExpression", "onCommitted 必须为直接 arrow");
   assert.equal(committed.body?.type, "BlockStatement", "onCommitted 缺少直接函数体");
-  assert.equal(committed.body.body.length, 1, "onCommitted 只能包含唯一 guard");
-  const guard = committed.body.body[0];
-  const validCurrent = guard?.test?.type === "LogicalExpression"
-    && guard.test.operator === "&&"
-    && guard.test.left?.type === "CallExpression"
-    && memberPath(guard.test.left.callee) === "intent.isCurrent"
-    && guard.test.left.arguments.length === 0;
-  const suspended = guard?.test?.right;
-  const validSuspended = suspended?.type === "UnaryExpression"
-    && suspended.operator === "!"
-    && suspended.argument?.type === "BinaryExpression"
-    && suspended.argument.operator === ">"
-    && memberPath(suspended.argument.left) === "state.renderer.workerRenderInstallSuspended"
-    && suspended.argument.right?.type === "NumericLiteral"
-    && suspended.argument.right.value === 0;
-  const consequence = guard?.consequent;
-  const restore = consequence?.type === "ExpressionStatement" ? consequence.expression : null;
-  const validRestore = guard?.type === "IfStatement"
-    && guard.alternate == null
-    && restore?.type === "CallExpression"
-    && restore.callee?.type === "Identifier"
-    && restore.callee.name === "restoreRuntimeDisplayControls"
-    && restore.arguments.length === 2
-    && restore.arguments[0]?.type === "Identifier"
-    && restore.arguments[0].name === "state"
-    && restore.arguments[1]?.type === "Identifier"
-    && restore.arguments[1].name === "documentRef";
-  assert.ok(validCurrent && validSuspended && validRestore, "renderer 暂停期间不得用旧 renderer 状态覆盖已接受的 display intent");
+  const commit = (suspended, latest, intentKey) => {
+    const calls = [];
+    const state = {renderer: {workerRenderInstallSuspended: suspended, colorMode: "political"}};
+    const documentRef = {};
+    const record = (name, ...expected) => (...actual) => {
+      assert.deepEqual(actual, expected);
+      calls.push(name);
+    };
+    runInNewContext(`(${source.slice(committed.start, committed.end)})()`, {
+      state, documentRef, intentKey,
+      intent: {isLatestGlobal: () => latest},
+      restoreRuntimeDisplayControls: record("restore", state, documentRef),
+      setActiveModeButton: record("mode", documentRef, state.renderer.colorMode),
+      updateRuntimePanel: record("panel", documentRef, state),
+      updatePickPanel: record("pick", documentRef, state)
+    });
+    return calls;
+  };
+  for (const key of ["view-mode", "theme"]) {
+    for (const latest of [true, false]) {
+      assert.deepEqual(commit(1, latest, key), [], "renderer 暂停期间不得用旧 renderer 状态覆盖已接受的 display intent");
+    }
+  }
+  assert.deepEqual(commit(0, true, "theme"), ["restore"]);
+  assert.deepEqual(commit(0, false, "theme"), []);
+  assert.deepEqual(commit(0, true, "view-mode"), ["restore", "pick"]);
+  assert.deepEqual(commit(0, false, "view-mode"), ["mode", "panel", "pick"]);
 }
 
 function assertSuspendedThemeGpuPath(source) {

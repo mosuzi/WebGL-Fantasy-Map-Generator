@@ -140,8 +140,24 @@ export async function writeBrowserMapStorageBinary(documentRef, bytes, map, meta
 
 export async function readBrowserMapStorage(documentRef) {
   const view = documentRef.defaultView || window;
-  const localRaw = safeLocalStorage(view)?.getItem(BROWSER_MAP_STORAGE_KEY) || "";
-  const fallbackRaw = await getIndexedDbRecord(view).catch(() => "");
+  let localRaw = "";
+  let fallbackRaw = "";
+  let localError;
+  try {
+    localRaw = view.localStorage?.getItem(BROWSER_MAP_STORAGE_KEY) || "";
+  } catch (error) {
+    localError = error;
+  }
+  try {
+    fallbackRaw = await getIndexedDbRecord(view);
+  } catch (error) {
+    if (!localRaw) throw error;
+    return {raw: localRaw, backend: "localStorage", storageKey: BROWSER_MAP_STORAGE_KEY, partialRead: true};
+  }
+  if (localError) {
+    if (!fallbackRaw) throw localError;
+    return {...createIndexedDbReadResult(fallbackRaw), partialRead: true};
+  }
   if (!localRaw && !fallbackRaw) return null;
   if (!localRaw) return createIndexedDbReadResult(fallbackRaw);
   if (!fallbackRaw) return {raw: localRaw, backend: "localStorage", storageKey: BROWSER_MAP_STORAGE_KEY};

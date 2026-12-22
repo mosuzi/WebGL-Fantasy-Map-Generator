@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {access, readFile, stat, writeFile} from "node:fs/promises";
+import {access, readFile, readdir, stat, writeFile} from "node:fs/promises";
 import {constants} from "node:fs";
 import {homedir} from "node:os";
 import {dirname, join, relative, resolve, sep} from "node:path";
 import {fileURLToPath} from "node:url";
+import {parseTaskBlocks} from "./authoritative-task-parser.mjs";
 
 const repoRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const args = parseArgs(process.argv.slice(2));
@@ -89,19 +90,30 @@ async function inspectDocuments() {
   const routes = await readFile(routesPath, "utf8");
   const currentPlan = await readFile(currentPlanPath, "utf8");
   const currentArchive = await readFile(currentArchivePath, "utf8");
-  const currentTaskNumbers = [...currentPlan.matchAll(/权威任务第 (\d+) 项/gu)].map(match => Number(match[1]));
-  const currentOrder = `当前固定顺序为 \`${currentTaskNumbers.join(" → ") || "空"}\``;
+  const taskList = currentPlan.split(/^## 权威任务清单\s*$/mu)[1]?.split(/^## /mu)[0];
+  const headings = taskList?.match(/^### .+$/gmu) || [];
+  const tasks = parseTaskBlocks(taskList, "docs/current-plan.md");
+  const currentTaskNumbers = tasks.map(task => task.number);
+  const notes = await readFile(taskNotesIndexPath, "utf8");
+  const unlisted = (await readdir(dirname(taskNotesIndexPath))).filter(name =>
+    name.endsWith(".md") && name !== "README.md" && !notes.includes(name));
+  const archives = join(repoRoot, "docs", "task-archives");
+  const archiveFiles = (await readdir(archives)).filter(name => name.endsWith(".md")).map(name => join(archives, name));
   const developmentIndex = await inspectTextFile(join(repoRoot, "docs", "development-log.md"));
   const linkedFiles = [join(repoRoot, "AGENTS.md"), routesPath, currentPlanPath, developmentLogPath, shardIndexPath, taskNotesIndexPath, handoffPath, dryRunPath];
   return {
     defaultRouteDeclared: routes.includes("AGENTS.md → docs/README.md → docs/current-plan.md → 定向 rg / 行段读取"),
-    currentOrderDeclared: currentPlan.includes(currentOrder),
+    currentTaskNumbers,
+    currentOrderDeclared: taskList !== undefined && (tasks.length > 0 || !taskList.trim() || taskList.includes("当前无")) &&
+      tasks.length === headings.length && tasks.every(task => !/已完成|已归档/.test(task.status)) &&
+      new Set(currentTaskNumbers).size === tasks.length,
+    unlisted,
     task327Archived: /权威任务第 327 项[^\n]+已完成/u.test(currentArchive),
     task322AbsentFromCurrent: !/权威任务第 322 项/u.test(currentPlan),
     developmentIndex,
     developmentShardIndexExists: await exists(shardIndexPath),
     handoffTemplateExists: await exists(handoffPath),
-    relativeLinksValid: await validateRelativeLinks(linkedFiles)
+    relativeLinksValid: await validateRelativeLinks([...linkedFiles, ...archiveFiles])
   };
 }
 
@@ -115,7 +127,8 @@ function verify(value) {
     assert.equal(skill.referenceLinksValid, true, `${skill.name} reference 链接无效`);
   }
   assert.equal(value.docs.defaultRouteDeclared, true, "docs/README.md 未声明默认定向读取链");
-  assert.equal(value.docs.currentOrderDeclared, true, "docs/current-plan.md 未声明当前固定顺序");
+  assert.equal(value.docs.currentOrderDeclared, true, "权威任务清单缺失、编号格式错误或重复");
+  assert.deepEqual(value.docs.unlisted, [], "专题索引有遗漏");
   assert.equal(value.docs.task327Archived, true, "第 327 项未进入完成归档");
   assert.equal(value.docs.task322AbsentFromCurrent, true, "已完成第 322 项仍留在当前计划");
   assert.equal(value.docs.developmentShardIndexExists, true, "开发日志分卷索引不存在");
@@ -156,7 +169,7 @@ function renderMarkdown(value) {
     `硬门：根说明不超过 ${value.budgets.rootBytes}B，普通路径累计不超过 ${value.budgets.pathBytes}B。\n\n` +
     `## 通用 Skill\n\n| Skill | 主入口字节 | 估算 token | 按需 reference 数 | SHA-256 前缀 |\n| --- | ---: | ---: | ---: | --- |\n${skillRows}\n\n` +
     `## 文档入口\n\n- 默认读取链：${value.docs.defaultRouteDeclared ? "已声明" : "未声明"}\n` +
-    `- 当前固定顺序：${value.docs.currentOrderDeclared ? "已声明" : "未声明"}\n` +
+    `- 清单中的任务编号：${value.docs.currentTaskNumbers.join("、") || "空"}\n` +
     `- 第 327 项已归档 / 第 322 项已离开当前清单：${value.docs.task327Archived && value.docs.task322AbsentFromCurrent ? "是" : "否"}\n` +
     `- 开发日志入口：${value.docs.developmentIndex.bytes}B\n` +
     `- 开发日志分卷索引：${value.docs.developmentShardIndexExists ? "存在" : "不存在"}\n` +

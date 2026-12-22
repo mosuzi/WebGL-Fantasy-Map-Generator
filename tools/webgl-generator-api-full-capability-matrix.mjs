@@ -3,6 +3,7 @@ import {createHash} from "node:crypto";
 import {existsSync, readFileSync, readdirSync, writeFileSync} from "node:fs";
 import {dirname, join, relative, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
+import {parse} from "@babel/parser";
 
 import {API_METHODS} from "../app/webgl-generator/src/runtime/api-contract.js";
 import {buildInteractionInventory} from "./webgl-generator-interaction-surface-inventory.mjs";
@@ -180,13 +181,14 @@ export function buildFullCapabilityMatrix({allowGaps = false} = {}) {
   const appSource = readFileSync(APP_PATH, "utf8");
   const consoleApiSource = readFileSync(CONSOLE_API_PATH, "utf8");
   const runtimeActions = discoverRuntimeActions(appSource);
+  const asyncMethods = readAsyncMethods(consoleApiSource, apiMethods);
   const rows = [
     ...buildSurfaceRows(interaction.rows, apiMethods),
     ...buildCanvasModeRows(appSource, apiMethods),
-    ...buildRuntimeActionRows(runtimeActions, apiMethods),
-    ...buildApiActionBindingRows(consoleApiSource, runtimeActions, apiMethods),
+    ...buildRuntimeActionRows(runtimeActions, apiMethods, asyncMethods),
+    ...buildApiActionBindingRows(consoleApiSource, runtimeActions, apiMethods, asyncMethods),
     ...buildCommandRows(apiMethods),
-    ...buildApiRows(apiMethods),
+    ...buildApiRows(apiMethods, asyncMethods),
     ...TASK_195_CELL_CAPABILITIES.map(buildTask195CellRow),
     ...EXPLICIT_EXCLUSIONS.map(buildExplicitExclusionRow)
   ].sort((a, b) => a.matrixId.localeCompare(b.matrixId, "en"));
@@ -213,7 +215,7 @@ export function buildFullCapabilityMatrix({allowGaps = false} = {}) {
       covered: "公共 API 已存在且与底层 action / command 或只读 helper 共路径",
       excluded: "纯 UI 壳层或安全边界，必须有非空理由",
       deferredOwned: "适合参数化，但已明确归属另一权威任务",
-      gap: "适合参数化且没有公共 API，必须在第 200 项关闭"
+      gap: "适合参数化但没有公共 API，严格审计必须报告并失败"
     },
     totals,
     rows
@@ -245,8 +247,8 @@ export function validateCapabilityMatrix(matrix, {allowGaps = false} = {}) {
       bySourceType: {}
     }
   });
-  if (totals.unknown !== 0 || totals.unclassified !== 0 || (!allowGaps && totals.unownedParameterizableGap !== 0)) {
-    throw new Error(`API 能力矩阵仍有未知或未归属项目：${JSON.stringify(totals)}`);
+  if (totals.unknown !== 0 || totals.unclassified !== 0) {
+    throw new Error(`API 能力矩阵仍有未知或未分类项目：${JSON.stringify(totals)}`);
   }
   if (!allowGaps && totals.gap !== 0) {
     const gaps = rows.filter(row => row.status === "gap").map(row => row.matrixId);
@@ -292,6 +294,7 @@ function classifySurface(surface, apiMethods) {
     return excludedSurface("动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。");
   }
   if (id.startsWith("global:")) {
+    if (id.endsWith("runtime-map-save-state")) return excludedSurface("离开页面时的未保存提示由浏览器控制，不能作为自动化写入或确认入口。");
     if (id.includes("health-monitor")) return coveredSurface("debug", apiMethods, "runtime-event");
     if (id === "global:worker-generation") return coveredSurface("generation", apiMethods, "generation-options");
     return excludedSurface("全局事件负责快捷键、拖动、焦点或组件桥接，不形成独立地图参数能力。");
@@ -402,7 +405,25 @@ function domainForMode(mode) {
   }[prefix] || null;
 }
 
-function buildRuntimeActionRows(runtimeActions, apiMethods) {
+// console-api 依赖 Vue，静态审计从其公开元数据读取异步声明。
+function readAsyncMethods(source, methods) {
+  const ast = parse(source, {sourceType: "module"});
+  const metadata = ast.program.body.find(node => node.declaration?.id?.name === "buildMethodMetadata")?.declaration;
+  const namespaces = metadata?.body.body.find(node => node.type === "ReturnStatement")?.argument;
+  const flags = new Map();
+  for (const group of namespaces?.properties || []) {
+    for (const method of group.value.properties) {
+      const flag = method.value.properties.find(item => item.key.name === "async")?.value;
+      if (flag?.type === "BooleanLiteral") flags.set(`${group.key.name}.${method.key.name ?? method.key.value}`, flag.value);
+    }
+  }
+  for (const method of methods) {
+    if (!flags.has(method)) throw new Error(`无法读取公开方法的 async 元数据 ${method}`);
+  }
+  return new Set(methods.filter(method => flags.get(method)));
+}
+
+function buildRuntimeActionRows(runtimeActions, apiMethods, asyncMethods) {
   return runtimeActions.map(action => {
     const publicMethods = apiMethods.includes(action)
       ? [action]
@@ -423,7 +444,7 @@ function buildRuntimeActionRows(runtimeActions, apiMethods) {
       businessCodes: [],
       confirm: "按 API 确认清单",
       undoOrRollback: actionMutation(action) === "none" ? "not-applicable" : "按方法元数据",
-      async: /rebuildWorld|applyDownstreamRebuild|importMap|importHeightmap|exportPNG|exportHeightmapPNG|exportCompressedAll|saveBrowserMap|restoreBrowserMap|newMap|rerollSeed/.test(action),
+      async: publicMethods.some(method => asyncMethods.has(method)) || ["layers.setMapEdgeFade", "layers.setStateBorderBlend"].includes(action),
       compatibility: "UI 与 API 共用同一 runtime action",
       evidence: ["app/webgl-generator/src/runtime/console-api.js"],
       status: publicMethods.length ? "covered" : "gap",
@@ -432,7 +453,7 @@ function buildRuntimeActionRows(runtimeActions, apiMethods) {
   });
 }
 
-function buildApiActionBindingRows(consoleApiSource, runtimeActions, apiMethods) {
+function buildApiActionBindingRows(consoleApiSource, runtimeActions, apiMethods, asyncMethods) {
   const bindings = [...consoleApiSource.matchAll(/requireApiAction\([^\r\n]*?"([^"]+)"\)/g)].map(match => match[1]);
   return [...new Set(bindings)].sort().map(action => {
     const actionExists = runtimeActions.includes(action);
@@ -454,7 +475,7 @@ function buildApiActionBindingRows(consoleApiSource, runtimeActions, apiMethods)
       businessCodes: [],
       confirm: "按 API 确认清单",
       undoOrRollback: actionMutation(action) === "none" ? "not-applicable" : "按方法元数据",
-      async: false,
+      async: asyncMethods.has(action),
       compatibility: "旧 API action 路径保持可调用",
       evidence: ["tools/webgl-generator-api-action-convergence-regression.mjs"],
       status: actionExists && apiExists ? "covered" : "gap",
@@ -527,7 +548,7 @@ function buildCommandRows(apiMethods) {
   return rows;
 }
 
-function buildApiRows(apiMethods) {
+function buildApiRows(apiMethods, asyncMethods) {
   return apiMethods.map(method => createRow({
     matrixId: `api:${method}`,
     capabilityId: method,
@@ -545,7 +566,7 @@ function buildApiRows(apiMethods) {
     businessCodes: [],
     confirm: "由 methodMetadata.requiresConfirm 发现",
     undoOrRollback: "由 methodMetadata.undoable 与结果 metadata 发现",
-    async: false,
+    async: asyncMethods.has(method),
     compatibility: "受 API 主版本和方法稳定性契约保护",
     evidence: [
       "tools/webgl-generator-api-capabilities-regression.mjs",

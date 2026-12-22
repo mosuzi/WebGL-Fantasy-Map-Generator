@@ -599,19 +599,19 @@ export function buildMethodMetadata() {
     layers: {
       get: {stable: "draft", mutates: "none", undoable: false, async: false, requiresConfirm: false},
       listThemes: {stable: "draft", mutates: "none", undoable: false, async: false, requiresConfirm: false},
-      setViewMode: {stable: "draft", mutates: "display-preference", undoable: false, async: false, requiresConfirm: false},
-      setVisible: {stable: "draft", mutates: "display-preference", undoable: false, async: false, requiresConfirm: false},
-      setTheme: {stable: "draft", mutates: "display-preference", undoable: false, async: false, requiresConfirm: false},
+      setViewMode: {stable: "draft", mutates: "display-preference", undoable: false, async: true, requiresConfirm: false},
+      setVisible: {stable: "draft", mutates: "display-preference", undoable: false, async: true, requiresConfirm: false},
+      setTheme: {stable: "draft", mutates: "display-preference", undoable: false, async: true, requiresConfirm: false},
       exportTheme: {stable: "draft", mutates: "download-or-export-result", undoable: false, async: false, requiresConfirm: false},
       importTheme: {stable: "draft", mutates: "visual-theme-registry-and-display", undoable: true, async: false, requiresConfirm: false},
       createTheme: {stable: "draft", mutates: "visual-theme-registry-and-display", undoable: true, async: false, requiresConfirm: false},
       updateTheme: {stable: "draft", mutates: "visual-theme-registry-and-display", undoable: true, async: false, requiresConfirm: false},
       deleteTheme: {stable: "draft", mutates: "visual-theme-registry-and-display", undoable: true, async: false, requiresConfirm: false},
       fitView: {stable: "draft", mutates: "camera-state", undoable: false, async: false, requiresConfirm: false},
-      setShowOceanHeight: {stable: "draft", mutates: "display-preference", undoable: false, async: false, requiresConfirm: false},
-      setSmoothCellBorders: {stable: "draft", mutates: "display-preference", undoable: false, async: false, requiresConfirm: false},
+      setShowOceanHeight: {stable: "draft", mutates: "display-preference", undoable: false, async: true, requiresConfirm: false},
+      setSmoothCellBorders: {stable: "draft", mutates: "display-preference", undoable: false, async: true, requiresConfirm: false},
       setShowHoverInfo: {stable: "draft", mutates: "display-preference", undoable: false, async: false, requiresConfirm: false},
-      setMaxCityLabels: {stable: "draft", mutates: "display-preference", undoable: false, async: false, requiresConfirm: false}
+      setMaxCityLabels: {stable: "draft", mutates: "display-preference", undoable: false, async: true, requiresConfirm: false}
     },
     units: {
       get: {stable: "draft", mutates: "none", undoable: false, async: false, requiresConfirm: false},

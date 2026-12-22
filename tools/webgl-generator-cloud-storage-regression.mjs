@@ -52,6 +52,10 @@ async function verifyDropbox() {
     return {};
   };
   const fetchImpl = async (url, options = {}) => {
+    if (options.headers?.["Dropbox-API-Arg"]) {
+      const header = new Request(url, options).headers.get("Dropbox-API-Arg");
+      assert.match(header, /^[\x20-\x7e]+$/);
+    }
     calls.push({url: String(url), options});
     if (String(url).endsWith("/oauth2/token")) return jsonResponse({access_token: "dropbox-secret-token", expires_in: 7200});
     if (String(url).endsWith("/files/list_folder")) return jsonResponse({
@@ -133,6 +137,15 @@ async function verifyDropbox() {
   const overwriteArg = JSON.parse(calls.filter(call => call.url.endsWith("/files/upload"))[1].options.headers["Dropbox-API-Arg"]);
   assert.deepEqual(overwriteArg.mode, {".tag": "update", update: "r1"});
   assert.equal((await provider.downloadFile(listed[0])).size, gzipBlob.size);
+  for (const name of ["山海图🌏", "map", "café"]) {
+    const file = await provider.createFile({filename: name, blob: gzipBlob});
+    assert.equal(file.path, `/${name}${CLOUD_MAP_EXTENSION}`);
+    const remote = {...file, path: '/旧"卷\\' + file.path};
+    await provider.overwriteFile(remote, {blob: gzipBlob});
+    assert.equal(JSON.parse(calls.at(-1).options.headers["Dropbox-API-Arg"]).path, remote.path);
+    await provider.downloadFile(remote);
+    assert.deepEqual(JSON.parse(calls.at(-1).options.headers["Dropbox-API-Arg"]), {path: remote.path});
+  }
   await provider.disconnect();
   assert.equal(provider.getState().connected, false);
   assert.equal(session.getItem(DROPBOX_SESSION_KEY), null, "Dropbox 主动断开必须清除当前标签页会话");

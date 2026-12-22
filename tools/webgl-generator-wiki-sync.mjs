@@ -5,6 +5,7 @@ import {tmpdir} from "node:os";
 import {basename, dirname, join, posix, resolve, sep} from "node:path";
 import {fileURLToPath} from "node:url";
 import {API_METHODS} from "../app/webgl-generator/src/runtime/api-contract.js";
+import {MAP_DOCUMENT_VERSION, MAP_SCHEMA_VERSION} from "../app/webgl-generator/src/runtime/map-file-io.js";
 import {DEFAULT_LAYER_VISIBILITY} from "../app/webgl-generator/src/runtime/display-defaults.js";
 import {HOVER_VIEW_MODES} from "../app/webgl-generator/src/ui/hover-overlay-content.js";
 
@@ -51,6 +52,10 @@ for (const name of markdownFiles) {
 }
 
 const matrixPath = join(source, "能力覆盖矩阵.md");
+const compatibility = readFileSync(join(source, "旧图兼容.md"), "utf8");
+if (MAP_DOCUMENT_VERSION !== MAP_SCHEMA_VERSION || !compatibility.includes(`地图文档与地图 schema 均为 v${MAP_DOCUMENT_VERSION}。`)) {
+  failures.push("旧图兼容中的地图文档或 schema 版本与代码不一致");
+}
 if (existsSync(matrixPath)) {
   const matrix = readFileSync(matrixPath, "utf8");
   for (const [namespace, methods] of Object.entries(API_METHODS)) {

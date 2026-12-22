@@ -48,9 +48,20 @@ try {
     contentType: "application/javascript; charset=utf-8",
     body: `globalThis.__FMG_CLOUD_PROVIDER_CONFIG__=${JSON.stringify({version: 1, providers: {dropbox: dropboxConfig, googleDrive: googleConfig}})};`
   }));
+  let remote, bytes;
+  const args = [];
+  await context.route("https://content.dropboxapi.com/**", route => {
+    const request = route.request();
+    const arg = JSON.parse(request.headers()["dropbox-api-arg"]);
+    args.push(arg);
+    if (request.url().endsWith("/files/download")) return route.fulfill({body: bytes, contentType: "application/octet-stream"});
+    bytes = request.postDataBuffer();
+    remote = {".tag": "file", id: "dbid:1", name: arg.path.slice(1), path_lower: arg.path, rev: "r" + args.length, size: bytes.length};
+    return route.fulfill({json: remote});
+  });
   await context.route("https://api.dropboxapi.com/**", route => {
     const url = route.request().url();
-    if (url.endsWith("/files/list_folder")) return route.fulfill({status: 200, contentType: "application/json", body: JSON.stringify({entries: [], has_more: false})});
+    if (url.endsWith("/files/list_folder")) return route.fulfill({json: {entries: remote ? [remote] : [], has_more: false}});
     if (url.endsWith("/auth/token/revoke")) return route.fulfill({status: 200, body: ""});
     return route.fulfill({status: 500, contentType: "application/json", body: JSON.stringify({error_summary: "unexpected fixture request"})});
   });
@@ -69,8 +80,29 @@ try {
 
   await page.goto(`${baseUrl}/?healthClear=1&cloudSessionBrowser=1`, {waitUntil: "domcontentloaded"});
   await waitForApiReady(page, 60000);
+  await page.locator("#open-generation-panel").click();
+  await page.getByRole("tab", {name: "生成", exact: true}).click();
+  await page.locator("#map-name-input").fill("山海图🌏");
+  await page.locator("#map-name-input").blur();
+  await page.locator("#toggle-map-filename-template").click();
+  await page.locator("#map-filename-template-input").fill("{name}.{ext}");
+  await page.locator("#map-filename-template-input").blur();
   await openCloudStoragePanel(page);
   await assertProviderConnected(page, "Dropbox");
+  const filename = await page.locator("#cloud-storage-filename-preview").textContent();
+  assert.equal(filename, "山海图🌏.webfmg");
+  const status = page.locator(".cloud-storage-status");
+  await page.getByRole("button", {name: "新建云端存档"}).click();
+  await status.filter({hasText: "已创建"}).waitFor();
+  page.once("dialog", dialog => dialog.accept());
+  await page.getByRole("button", {name: "覆盖所选文件"}).click();
+  await status.filter({hasText: "已覆盖"}).waitFor();
+  page.once("dialog", dialog => dialog.accept());
+  await page.getByRole("button", {name: "从云端导入所选地图"}).click();
+  await status.filter({hasText: "已从云端导入"}).waitFor();
+  assert.deepEqual(args.map(arg => arg.path), Array(3).fill("/" + filename));
+  assert.deepEqual(args[1].mode, {".tag": "update", update: "r1"});
+  assert.equal(await page.evaluate(() => window.__webglGeneratorApp.map.metadata.name), "山海图🌏");
   await assertProviderConnected(page, "Google Drive");
   const beforeReload = await readSessionState(page);
   assert.deepEqual(beforeReload, {dropbox: true, google: true});

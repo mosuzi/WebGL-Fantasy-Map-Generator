@@ -1,6 +1,6 @@
 {
   "name": "fmg-webgl-reimplementation",
-  "version": "0.8.4",
+  "version": "0.8.5",
   "description": "由 mosuzi 创作并完全通过 Codex + GPT 生成的 WebGL 幻想地图生成器。",
   "private": true,
   "author": "mosuzi",
@@ -224,6 +224,7 @@
     "regress:selection-panel-policy": "node --no-warnings ./tools/webgl-generator-selection-panel-policy-regression.mjs",
     "regress:map-migration": "node --no-warnings ./tools/webgl-generator-map-migration-regression.mjs",
     "regress:browser-storage-compatibility": "node --no-warnings ./tools/webgl-generator-browser-storage-backward-compatibility-regression.mjs",
+    "regress:browser-storage-protection": "node --no-warnings ./tools/webgl-generator-browser-storage-protection-regression.mjs",
     "regress:browser-storage-fallback": "node --no-warnings ./tools/webgl-generator-browser-storage-fallback-regression.mjs",
     "generate:app-icons": "node --no-warnings ./tools/generate-webgl-generator-app-icons.mjs",
     "regress:app-icon": "node --no-warnings ./tools/webgl-generator-app-icon-regression.mjs",

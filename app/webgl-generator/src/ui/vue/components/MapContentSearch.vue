@@ -11,7 +11,7 @@
     </header>
     <div id="map-search-content" v-show="!collapsed">
     <div class="map-search-filters">
-      <input ref="input" v-model="query" aria-label="地图搜索关键词" placeholder="名称、编号、标签或备注正文" @compositionstart="composing = true" @compositionend="composing = false; schedule()" @keydown="navigate" />
+      <input ref="input" v-model="query" aria-label="地图搜索关键词" placeholder="名称、编号、标签或备注正文" @compositionstart="composing = true; schedule()" @compositionend="composing = false; schedule()" @keydown="navigate" />
       <select v-model="type" aria-label="搜索内容类型"><option value="">全部类型</option><option v-for="item in SEARCH_TYPES" :key="item.type" :value="item.type">{{ item.label }}</option></select>
     </div>
     <p role="status">{{ error || (busy ? '正在查找…' : hasSearchCriteria ? `共 ${result.total} 项` : '输入关键词，或选择一种内容类型开始查找。') }}</p>
@@ -49,23 +49,34 @@ const hasSearchCriteria = computed(() => !!query.value.trim() || !!type.value);
 let composing = false, timer, sequence = 0;
 const request = payload => new Promise(respond => document.dispatchEvent(new CustomEvent(MAP_SEARCH_EVENT, {detail: {...payload, respond}})));
 async function run() {
-  if (!hasSearchCriteria.value) {
-    ++sequence; busy.value = false; error.value = ""; detail.value = null;
-    result.value = {items: [], total: 0, page: 0, pages: 1};
-    return;
-  }
-  const ticket = ++sequence; busy.value = true;
+  clearTimeout(timer);
+  if (!hasSearchCriteria.value || composing || !searchOpen.value) return;
+  const ticket = ++sequence;
+  busy.value = true;
+  detail.value = null;
   const response = await request({query: query.value, type: type.value, page: page.value});
   if (ticket !== sequence || !searchOpen.value) return;
   busy.value = false; error.value = response.error || "";
   if (response.stale) return schedule();
   if (response.error) return;
-  if (result.value.binding !== response.binding) detail.value = null;
   result.value = response; page.value = response.page; selected.value = Math.min(selected.value, Math.max(0, response.items.length - 1));
 }
-function schedule() { if (composing || !searchOpen.value) return; clearTimeout(timer); timer = setTimeout(run, 180); }
-watch([query, type], () => { page.value = 0; selected.value = 0; detail.value = null; schedule(); });
+function invalidateResults() {
+  ++sequence;
+  clearTimeout(timer);
+  detail.value = null;
+  error.value = "";
+  busy.value = hasSearchCriteria.value;
+  result.value = {items: [], total: 0, page: 0, pages: 1};
+}
+function schedule() {
+  // 延迟查询期间也不能选中上一次查询或上一张地图的对象。
+  invalidateResults();
+  if (!composing && searchOpen.value && hasSearchCriteria.value) timer = setTimeout(run, 180);
+}
+watch([query, type], () => { page.value = 0; selected.value = 0; schedule(); }, {flush: "sync"});
 async function select(index) {
+  if (busy.value || composing) return;
   selected.value = index;
   const item = result.value.items[index]; if (!item) return;
   const ticket = ++sequence;
@@ -76,14 +87,21 @@ async function select(index) {
   error.value = response.error || ""; detail.value = response.item ? response : null;
 }
 async function locateSelected() {
+  if (!detail.value || busy.value || composing) return;
+  const ticket = sequence;
   const response = await request({action: "locate", key: detail.value.item.key, binding: result.value.binding});
+  if (ticket !== sequence) return;
   if (response.stale || response.error) { detail.value = null; return run(); }
   closeSearch();
 }
 function navigate(event) {
   if (composing || event.isComposing) return;
   if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); selected.value = Math.max(0, Math.min(result.value.items.length - 1, selected.value + (event.key === "ArrowDown" ? 1 : -1))); dialog.value.querySelectorAll('.map-search-results button')[selected.value]?.scrollIntoView({block: "nearest"}); }
-  if (event.key === "Enter") { event.preventDefault(); select(selected.value); }
+  if (event.key === "Enter") {
+    event.preventDefault();
+    if (busy.value && !result.value.items.length) run();
+    else select(selected.value);
+  }
 }
 function openSearch() {
   collapsed.value = false;
@@ -102,8 +120,8 @@ function closeSearch() {
   stop();
 }
 function stop() {
-  ++sequence;
-  clearTimeout(timer);
+  composing = false;
+  invalidateResults();
   document.removeEventListener(MAP_SEARCH_CHANGED, schedule);
 }
 onBeforeUnmount(stop);

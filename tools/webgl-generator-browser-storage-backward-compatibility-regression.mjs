@@ -8,6 +8,9 @@ import {createRequire} from "node:module";
 import {dirname, extname, join, normalize, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {MAP_SCHEMA_VERSION} from "../app/webgl-generator/src/runtime/map-file-io.js";
+import {gunzipSync} from "node:zlib";
+import {decodeWebfmgV3Document} from "../app/webgl-generator/src/runtime/webfmg-v3-container.js";
+import {normalizeSavedBrushRadii} from "../app/webgl-generator/src/runtime/brush-radius-contract.js";
 import {LABEL_LAYOUT_VERSION} from "../app/webgl-generator/src/runtime/label-layout-registry.js";
 import {closeTask350BrowserResource, createTask350BrowserArtifact} from "./task-350-browser-artifact.mjs";
 import {collectTask350LongTaskWindow, partitionTask350StartupLongTasks, prepareTask350LongTaskObserver, resetTask350LongTaskWindow, summarizeTask350LongTasks} from "./task-350-browser-long-task.mjs";
@@ -119,60 +122,25 @@ try {
   assert.deepEqual(await page.evaluate(() => window.__mapUpgradeNotices), [], "无旧档的启动错误显示升级提示");
   await resetTask350LongTaskWindow(page);
 
-  const legacyPreparation = await page.evaluate(async key => {
-    const generated = await window.webglGeneratorApi.generate.newMap({confirm: true, seed: "browser-storage-legacy-v2", cellsTarget: 10000});
-    if (!generated?.ok) throw new Error(generated?.error?.message || "兼容性地图生成失败");
-    const exported = window.webglGeneratorApi.data.exportMap({download: false, includeText: true});
-    if (!exported?.ok) throw new Error(exported?.error?.message || "兼容性地图导出失败");
-    const document = JSON.parse(exported.data.text);
-    const activeState = (document.map.pack?.states || []).find(state => state && !state.removed && Number(state.i ?? state.id) > 0);
-    const expected = {
-      seed: document.map.metadata?.seed || document.metadata?.seed,
-      checksum: document.map.metadata?.checksum || document.metadata?.checksum,
-      gridCells: document.map.metadata?.gridCells,
-      stateName: activeState?.name || "",
-      firstHeight: window.__webglGeneratorApp.map.grid?.cells?.h?.[0] ?? null,
-      heightType: window.__webglGeneratorApp.map.grid?.cells?.h?.constructor?.name || ""
-    };
-
-    delete document.metadata.mapSchemaVersion;
-    delete document.map.metadata.schemaVersion;
-    delete document.map.notes;
-    delete document.map.measurements;
-    delete document.map.labels;
-    delete document.map.visualTheme;
-    delete document.map.diplomacy;
-    delete document.map.oceanCurrents;
-    document.map.display = {units: {distanceUnit: "km"}};
-    const legacyText = JSON.stringify(document);
-    const compressed = await new Response(
-      new Blob([legacyText], {type: "application/json;charset=utf-8"}).stream().pipeThrough(new CompressionStream("gzip"))
-    ).arrayBuffer();
-    const bytes = new Uint8Array(compressed);
-    let binary = "";
-    for (let index = 0; index < bytes.length; index += 0x8000) {
-      binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-    }
-    const data = btoa(binary);
-    const envelope = {
-      type: "webgl-generator-local-map-storage",
-      version: 1,
-      savedAt: "2026-01-01T00:00:00.000Z",
-      originalBytes: legacyText.length,
-      metadata: {
-        seed: expected.seed,
-        checksum: expected.checksum,
-        gridCells: expected.gridCells,
-        packCells: document.map.metadata?.packCells || 0
-      },
-      encoding: "gzip-base64",
-      data,
-      bytes: bytes.length
-    };
-    const raw = JSON.stringify(envelope);
-    localStorage.setItem(key, raw);
-    return {expected, raw};
-  }, storageKey);
+  const playableLegacyBinary = await readFile(new URL("./fixtures/webgl-map-v2-playable-legacy-notes.webfmg", import.meta.url));
+  assert.equal(createHash("sha256").update(playableLegacyBinary).digest("hex"), "e0418f77d6aff1b5bc5e93926542b69bf242d2ee03672c7d84c1aac87393ded3", "完整旧结构 WEBFMG3 夹具被改写");
+  // 浏览器包装和文件导入使用同一份冻结字节，禁止用当前导出器拼装历史版本。
+  const unpacked = gunzipSync(playableLegacyBinary);
+  const legacy = decodeWebfmgV3Document(unpacked);
+  assert.deepEqual([legacy.version, legacy.metadata.mapSchemaVersion, legacy.map.metadata.schemaVersion], [2, 2, 2]);
+  assert.equal(legacy.map.display?.brushRadii, undefined);
+  const expected = {
+    seed: legacy.map.metadata.seed, checksum: legacy.map.metadata.checksum, gridCells: legacy.map.metadata.gridCells,
+    stateName: legacy.map.pack.states.find(state => state && !state.removed && (state.i ?? state.id) > 0).name,
+    firstHeight: legacy.map.grid.cells.h[0], heightType: "Array"
+  };
+  const raw = JSON.stringify({
+    type: "webgl-generator-local-map-storage", version: 1, savedAt: "2026-01-01T00:00:00.000Z",
+    originalBytes: unpacked.length, metadata: {seed: expected.seed}, encoding: "gzip-base64",
+    data: playableLegacyBinary.toString("base64"), bytes: playableLegacyBinary.length
+  });
+  const legacyPreparation = {expected, raw};
+  await page.evaluate(({key, raw}) => localStorage.setItem(key, raw), {key: storageKey, raw});
   setupLongTasks.push(...await collectTask350LongTaskWindow(page, "legacy-preparation"));
 
   await page.reload({waitUntil: "domcontentloaded"});
@@ -221,7 +189,7 @@ try {
   assert.equal(restored.heightType, legacyPreparation.expected.heightType, "旧 v2 浏览器存档改变了高度数组类型");
   assert.equal(restored.documentSchemaVersion, MAP_SCHEMA_VERSION, "旧 v2 浏览器存档没有升级到当前地图 schema 版本");
   assert.equal(restored.labelLayoutVersion, LABEL_LAYOUT_VERSION, "旧 v2 浏览器存档没有升级到当前标签布局版本");
-  assert.deepEqual(restored.brushRadii, {state: 28, province: 28, culture: 28, religion: 28, biome: 28, suitability: 28}, "旧 v2 浏览器存档没有补齐画笔大小");
+  assert.deepEqual(restored.brushRadii, normalizeSavedBrushRadii(), "旧 v2 浏览器存档没有补齐现行画笔大小");
   assert.equal(restored.notesFormatVersion, 1, "旧 v2 浏览器存档没有补回备注存储");
   assert.equal(restored.measurementVersion, 1, "旧 v2 浏览器存档没有补回测量存储");
   assert.deepEqual(restored.labelHiddenTables, [true, true, true], "旧 v2 浏览器存档没有补回标签隐藏表");
@@ -277,7 +245,8 @@ try {
     const city = document.map.settlements.cities.find(item => item && !item.removed && Number.isInteger(item.burgId));
     if (!city) throw new Error("旧城镇固定图缺少活动城市");
     document.map.pack.burgs[city.burgId] = null;
-    document.map.pack.cells.burg.data[city.packCell] = 0;
+    const packBurgs = document.map.pack.cells.burg;
+    (packBurgs.data ?? packBurgs)[city.packCell] = 0;
     document.map.grid.cells.burg[city.cell] = -1;
     const text = JSON.stringify(document);
     const bytes = new Uint8Array(await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
@@ -330,8 +299,6 @@ try {
   compactReport.directExportGuard = directExportGuard;
   assert.deepEqual(directExportGuard, {ok: false, code: "settlement_cell_identity_invalid", hasText: false}, "直接 JSON 导出不得绕过保存身份校验");
 
-  const playableLegacyBinary = await readFile(new URL("./fixtures/webgl-map-v2-playable-legacy-notes.webfmg", import.meta.url));
-  assert.equal(createHash("sha256").update(playableLegacyBinary).digest("hex"), "e0418f77d6aff1b5bc5e93926542b69bf242d2ee03672c7d84c1aac87393ded3", "完整旧结构 WEBFMG3 夹具被改写");
   await page.waitForFunction(() => document.getElementById("map-toast")?.hidden === true);
   await page.evaluate(base64 => {
     const binary = atob(base64);

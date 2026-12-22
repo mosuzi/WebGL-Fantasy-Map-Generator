@@ -123,9 +123,18 @@ const readFallback = createStorageFixture({failOperations: ["get"]});
 const readableLocal = createFakeLocalStorage({initial: [[BROWSER_MAP_STORAGE_KEY, raw2024]]});
 assert.deepEqual(
   await readBrowserMapStorage({defaultView: {indexedDB: readFallback.indexedDB, localStorage: readableLocal}}),
-  {raw: raw2024, backend: "localStorage", storageKey: BROWSER_MAP_STORAGE_KEY},
+  {raw: raw2024, backend: "localStorage", storageKey: BROWSER_MAP_STORAGE_KEY, partialRead: true},
   "IndexedDB 读取失败时仍应保留可用 LocalStorage"
 );
+for (const operation of ["open", "get"]) {
+  const failed = createStorageFixture({failOperations: [operation]});
+  await assert.rejects(readBrowserMapStorage({defaultView: {indexedDB: failed.indexedDB}}), /fake IndexedDB/,
+    "主存档读取故障不能当成首次使用");
+}
+assert.equal(await readBrowserMapStorage({defaultView: {indexedDB: createStorageFixture().indexedDB}}), null);
+const denied = {getItem() { throw new Error("read denied"); }};
+await assert.rejects(readBrowserMapStorage({defaultView: {indexedDB: createStorageFixture().indexedDB, localStorage: denied}}), /read denied/);
+assert.equal((await readBrowserMapStorage({defaultView: {indexedDB: binaryFixture.indexedDB, localStorage: denied}})).partialRead, true);
 
 const identityMap = generatePlaceholderMap({
   seed: "task-350-r5a-holey-identities",

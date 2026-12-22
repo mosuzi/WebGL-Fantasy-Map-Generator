@@ -202,7 +202,7 @@ function buildResidentRows() {
   const bridgePath = join(UI_ROOT, "vue", "state-bridge.js");
   const bridge = readText(bridgePath);
   return [
-    surface({id: "resident:map-toolbar", type: "resident-readout", files: [relativePath(bridgePath), "app/webgl-generator/src/ui/vue/components/MapToolbar.vue"], selector: "#map-toolbar", entry: "画布上方常驻地图工具栏", condition: "应用已挂载", events: eventSummary(`${bridge}\n${readText(join(VUE_COMPONENT_ROOT, "MapToolbar.vue"))}`), result: "导航、测量和常驻工具动作"}),
+    surface({id: "resident:map-toolbar", type: "resident-readout", files: [relativePath(bridgePath), "app/webgl-generator/src/ui/vue/components/MapToolbar.vue", "app/webgl-generator/src/ui/vue/components/MapContentSearch.vue"], selector: "#map-toolbar", entry: "画布上方常驻地图工具栏", condition: "应用已挂载", events: eventSummary(`${bridge}\n${readText(join(VUE_COMPONENT_ROOT, "MapToolbar.vue"))}\n${readText(join(VUE_COMPONENT_ROOT, "MapContentSearch.vue"))}`), result: "搜索定位、导航、测量和常驻工具动作"}),
     surface({id: "resident:measurement-readout", type: "resident-readout", files: [relativePath(bridgePath), "app/webgl-generator/src/ui/vue/components/MeasurementReadout.vue"], selector: "#measurement-readout", entry: "测量模式读数条", condition: "测量激活或存在当前测量", events: eventSummary(`${bridge}\n${readText(join(VUE_COMPONENT_ROOT, "MeasurementReadout.vue"))}`), result: "测量状态、保存、导出与模式控制"}),
     surface({id: "resident:vue-state-bridge", type: "resident-readout", files: [relativePath(bridgePath), "app/webgl-generator/src/ui/vue/VueStateBridge.vue"], selector: "#vue-state-root", entry: "无直接用户入口", condition: "应用初始化", events: "store synchronization", result: "内部 Vue / runtime 状态桥接", included: false, exclusionReason: "隐藏内部桥接组件，不直接呈现或接收用户交互"})
   ];
@@ -257,8 +257,10 @@ function buildSharedComponentRows() {
 
 function buildGlobalEventRows() {
   const definitions = [
+    {path: "app/webgl-generator/src/ui/vue/components/MapContentSearch.vue", entry: "搜索结果随地图变化失效", result: "清除过期选择并刷新结果", included: false, reason: "地图变化通知属于搜索窗口内部同步"},
+    {path: "app/webgl-generator/src/ui/vue/components/base/UiColorPickerPanel.vue", entry: "结束取色拖动", result: "松开、取消或失焦后结束拖动", included: false, reason: "共享取色控件拖动结束不单独计为入口"},
     {path: "app/webgl-generator/src/ui/label-path-editor.js", entry: "标签排布窗口尺寸变化", result: "关闭尺寸已改变的地图排布预览", included: false, reason: "标签排布入口已在工具栏，尺寸监听不重复计入"},
-    {path: "app/webgl-generator/src/runtime/map-content-search.js", entry: "地图内容搜索请求", result: "索引查询和结果定位", included: false, reason: "用户入口已归入控制面板，内部请求转发不重复计入"},
+    {path: "app/webgl-generator/src/runtime/map-content-search.js", entry: "地图内容搜索请求", result: "索引查询和结果定位", included: false, reason: "用户入口已归入地图工具栏，内部请求转发不重复计入"},
     {path: "app/webgl-generator/src/runtime/png-export-presets.js", entry: "PNG 预设请求", result: "预设保存应用及尺寸预览", included: false, reason: "用户入口已归入导出浮层，请求转发不重复计入"},
     {path: "app/webgl-generator/src/runtime/keyboard-shortcuts.js", entry: "全局与焦点内快捷键", result: "快捷键执行、提示和输入抑制", included: true},
     {path: "app/webgl-generator/src/ui/overlay-registry.js", entry: "固定浮层全局 Esc 与 resize", result: "最内层浮层关闭、重排和焦点返回", included: true},
@@ -271,12 +273,20 @@ function buildGlobalEventRows() {
     {path: "app/webgl-generator/src/ui/panels/development-panel.js", entry: "开发面板 AI 桥按钮监听", result: "连接、授权、确认或断开本地桥", included: false, reason: "局部按钮行为已归入开发面板，不重复计入全局分母"},
     {path: "app/webgl-generator/src/ui/vue/composables/use-debug-mode.js", entry: "内部 debug 状态同步", result: "Vue debug 状态", included: false, reason: "内部状态同步，不是直接用户交互表面"},
     {path: "app/webgl-generator/src/ui/vue/composables/use-draggable-floating-panel.js", entry: "局部浮层拖动 window 捕获", result: "浮层拖动", included: false, reason: "拖动生命周期已归入 shared / fixed-overlay，不重复计入全局分母"},
-    {path: "app/webgl-generator/src/ui/vue/components/base/UiActionDock.vue", entry: "动作坞 document 外部点击", result: "二级面板关闭", included: false, reason: "局部行为已按 18 个 fixed-overlay 宿主展开，不重复计入全局分母"},
+    {path: "app/webgl-generator/src/ui/vue/components/base/UiActionDock.vue", entry: "动作坞拖动、滚动与缩放", result: "二级面板定位", included: false, reason: "局部行为已按 fixed-overlay 宿主展开"},
+    {path: "app/webgl-generator/src/ui/vue/components/base/UiObjectTable.vue", entry: "拖动表头", result: "调整列宽", included: false, reason: "已计入共享表格"},
+    {path: "app/webgl-generator/src/ui/vue/components/HeightPanel.vue", entry: "高度工作台拖动", result: "更新位置", included: false, reason: "已计入高度面板"},
+    {path: "app/webgl-generator/src/ui/panels/city-panel.js", entry: "Esc 取消移动城市", result: "退出移动", included: false, reason: "已计入城市面板和画布工具"},
+    {path: "app/webgl-generator/src/ui/panels/lazy-vue-panel.js", entry: "面板输入活动", result: "记录输入时间", included: false, reason: "内部调度信号"},
+    {path: "app/webgl-generator/src/runtime/cloud-storage.js", entry: "云端连接回调", result: "接收授权响应", included: false, reason: "已计入云端连接入口"},
+    {path: "app/webgl-generator/src/runtime/map-save-state.js", entry: "离开未保存的地图", result: "请求浏览器提示未保存内容", included: true},
+    {path: "app/webgl-generator/src/runtime/worker-task-coordinator.js", entry: "后台任务消息", result: "接收结果和错误", included: false, reason: "内部消息不构成独立操作"},
+    {path: "app/webgl-generator/src/renderer/placeholder-renderer.js", entry: "视口尺寸变化", result: "重排画布", included: false, reason: "已计入地图画布"},
     {path: "app/webgl-generator/src/ui/vue/components/RoutePanel.vue", entry: "道路面板运行时操作状态同步", result: "道路重生成按钮忙碌态", included: false, reason: "局部运行时状态已归入道路面板，不重复计入全局分母"},
     {path: "app/webgl-generator/src/ui/vue/components/CityPanel.vue", entry: "城市面板运行时操作状态同步", result: "城市人口编辑忙碌态", included: false, reason: "局部运行时状态已归入城市面板，不重复计入全局分母"},
     {path: "app/webgl-generator/src/ui/vue/components/PngExportPresets.vue", entry: "PNG 预设服务就绪通知", result: "导出浮层预设列表刷新", included: false, reason: "局部状态已归入导出浮层，不重复计入全局分母"},
     {path: "app/webgl-generator/src/ui/vue/components/ControlPanel.vue", entry: "导出浮层 document / window 监听", result: "外部关闭与重排", included: false, reason: "局部行为已归入 fixed-overlay:project-export，不重复计入全局分母"},
-    {path: "app/webgl-generator/src/runtime/app.js", id: "worker-generation", entry: "生成 worker message / error / messageerror", result: "内部生成消息与主线程回退", included: false, reason: "worker 内部桥接事件不直接呈现为用户交互表面；用户可见加载反馈已归入 canvas:generation-feedback"}
+    {path: "app/webgl-generator/src/runtime/app.js", id: "worker-generation", entry: "生成消息与画布指针拖动", result: "生成回退与编辑拖动", included: false, reason: "生成反馈与画布工具分别计入，对应监听不重复计算"}
   ];
   const discovered = discoverGlobalEventSources();
   const definitionsByPath = new Map(definitions.map(item => [item.path, item]));
@@ -308,8 +318,8 @@ function discoverGlobalEventSources() {
   for (const file of files) {
     const events = [];
     for (const line of readText(file).split("\n")) {
-      if (!/(?:document(?:Ref)?|window|defaultView|worker)[^\n]*addEventListener\(/.test(line)) continue;
-      const name = line.match(/addEventListener\(\s*["']([^"']+)["']/)?.[1] || "dynamic";
+      if (!/(?:document(?:Ref)?|window|defaultView|worker|\bview\.)[^\n]*addEventListener(?:\?\.)?\(/.test(line)) continue;
+      const name = line.match(/addEventListener(?:\?\.)?\(\s*["']([^"']+)["']/)?.[1] || "dynamic";
       events.push(name);
     }
     if (events.length) discovered.set(relativePath(file), [...new Set(events)].sort());

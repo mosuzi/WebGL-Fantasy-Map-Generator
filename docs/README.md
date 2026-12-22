@@ -46,7 +46,7 @@
 
 以下目录默认不进入版本库：
 
-- `generated/`：baseline、snapshot、报告和本地预览图等生成产物。
+- `generated/` 存放基线、快照、报告和本地预览。例外为 `generated/ai/` 下随代码入库的 API、领域和配方目录，用 `pnpm run sync:ai-docs` 更新并用 `pnpm run audit:ai-docs` 检查。
 - `local-logs/`：本地 server 日志。
 
 ## 放置规则
@@ -56,7 +56,7 @@
 - 某个功能、专题、source 对照或后续施工图放入 `task-notes/`，并维护 `task-notes/README.md`。
 - 长任务 checkpoint、委派 brief 和新会话恢复使用 [`task-notes/lean-stage-handoff-template.md`](./task-notes/lean-stage-handoff-template.md)，不得复制完整会话或日志。
 - 已完成权威任务按完成日期移入 `task-archives/` 对应时间卷，并同步更新归档索引；不得把历史重新合并成单一巨型清单。
-- 脚本生成的 JSON、Markdown 报告、调查截图和 profile 输出放入 `generated/`；只有 `assets/readme/` 与 `wiki/assets/` 中经过确定性工具和审计约束的长期图片例外。
+- 临时报告、调查截图和性能分析放在 `generated/`。长期入库的生成内容包括 `generated/ai/` 机器目录、`assets/readme/` 和 `wiki/assets/` 展示图片。
 - 本地 dev server、preview server 和临时静态服务日志放入 `local-logs/`。
 
 如果某个生成报告需要长期保留，应先整理为总结性文档，再放入上面的长期文档目录。`docs/` 根目录出现新的 `.log`、截图或生成报告时，应优先移动到 `local-logs/` 或 `generated/`，不要让根目录重新堆积。

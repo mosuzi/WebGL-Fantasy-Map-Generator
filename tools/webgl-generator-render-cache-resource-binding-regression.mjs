@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {parse} from "@babel/parser";
 
@@ -7,7 +6,6 @@ import {createRenderResourceBinding} from "../app/webgl-generator/src/renderer/r
 import {PlaceholderMapRenderer} from "../app/webgl-generator/src/renderer/placeholder-renderer.js";
 
 const fixtureOnly = process.argv.includes("--fixture-only");
-const REFRESH_CELL_SURFACE_AST_DIGEST = "18e9a2e22eb98306224be692d92d2aea187cedfae5d254057f4e25a127cb06da";
 
 const {
   RENDER_CACHE_RESOURCE_FAMILIES,
@@ -357,7 +355,7 @@ const conditionalReturnSurfaceRebindSource = rendererSource.replace(
 assert.notEqual(conditionalReturnSurfaceRebindSource, rendererSource, "surface history rebind 条件提前 return 反例没有改到正式调用");
 assert.throws(
   () => validateIntegrationSources(conditionalReturnSurfaceRebindSource, installerSource),
-  /refreshCellSurface 完整规范 AST 漂移/u,
+  /refreshCellSurface 必须在首次 draw 前同步隐式\/显式 retained owner/u,
   "条件提前 return 后的调用不得冒充可达 full surface cache 发布"
 );
 
@@ -381,7 +379,7 @@ function validateIntegrationSources(rendererText, installerText) {
   invariant(refreshCellSurface, "refreshCellSurface method 缺失");
   invariant(refreshCellSurface.body.body.some(isPreviousSurfaceBindingDeclaration),
     "refreshCellSurface 必须在 surface 重建前冻结 previous binding");
-const surfaceTryBlock = refreshCellSurface.body.body.find(statement => statement.type === "TryStatement")?.block;
+  const surfaceTryBlock = refreshCellSurface.body.body.find(statement => statement.type === "TryStatement")?.block;
   invariant(surfaceTryBlock, "refreshCellSurface try block 缺失");
   const surfacePreflightIndex = surfaceTryBlock.body.findIndex(isSurfacePreflightStatement);
   const firstSurfaceWriteIndex = surfaceTryBlock.body.findIndex(isSurfaceStateWriteStatement);
@@ -389,13 +387,16 @@ const surfaceTryBlock = refreshCellSurface.body.body.find(statement => statement
     "refreshCellSurface 必须在首次 surface 状态写入前执行 strict preflight");
   const surfaceRebindIndex = surfaceTryBlock.body.findIndex(isSurfaceOwnerRebindStatement);
   const surfaceDrawIndex = surfaceTryBlock.body.findIndex(statement => isExactGuardedCallStatement(statement, "draw", "this.draw", []));
-  const surfaceRebindReachable = surfaceRebindIndex >= 0
-    && !surfaceTryBlock.body.slice(0, surfaceRebindIndex).some(isDirectAbruptCompletion);
-  invariant(surfaceRebindReachable && surfaceDrawIndex > surfaceRebindIndex,
+  const createIndex = surfaceTryBlock.body.findIndex(statement =>
+    statement.type === "VariableDeclaration" && statement.declarations.some(declaration =>
+      declaration.id.name === "surfaceOwner" && callMatches(declaration.init, "createRendererSurfaceResourceOwner", ["this", "this.map", "surfaceBundle", "surfaceBinding"])));
+  const adoptIndex = surfaceTryBlock.body.findIndex(statement => isExactCallStatement(statement, "adoptRendererSurfaceResourceOwner", ["this", "surfaceOwner"]));
+  invariant(surfacePreflightIndex < createIndex && createIndex < firstSurfaceWriteIndex && firstSurfaceWriteIndex < adoptIndex,
+    "refreshCellSurface 必须用预检的 binding 创建并采用新 surface owner");
+  const beforeRebind = surfaceTryBlock.body.slice(0, surfaceRebindIndex);
+  invariant(adoptIndex < surfaceRebindIndex && surfaceDrawIndex > surfaceRebindIndex
+    && !beforeRebind.some(hasEarlyExit) && !hasExactCall(beforeRebind, "this.draw", []),
     "refreshCellSurface 必须在首次 draw 前同步隐式/显式 retained owner");
-  const refreshCellSurfaceDigest = astDigest(refreshCellSurface);
-  invariant(refreshCellSurfaceDigest === REFRESH_CELL_SURFACE_AST_DIGEST,
-    `refreshCellSurface 完整规范 AST 漂移：${refreshCellSurfaceDigest}`);
 
   for (const [methodName, family, containerKind, bindingName] of [
     ["refreshLineLayers", "line", "try", null],
@@ -490,8 +491,12 @@ function isSurfaceStateWriteStatement(statement) {
     || target === "this.activeRenderResourceBinding";
 }
 
-function isDirectAbruptCompletion(statement) {
-  return statement?.type === "ReturnStatement" || statement?.type === "ThrowStatement";
+function hasEarlyExit(node) {
+  if (!node || typeof node !== "object") return false;
+  if (node.type === "ReturnStatement" || node.type === "ThrowStatement") return true;
+  // 内部上传回调的返回不会中断外层资源发布。
+  if (/Function|Method/.test(node.type)) return false;
+  return Object.values(node).some(hasEarlyExit);
 }
 
 function isExactAdoptStatement(statement, family, bindingName) {
@@ -574,21 +579,6 @@ function visit(value, callback) {
     if (["loc", "start", "end", "leadingComments", "innerComments", "trailingComments", "comments", "tokens"].includes(key)) continue;
     if (child && typeof child === "object") visit(child, callback);
   }
-}
-
-function astDigest(node) {
-  return createHash("sha256").update(JSON.stringify(stripAstMetadata(node))).digest("hex");
-}
-
-function stripAstMetadata(value) {
-  if (Array.isArray(value)) return value.map(stripAstMetadata);
-  if (!value || typeof value !== "object") return value;
-  const result = {};
-  for (const [key, child] of Object.entries(value)) {
-    if (["loc", "start", "end", "extra", "comments", "tokens", "leadingComments", "trailingComments", "innerComments"].includes(key)) continue;
-    result[key] = stripAstMetadata(child);
-  }
-  return result;
 }
 
 function invariant(condition, message) {

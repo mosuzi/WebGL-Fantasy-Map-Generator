@@ -308,7 +308,7 @@ export function createDropboxProvider({view = globalThis, fetchImpl = view.fetch
       headers: {
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/octet-stream",
-        "Dropbox-API-Arg": JSON.stringify({path: `/${normalizedName}`, mode: "add", autorename: false, mute: false, strict_conflict: true})
+        "Dropbox-API-Arg": dropboxApiArg({path: `/${normalizedName}`, mode: "add", autorename: false, mute: false, strict_conflict: true})
       },
       body: blob
     }, session);
@@ -324,7 +324,7 @@ export function createDropboxProvider({view = globalThis, fetchImpl = view.fetch
       headers: {
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/octet-stream",
-        "Dropbox-API-Arg": JSON.stringify({path: file.path, mode: {".tag": "update", update: file.rev}, autorename: false, mute: false, strict_conflict: true})
+        "Dropbox-API-Arg": dropboxApiArg({path: file.path, mode: {".tag": "update", update: file.rev}, autorename: false, mute: false, strict_conflict: true})
       },
       body: blob
     }, session);
@@ -337,7 +337,7 @@ export function createDropboxProvider({view = globalThis, fetchImpl = view.fetch
     if (!file?.path) throw new Error("载入 Dropbox 文件需要明确的文件路径");
     const response = await authenticatedFetch(`${DROPBOX_CONTENT_URL}/files/download`, {
       method: "POST",
-      headers: {Authorization: `Bearer ${token}`, "Dropbox-API-Arg": JSON.stringify({path: file.path})}
+      headers: {Authorization: `Bearer ${token}`, "Dropbox-API-Arg": dropboxApiArg({path: file.path})}
     }, session);
     await assertOk(response, "下载 Dropbox 文件");
     return response.blob();
@@ -644,6 +644,11 @@ function sortRemoteFiles(a, b) {
 
 function isCloudMapFilename(name) {
   return isMapDocumentFilename(name);
+}
+
+function dropboxApiArg(value) {
+  // 请求头只能使用 ASCII。逐个 UTF-16 码元转义，让 JSON 解码时还原代理对。
+  return JSON.stringify(value).replace(/[^\x20-\x7e]/g, unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0"));
 }
 
 function dropboxJsonRequest(token, body) {

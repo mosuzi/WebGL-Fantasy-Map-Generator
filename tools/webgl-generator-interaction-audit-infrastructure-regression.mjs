@@ -13,7 +13,13 @@ assert.ok(SOURCE_TYPES.every(type => inventory.totals.bySourceType[type] > 0), "
 const includedPanelRows = inventory.rows.filter(row => row.included && ["vue-panel-detail", "non-vue-panel"].includes(row.sourceType));
 assert.equal(includedPanelRows.length, 29, "当前 PanelManager 分母应为 26 个 Vue 面板加 3 个非 Vue 面板");
 assert.ok(includedPanelRows.every(row => row.panelIdentity?.role && typeof row.panelIdentity.persistOpen === "boolean" && row.panelIdentity.closeBehavior && row.panelIdentity.stateSource && row.panelIdentity.mainState.length), "每个面板必须冻结 role、persistOpen、关闭行为、状态来源和主要状态");
-assert.equal(inventory.rows.filter(row => row.surfaceId.startsWith("fixed-overlay:action-dock:")).length, 18, "动作坞必须按 18 个宿主上下文展开");
+const dockHosts = inventory.rows.filter(row => row.surfaceId.startsWith("fixed-overlay:action-dock:"))
+  .map(row => row.surfaceId.split(":").at(-1)).sort();
+assert.deepEqual(dockHosts, [
+  "biome-panel", "city-panel", "control-panel", "culture-panel", "diplomacy-panel", "label-naming-panel",
+  "lake-panel", "military-panel", "population-panel", "province-panel", "religion-panel", "state-panel"
+], "动作坞必须按实际宿主展开");
+assert.ok(inventory.rows.some(row => row.included && row.sourceType === "global-event" && row.eventOrCallback === "beforeunload"), "离开未保存地图的提示必须单列");
 assert.equal(inventory.rows.filter(row => row.surfaceId.startsWith("fixed-overlay:tree:")).length, 2, "树状浮层必须按文化和宗教两个宿主展开");
 assert.ok(inventory.rows.some(row => row.surfaceId === "canvas:map-canvas"), "基础画布手势必须单列");
 assert.ok(inventory.rows.some(row => row.surfaceId === "canvas:measurement-overlay"), "测量 SVG 控制点必须单列");
@@ -32,7 +38,7 @@ assert.equal(manifest.resetContract.length, 6, "状态复位契约必须覆盖�
 console.log(JSON.stringify({
   surfaces: inventory.totals,
   panelManagerSurfaces: includedPanelRows.length,
-  actionDockHosts: 18,
+  actionDockHosts: dockHosts.length,
   treeHosts: 2,
   fixtures: manifest.fixtures.map(item => item.id),
   browserVerified: manifest.fixtures.filter(item => item.browserVerified).length,

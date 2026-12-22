@@ -4,31 +4,33 @@
 
 ## 当前分母
 
-- 交互表面：107（纳入 88，交互审计排除 19）
+- 交互表面：119（纳入 85，交互审计排除 34）
 - 画布模式：30
-- runtime actions：269
+- runtime actions：271
 - API action 绑定：267
-- command / inspector 导出：216
+- command / inspector 导出：223
 - 公共 API 方法：329
-- 矩阵总行数：1229
+- 矩阵总行数：1250
 
 ## 分类结果
 
-- covered：1155
-- excluded：74
+- covered：1162
+- excluded：86
 - deferred-owned：0
-- gap：0
+- gap：2
 - unknown：0
 - unclassified：0
-- unownedParameterizableGap：0
+- unownedParameterizableGap：2
 
 ## 真实缺口
 
-- 无。
+- `action:layers.setMapEdgeFade`：runtime action layers.setMapEdgeFade 尚未进入公共 API
+- `action:layers.setStateBorderBlend`：runtime action layers.setStateBorderBlend 尚未进入公共 API
 
 ## runtime action 差集
 
-- 无。
+- `layers.setMapEdgeFade`
+- `layers.setStateBorderBlend`
 
 ## 第 195 项 Cell 能力收口
 
@@ -53,33 +55,43 @@
 - `surface:fixed-overlay:action-dock:diplomacy-panel`：动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。
 - `surface:fixed-overlay:action-dock:label-naming-panel`：动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。
 - `surface:fixed-overlay:action-dock:lake-panel`：动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。
-- `surface:fixed-overlay:action-dock:marker-panel`：动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。
-- `surface:fixed-overlay:action-dock:measurement-panel`：动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。
 - `surface:fixed-overlay:action-dock:military-panel`：动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。
-- `surface:fixed-overlay:action-dock:notes-panel`：动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。
 - `surface:fixed-overlay:action-dock:population-panel`：动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。
 - `surface:fixed-overlay:action-dock:province-panel`：动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。
 - `surface:fixed-overlay:action-dock:religion-panel`：动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。
-- `surface:fixed-overlay:action-dock:river-panel`：动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。
-- `surface:fixed-overlay:action-dock:route-panel`：动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。
 - `surface:fixed-overlay:action-dock:state-panel`：动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。
-- `surface:fixed-overlay:action-dock:zone-panel`：动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。
 - `surface:fixed-overlay:tree:culture-panel`：动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。
 - `surface:fixed-overlay:tree:religion-panel`：动作坞或树状浮层属于宿主面板的 UI 壳层；提交动作由对应领域 API 登记。
+- `surface:global:app-webgl-generator-src-renderer-placeholder-renderer`：已计入地图画布
+- `surface:global:app-webgl-generator-src-runtime-cloud-storage`：已计入云端连接入口
 - `surface:global:app-webgl-generator-src-runtime-health-monitor`：健康监测只记录诊断，不是用户交互表面
 - `surface:global:app-webgl-generator-src-runtime-keyboard-shortcuts`：全局事件负责快捷键、拖动、焦点或组件桥接，不形成独立地图参数能力。
+- `surface:global:app-webgl-generator-src-runtime-map-content-search`：用户入口已归入地图工具栏，内部请求转发不重复计入
+- `surface:global:app-webgl-generator-src-runtime-map-save-state`：离开页面时的未保存提示由浏览器控制，不能作为自动化写入或确认入口。
+- `surface:global:app-webgl-generator-src-runtime-png-export-presets`：用户入口已归入导出浮层，请求转发不重复计入
 - `surface:global:app-webgl-generator-src-runtime-regeneration-lock-ui-session`：用户入口已归入 14 个对象列表与共享画布模式，不重复计入全局分母
+- `surface:global:app-webgl-generator-src-runtime-worker-task-coordinator`：内部消息不构成独立操作
 - `surface:global:app-webgl-generator-src-ui-brush-cursor-preview`：局部委托行为已归入 canvas:map-canvas，不重复计入全局分母
 - `surface:global:app-webgl-generator-src-ui-label-naming-panel-trigger`：局部委托行为已归入对应面板，不重复计入全局分母
+- `surface:global:app-webgl-generator-src-ui-label-path-editor`：标签排布入口已在工具栏，尺寸监听不重复计入
 - `surface:global:app-webgl-generator-src-ui-overlay-registry`：全局事件负责快捷键、拖动、焦点或组件桥接，不形成独立地图参数能力。
 - `surface:global:app-webgl-generator-src-ui-panel`：全局事件负责快捷键、拖动、焦点或组件桥接，不形成独立地图参数能力。
 - `surface:global:app-webgl-generator-src-ui-panel-manager`：全局事件负责快捷键、拖动、焦点或组件桥接，不形成独立地图参数能力。
+- `surface:global:app-webgl-generator-src-ui-panels-city-panel`：已计入城市面板和画布工具
 - `surface:global:app-webgl-generator-src-ui-panels-development-panel`：局部按钮行为已归入开发面板，不重复计入全局分母
-- `surface:global:app-webgl-generator-src-ui-vue-components-base-ui-action-dock`：局部行为已按 18 个 fixed-overlay 宿主展开，不重复计入全局分母
+- `surface:global:app-webgl-generator-src-ui-panels-lazy-vue-panel`：内部调度信号
+- `surface:global:app-webgl-generator-src-ui-vue-components-base-ui-action-dock`：局部行为已按 fixed-overlay 宿主展开
+- `surface:global:app-webgl-generator-src-ui-vue-components-base-ui-color-picker-panel`：共享取色控件拖动结束不单独计为入口
+- `surface:global:app-webgl-generator-src-ui-vue-components-base-ui-object-table`：已计入共享表格
+- `surface:global:app-webgl-generator-src-ui-vue-components-city-panel`：局部运行时状态已归入城市面板，不重复计入全局分母
 - `surface:global:app-webgl-generator-src-ui-vue-components-control-panel`：局部行为已归入 fixed-overlay:project-export，不重复计入全局分母
+- `surface:global:app-webgl-generator-src-ui-vue-components-height-panel`：已计入高度面板
+- `surface:global:app-webgl-generator-src-ui-vue-components-map-content-search`：地图变化通知属于搜索窗口内部同步
+- `surface:global:app-webgl-generator-src-ui-vue-components-png-export-presets`：局部状态已归入导出浮层，不重复计入全局分母
+- `surface:global:app-webgl-generator-src-ui-vue-components-route-panel`：局部运行时状态已归入道路面板，不重复计入全局分母
 - `surface:global:app-webgl-generator-src-ui-vue-composables-use-debug-mode`：内部状态同步，不是直接用户交互表面
 - `surface:global:app-webgl-generator-src-ui-vue-composables-use-draggable-floating-panel`：拖动生命周期已归入 shared / fixed-overlay，不重复计入全局分母
-- `surface:global:worker-generation`：worker 内部桥接事件不直接呈现为用户交互表面；用户可见加载反馈已归入 canvas:generation-feedback
+- `surface:global:worker-generation`：生成反馈与画布工具分别计入，对应监听不重复计算
 - `surface:panel-helper:lazy-vue-panel`：内部面板基础设施，不是独立用户交互表面
 - `surface:resident:vue-state-bridge`：隐藏内部桥接组件，不直接呈现或接收用户交互
 - `surface:shared:detail-grid`：纯展示或布局组件，没有独立交互事件
@@ -93,9 +105,11 @@
 - `surface:shared:ui-button`：共享组件只承载输入、布局或面板生命周期；对应地图能力由宿主领域 API 登记。
 - `surface:shared:ui-color-action-panel`：共享组件只承载输入、布局或面板生命周期；对应地图能力由宿主领域 API 登记。
 - `surface:shared:ui-color-field`：共享组件只承载输入、布局或面板生命周期；对应地图能力由宿主领域 API 登记。
+- `surface:shared:ui-color-picker-panel`：共享组件只承载输入、布局或面板生命周期；对应地图能力由宿主领域 API 登记。
 - `surface:shared:ui-detail-grid`：纯展示或布局组件，没有独立交互事件
 - `surface:shared:ui-field`：共享组件只承载输入、布局或面板生命周期；对应地图能力由宿主领域 API 登记。
 - `surface:shared:ui-filter-input`：共享组件只承载输入、布局或面板生命周期；对应地图能力由宿主领域 API 登记。
+- `surface:shared:ui-inline-value`：共享组件只承载输入、布局或面板生命周期；对应地图能力由宿主领域 API 登记。
 - `surface:shared:ui-key-value-grid`：纯展示或布局组件，没有独立交互事件
 - `surface:shared:ui-layer-toggle-button`：共享组件只承载输入、布局或面板生命周期；对应地图能力由宿主领域 API 登记。
 - `surface:shared:ui-metric-grid`：纯展示或布局组件，没有独立交互事件
@@ -111,5 +125,5 @@
 - `surface:shared:ui-state-banner`：共享组件只承载输入、布局或面板生命周期；对应地图能力由宿主领域 API 登记。
 - `surface:shared:ui-switch-field`：共享组件只承载输入、布局或面板生命周期；对应地图能力由宿主领域 API 登记。
 - `surface:shared:ui-tabs`：共享组件只承载输入、布局或面板生命周期；对应地图能力由宿主领域 API 登记。
-- `surface:shared:ui-text-edit-field`：共享组件只承载输入、布局或面板生命周期；对应地图能力由宿主领域 API 登记。
 - `surface:shared:ui-tree-display-panel`：共享组件只承载输入、布局或面板生命周期；对应地图能力由宿主领域 API 登记。
+- `surface:shared:ui-window-toggle`：共享组件只承载输入、布局或面板生命周期；对应地图能力由宿主领域 API 登记。

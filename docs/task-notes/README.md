@@ -230,6 +230,29 @@
 - `emblems-coa-plan.md`：纹章与 Coat of Arms 远期资料；用户已明确短期不深化，不得自动入队。
 - `task-326-place-analysis-stage-design.md`：权威任务第 326 项的地点解析、行政代表点、距离 / 方位口径与三阶段交付冻结稿。
 
+## 地图架构、验收及历史设计
+
+- [第 386～397 项统一验收证据](./batch-386-397-acceptance.md)
+- [第 324 项地图模板分阶段设计](./task-324-map-template-stage-design.md)
+- [第 341 项：Worker adoption 生命周期](./task-341-worker-adoption-lifecycle.md)
+- [第 342 项：GPU surface 资源 owner 原子绑定](./task-342-gpu-surface-owner.md)
+- [第 348 项精简阶段交接](./task-348-regeneration-save-repair.md)
+- [第 349-10e 阶段：经济、外交与军事核心切片](./task-349-economy-diplomacy-military-core-slice.md)
+- [第 349-10d 阶段：地貌、网络与资源核心切片](./task-349-features-networks-resources-core-slice.md)
+- [第 349-10a 阶段：基础域核心协议切片](./task-349-foundation-core-slice.md)
+- [第 349-10c 阶段：城镇、地区、标签与测量核心切片](./task-349-settlements-zones-annotations-core-slice.md)
+- [第 349-10c0 阶段：共享 Worker result ownership](./task-349-shared-worker-result-ownership.md)
+- [第 349-10b 阶段：社会与行政核心协议切片](./task-349-society-politics-core-slice.md)
+- [第 349-10f 阶段：整图 profile 核心切片](./task-349-whole-map-profile-core-slice.md)
+- [第 358 项：真实存档三项失效复盘与修复](./task-358-real-archive-regression.md)
+- [第 396 项：面板精简清单](./task-396-panel-refinement.md)
+- [第 397 项：本批大文件边界复核](./task-397-file-boundaries.md)
+- [第 398 项：编辑面板羊皮纸质感](./task-398-parchment-panels.md)
+- [第 426 项：精细画笔与随图保存](./task-426-brush-radius-save.md)
+- [十万格存档的逐国国名排布对照](./task-437-country-label-audit.md)
+- [韩国旧档与最后一格领土的画笔实测](./task-438-last-state-cell.md)
+- [第 496 项评审方案：全项目状态管理与 Canvas 差分更新](./task-496-reactive-map-state-proposal.md)
+
 ## 维护规则
 
 - 临时日志不放在本目录，写入 `docs/local-logs/`。

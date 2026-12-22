@@ -243,17 +243,21 @@ try {
       addFactLedger(recipe, "health-check", before.revision, "health=0；summary/runtime 可读");
 
       const originalLayers = unwrap(api.layers.get(), "layers.get");
+      for (const method of ["setViewMode", "setVisible", "setTheme", "setShowOceanHeight", "setSmoothCellBorders", "setMaxCityLabels"]) {
+        const description = unwrap(api.info.describe(`layers.${method}`), method);
+        if (!description.metadata.async) throw new Error(`layers.${method} 必须声明异步执行`);
+      }
       const themes = unwrap(api.layers.listThemes(), "layers.listThemes");
       const themeRows = Array.isArray(themes) ? themes : themes.themes || themes.items || [];
       const originalTheme = originalLayers.themeId || originalLayers.theme || originalLayers.visualTheme || themes.current;
       const selectedTheme = themeRows.find(theme => (theme.id || theme.value) !== originalTheme);
       const selectedThemeId = selectedTheme?.id || selectedTheme?.value || themeRows[0]?.id || themeRows[0]?.value;
       if (!selectedThemeId) throw new Error(`发布链没有可用主题：${JSON.stringify(themes)}`);
-      unwrap(api.layers.setViewMode("states"), "layers.setViewMode");
+      unwrap(await api.layers.setViewMode("states"), "layers.setViewMode");
       const visibilityEntry = Object.entries(originalLayers.visibility || originalLayers.visible || originalLayers.layers || {})
         .find(([, value]) => typeof value === "boolean");
-      if (visibilityEntry) unwrap(api.layers.setVisible(visibilityEntry[0], !visibilityEntry[1]), "layers.setVisible");
-      unwrap(api.layers.setTheme(selectedThemeId), "layers.setTheme");
+      if (visibilityEntry) unwrap(await api.layers.setVisible(visibilityEntry[0], !visibilityEntry[1]), "layers.setVisible");
+      unwrap(await api.layers.setTheme(selectedThemeId), "layers.setTheme");
       assertDisplayOnly(before, "发布显示设置");
       addFactLedger(recipe, "layers-and-themes", before.revision, `主题 ${selectedThemeId} 已应用`);
 
@@ -274,11 +278,11 @@ try {
       for (const method of methods) unwrap(api.info.describe(method), `info.describe.publish.${method}`);
       addFactLedger(recipe, "gameplay-documentation", before.revision, "10 配方、43 步、全部方法说明可读");
 
-      if (visibilityEntry) unwrap(api.layers.setVisible(visibilityEntry[0], visibilityEntry[1]), "layers.restoreVisible");
+      if (visibilityEntry) unwrap(await api.layers.setVisible(visibilityEntry[0], visibilityEntry[1]), "layers.restoreVisible");
       if (originalLayers.viewMode || originalLayers.colorMode) {
-        unwrap(api.layers.setViewMode(originalLayers.viewMode || originalLayers.colorMode), "layers.restoreViewMode");
+        unwrap(await api.layers.setViewMode(originalLayers.viewMode || originalLayers.colorMode), "layers.restoreViewMode");
       }
-      if (originalTheme) unwrap(api.layers.setTheme(originalTheme), "layers.restoreTheme");
+      if (originalTheme) unwrap(await api.layers.setTheme(originalTheme), "layers.restoreTheme");
       assertDisplayOnly(before, "发布显示恢复");
       const restoredLayers = unwrap(api.layers.get(), "layers.get.restored");
       if (restoredLayers.colorMode !== originalLayers.colorMode

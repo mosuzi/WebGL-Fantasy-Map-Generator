@@ -8,7 +8,6 @@ const currentPlanPath = path.join(root, "docs", "current-plan.md");
 const archiveDir = path.join(root, "docs", "task-archives");
 const checkOnly = process.argv.includes("--check");
 const dateArg = process.argv.find(argument => argument.startsWith("--date="))?.slice(7) ?? "";
-const statusDate = dateArg || new Intl.DateTimeFormat("en-CA", {timeZone: "Asia/Shanghai"}).format(new Date());
 
 const historicalPartitions = [
   {
@@ -111,14 +110,11 @@ ${tasks.map(task => task.archiveBlock || task.block).join("\n\n")}
 `;
 }
 
-function renderIndex(partitionsWithTasks, activeTasks) {
+function renderIndex(partitionsWithTasks) {
   const rows = partitionsWithTasks
     .filter(({tasks}) => tasks.length)
     .map(({partition, tasks}) => `| ${partition.file.slice(0, 10)} 至 ${partition.file.slice(14, 24)} | ${partition.range} | ${tasks.length} | [查看](./${partition.file}) |`)
     .join("\n");
-  const active = activeTasks.length
-    ? activeTasks.map(task => `第 ${task.number} 项（${task.status}）`).join("、")
-    : "无";
   return `# 权威任务归档索引
 
 已完成的权威任务按时间分卷保存在本目录；[当前开发计划](../current-plan.md) 只保留未完成或暂缓任务。接手执行时先读当前计划，需要追溯决策时再按日期或编号进入归档。
@@ -129,7 +125,7 @@ function renderIndex(partitionsWithTasks, activeTasks) {
 |---|---|---:|---|
 ${rows}
 
-当前未归档任务：${active}。
+当前未归档任务及执行状态见 [当前开发计划](../current-plan.md)；本索引不维护另一份活动清单。
 
 ## 查找方式
 
@@ -154,45 +150,18 @@ node .\\tools\\archive-authoritative-tasks.mjs --check
 `;
 }
 
-function renderCurrentPlan(activeTasks, apiBaseline) {
-  const activeSummary = activeTasks.map(task => `第 ${task.number} 项`).join("、") || "无";
-  const activeOrder = activeTasks.map(task => task.number).join(" → ") || "空";
-  const activeBoundary = activeTasks.length
-    ? `${activeTasks.map(task => `第 ${task.number} 项保持其条目所列授权边界`).join("；")}。`
-    : "当前没有可执行或暂缓的权威任务。";
-  return `# 当前开发计划
-
-本文件是唯一权威任务清单，只保留未完成、进行中或暂缓的任务。已完成任务按时间分卷移入 [权威任务归档](./task-archives/README.md)，不得从 README、开发日志、专题文档或归档中的“下一步”自行恢复为当前任务。
-
-## 当前状态
-
-> **执行门禁（${statusDate}）**：当前未归档任务为${activeSummary}。${activeBoundary}当前固定顺序为 \`${activeOrder}\`。第 53 项已移除，第 278 项已由第 279 项取代，其余既有完成状态见归档索引。
-
-${apiBaseline}
-
-## 权威任务清单
-
-${activeTasks.map(task => task.block).join("\n\n")}
-
-## 执行与归档规则
-
-- 已批准的编号任务视为封闭范围；达到最小验收后立即转向下一项，不扩展完成标准。
-- 新功能先登记权威任务，再实施并同步开发日志与接手说明。
-- 任务完成后按完成日期移入 docs/task-archives/ 对应时间卷，当前文件不保留完成正文。
-- 归档默认按每月四个时间片切分，跨月必须新建文件；单卷过大时可继续细分。
-- 历史检索、分卷索引和检查命令见 [权威任务归档索引](./task-archives/README.md)。
-`;
+function renderCurrentPlan(markdown, activeTasks) {
+  const list = /(^## 权威任务清单[ \t]*\n)[\s\S]*?(?=^## |(?![\s\S]))/m;
+  const normalized = markdown.replaceAll("\r\n", "\n");
+  if (!list.test(normalized)) throw new Error("当前计划缺少权威任务清单，拒绝归档");
+  return normalized.replace(list, (_, header) => header + "\n" + activeTasks.map(task => task.block).join("\n\n") + "\n\n");
 }
 
 const currentMarkdown = fs.readFileSync(currentPlanPath, "utf8");
 const currentTasks = parseTaskBlocks(currentMarkdown, "docs/current-plan.md");
-const activeTasks = currentTasks.filter(isActive).sort((left, right) => left.number - right.number);
+const activeTasks = currentTasks.filter(isActive);
 const completedTasks = currentTasks.filter(task => !isActive(task));
-const apiBaseline = currentMarkdown
-  .replaceAll("\r\n", "\n")
-  .split("\n")
-  .find(line => line.startsWith("当前 API 基线为："));
-if (!apiBaseline) throw new Error("当前计划缺少 API 基线，拒绝归档");
+const nextPlan = renderCurrentPlan(currentMarkdown, activeTasks);
 
 const partitionMap = new Map();
 for (const partition of historicalPartitions) partitionMap.set(partition.file, {partition, tasks: readTasks(path.join(archiveDir, partition.file))});
@@ -237,8 +206,8 @@ if (!checkOnly) {
   for (const {partition, tasks} of partitionsWithTasks) {
     fs.writeFileSync(path.join(archiveDir, partition.file), renderArchive(partition, tasks), "utf8");
   }
-  fs.writeFileSync(path.join(archiveDir, "README.md"), renderIndex(partitionsWithTasks, activeTasks), "utf8");
-  fs.writeFileSync(currentPlanPath, renderCurrentPlan(activeTasks, apiBaseline), "utf8");
+  fs.writeFileSync(path.join(archiveDir, "README.md"), renderIndex(partitionsWithTasks), "utf8");
+  fs.writeFileSync(currentPlanPath, nextPlan, "utf8");
 }
 
 console.log(JSON.stringify({
