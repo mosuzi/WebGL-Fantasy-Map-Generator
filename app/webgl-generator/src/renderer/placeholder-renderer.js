@@ -1749,11 +1749,12 @@ export class PlaceholderMapRenderer {
   }
 
   refreshEditedPaletteSurface(mode, affected = [], {draw = true, binding = null} = {}) {
-    if (!this.canPresentGpuResidentColorMode(this.colorMode)) return false;
+    // 宣战只改变国家之间的关系。其它视图沿用当前地表，切入外交视图时再按主体取色。
+    const otherView = mode === "diplomacy" && this.colorMode !== mode;
+    if (!otherView && !this.canPresentGpuResidentColorMode(this.colorMode)) return false;
     if (this.colorMode === mode && this.viewOptions.smoothCellBorders !== false && shouldDrawShoreVisualBands(mode)) {
-      const field = mode === "states" ? "state" : mode === "provinces" ? "province" : null;
-      const kind = mode === "states" ? "state" : "province";
-      const ids = new Set(affected.filter(item => item.kind === kind).map(item => Number(item.id)));
+      const field = mode === "states" || mode === "diplomacy" ? "state" : mode === "provinces" ? "province" : null;
+      const ids = new Set(affected.filter(item => item.kind === field).map(item => Number(item.id)));
       if (!field || !ids.size) return false;
       const cells = new Set();
       for (const ranges of Object.values(this.shoreSurfaceCellRanges || {})) {
@@ -2751,7 +2752,8 @@ export class PlaceholderMapRenderer {
     const items = new Map(this.militaryIconItems.map(item => [item.id, item]));
     if (items.size !== sources.length || sources.some(source => !items.has(source.id))) return false;
     const end = this.militaryIconItems.at(-1)?.node.nextSibling;
-    this.militaryIconItems = sources.map(source => {
+    // 领土变更会在下一帧排版，期间覆盖层仍绑定这份名册数组。
+    sources.forEach((source, index) => {
       const item = items.get(source.id);
       if (item.iconVariant !== source.iconVariant) {
         item.node.classList.replace(`military-map-icon--${item.iconVariant}`, `military-map-icon--${source.iconVariant}`);
@@ -2764,7 +2766,7 @@ export class PlaceholderMapRenderer {
         item.node.setAttribute("aria-label", source.tooltip);
         setDynamicCanvasTextContent(item.node.querySelector(".military-map-icon-count"), "military-count", formatMilitaryTroops(source.troops, this.unitPreferences));
       }
-      return Object.assign(item, source);
+      this.militaryIconItems[index] = Object.assign(item, source);
     });
     // 兵力决定碰撞优先级和同位置标牌的拾取顺序。
     let next = end;

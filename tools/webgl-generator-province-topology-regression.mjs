@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import {API_METHODS, CONFIRM_REQUIRED_METHODS} from "../app/webgl-generator/src/runtime/api-contract.js";
 import {buildApiMethodDescriptionRegistry} from "../app/webgl-generator/src/runtime/api-schema-registry.js";
 import {EditHistory} from "../app/webgl-generator/src/runtime/edit-history.js";
+import {createCommandMapReplicaPatch} from "../app/webgl-generator/src/runtime/map-replica-command-patch.js";
+import {computeCanonicalMapReplicaChecksum} from "../app/webgl-generator/src/runtime/map-replica-checksum.js";
+import {applyMapReplicaPatch} from "../app/webgl-generator/src/runtime/map-replica-journal.js";
 import {
   createMergeProvincesCommand,
   createSplitProvinceCommand,
@@ -23,8 +26,22 @@ assert.deepEqual(mergeInspection.normalizedInput.provinceIds, [1, 2]);
 assert.equal(mergeInspection.capitalCityId, 1, "默认必须保留目标省有效旧省会");
 const targetCustom = structuredClone(mergeMap.politics.provinces[1].custom);
 const mergeHistory = new EditHistory();
+const replica = structuredClone(mergeMap);
+const original = structuredClone(mergeMap);
+const previous = Array.from(mergeMap.grid.cells.province);
 const mergeCommand = createMergeProvincesCommand(mergeInspection.normalizedInput, {timestamp: "2026-07-29T00:00:00.000Z"});
 mergeHistory.execute(mergeCommand, {map: mergeMap});
+assert.deepEqual(mergeCommand.effects.brushProvinceIds, [1, 2]);
+assert.deepEqual(mergeCommand.effects.changedGridCells, previous.flatMap((id, i) => id === 2 ? [i] : []));
+async function verifyMergeReplica(baseRevision) {
+  const baseChecksum = await computeCanonicalMapReplicaChecksum(replica, {revision: baseRevision});
+  const patch = await createCommandMapReplicaPatch({map: mergeMap, command: mergeCommand,
+    mapIdentity: "merge", baseRevision, targetRevision: baseRevision + 1, baseChecksum});
+  assert.ok(!patch.writes.some(write => write.path.endsWith(".cells.state")), "合并不应更新国家归属列");
+  applyMapReplicaPatch(replica, patch);
+  assert.deepEqual(replica, mergeMap);
+}
+await verifyMergeReplica(0);
 assert.equal(mergeHistory.getStats().undo, 1);
 assert.deepEqual(Array.from(mergeMap.pack.cells.province.slice(0, 6)), [1, 1, 1, 1, 1, 1]);
 assert.deepEqual(Array.from(mergeMap.grid.cells.province.slice(0, 3)), [1, 1, 1]);
@@ -39,8 +56,11 @@ assertMirror(mergeMap, "provinces", [1, 2, 3]);
 assertMirror(mergeMap, "states", [1]);
 const mergeAfter = snapshot(mergeMap);
 mergeHistory.undo({map: mergeMap});
+await verifyMergeReplica(1);
+assert.deepEqual(mergeMap, original, "撤销应保持旧图缺失字段的原状");
 assert.equal(snapshot(mergeMap), mergeBefore);
 mergeHistory.redo({map: mergeMap});
+await verifyMergeReplica(2);
 assert.equal(snapshot(mergeMap), mergeAfter);
 
 const explicitMergeMap = createFixture();

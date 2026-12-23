@@ -146,7 +146,7 @@ export function createEditRefreshScheduler({state, documentRef, updateRuntimePan
       if (effects.derived.includes("labels") && typeof state.renderer.refreshLabels === "function") {
         const map = state.map;
         const politicalLabelsOnly = stateNameOnly || sourceEffects?.scopedNameLabels === true
-          || politicalPatch && (!effects.derived.includes("point-layers") || sourceEffects?.brushCityIds?.length > 0);
+          || politicalPatch && preparePoliticalLabels(state.renderer, effects, sourceEffects);
         const nextOptions = {
           ...labelRefreshOptions(effects),
           positionTarget: sourceEffects?.labelPositionTarget,
@@ -346,7 +346,7 @@ export function createEditRefreshScheduler({state, documentRef, updateRuntimePan
       }
       if (effects.derived.includes("labels") && typeof state.renderer.refreshLabels === "function") {
         const politicalLabelsOnly = stateNameOnly || sourceEffects?.scopedNameLabels === true
-          || politicalPatch && (!effects.derived.includes("point-layers") || sourceEffects?.brushCityIds?.length > 0);
+          || politicalPatch && preparePoliticalLabels(state.renderer, effects, sourceEffects);
         await runStep(() => {
           if (pendingLabelRefresh?.map === state.map) {
             pendingLabelRefresh = null;
@@ -384,6 +384,12 @@ function cityPointOptions(effects) {
   return effects.derived.includes("city-local-edit")
     ? {cityIds: effects.affected.filter(item => item.kind === "city").map(item => Number(item.id)),
       populationMaximum: effects.derived.includes("population-maximum")} : {};
+}
+
+function preparePoliticalLabels(renderer, effects, source) {
+  // 驻军撤离时复用原有军团节点。灭国等导致名册身份变化时仍回退到完整布局。
+  if (source.refreshMilitaryRoster) return renderer.refreshMilitaryRoster?.() === true;
+  return !effects.derived.includes("point-layers") || source.brushCityIds?.length > 0;
 }
 
 function labelRefreshOptions(effects) {
@@ -425,6 +431,7 @@ function normalizeChangedGridCells(values) {
 }
 
 function editedColorPaletteMode(derived) {
+  if (derived.includes("diplomacy-color")) return "diplomacy";
   if (derived.includes("state-color")) return "states";
   if (derived.includes("province-color")) return "provinces";
   if (derived.includes("culture-color")) return "cultures";

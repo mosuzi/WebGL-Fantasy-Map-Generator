@@ -31,9 +31,9 @@ S 为本轮讨论编号，不预占权威编号。源码依据、与已批准项
 
 可执行赔款和交战预测模型未恢复；制造约束及动态结算以本次最新批注为准。此前撤回记录保留历史语义，不再用旧静态边界拒绝讨论 D-02 / D-03，也不视为模型已获批实施。
 
-## 2026-12-23 其它配方操作的延迟
+## 2026-12-23 议和耗时复查
 
-第 517 项在隔离 Chrome 运行 `regress:planner-recipes-browser`。目标 8000 格、continents，`planner-war-browser` 的宣战耗时 342ms，`planner-administration-browser` 的整省转移和合并省份分别耗时 1197ms 和 950ms。三次调用均执行成功，仍需分别定位延迟。计时从调用到返回，已排除前后整图快照。与[单格割让及补齐归属](docs/development-logs/2026-12-22-to-end.md#2026-12-23-旧图单位与连续领土编辑)分开记录。
+第 518 项以隔离 Chrome 运行 `regress:planner-recipes-browser`，`planner-war-browser`、目标 8000 格、continents。在宣战、调动、战斗和征服后调用 `edit.diplomacy.makePeace` 成功，本轮从调用到返回耗时 227ms，第 517 项同种子实测 113ms。两轮差异较大，尚未做分段归因。已处理的三项延迟见[第 518 项记录](docs/development-logs/2026-12-22-to-end.md#2026-12-23-整省转移合并省份和宣战延迟)。
 
 ## 2026-12-01 其它删除入口的确认与性能
 

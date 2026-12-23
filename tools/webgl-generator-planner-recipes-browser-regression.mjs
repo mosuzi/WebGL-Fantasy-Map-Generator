@@ -33,7 +33,7 @@ try {
 
   await page.goto(`http://${host}:${port}?healthClear=1`, {waitUntil: "domcontentloaded"});
   await waitForApiReady(page, timeoutMs);
-  const report = await page.evaluate(async largeTerritory => {
+  const report = await page.evaluate(async ({largeTerritory, largeProvinceWar}) => {
     const api = window.webglGeneratorApi;
     const app = window.__webglGeneratorApp;
     const summaries = unwrap(api.planner.listRecipes(), "planner.listRecipes");
@@ -50,6 +50,12 @@ try {
     ]))].sort();
     for (const method of methods) unwrap(api.info.describe(method), `info.describe.${method}`);
     const ledger = [];
+    if (largeProvinceWar) {
+      const administration = await verifyAdministration();
+      const war = await verifyWar();
+      const health = unwrap(api.info.healthEvents({severity: "error", limit: 200}), "info.healthEvents");
+      return {administration, war, ledger, health, healthErrors: health.total, glError: app.renderer.gl.getError()};
+    }
     const colonization = await verifyColonization();
     if (largeTerritory) {
       const health = unwrap(api.info.healthEvents({severity: "error", limit: 200}), "info.healthEvents");
@@ -160,15 +166,28 @@ try {
     }
 
     async function verifyWar() {
-      await generateFreshMap("planner-war-browser");
+      await generateFreshMap("planner-war-browser", largeProvinceWar ? 100000 : 8000);
       const setup = findBattleSetup();
+      if (largeProvinceWar) {
+        unwrap(api.selection.select({kind: "state", id: setup.attacker.stateId}), "selection.select.attacker");
+        unwrap(await api.layers.setViewMode("diplomacy"), "layers.setViewMode.diplomacy");
+        await nextTwoFrames();
+        if (app.renderer.viewOptions.diplomacySubjectId !== setup.attacker.stateId) throw new Error("外交视图未选中进攻国");
+      }
       const declaration = await commitRule({
         recipe: "scenario.invasion-and-annexation",
         step: "declare-war",
         inspection: setup.declaration,
         execute: options => api.edit.diplomacy.declareWar(setup.declaration.normalizedInput, options),
         success: () => relation(setup.attacker.stateId, setup.defender.stateId) === "Enemy"
+          && relation(setup.defender.stateId, setup.attacker.stateId) === "Enemy"
       });
+      if (largeProvinceWar) {
+        const offset = (setup.defender.stateId + 1) * 4;
+        const rgb = app.renderer.cellAttributeStore.snapshot.palettes.diplomacy.slice(offset, offset + 3);
+        if (app.renderer.colorMode !== "diplomacy" || rgb.join() !== "214,66,58") throw new Error("外交视图未显示敌对关系色，实际为 " + rgb.join());
+        return {declaration, cells: app.map.grid.cells.i.length};
+      }
       const attackerMove = await moveRegiment(setup.attacker, setup.attackerCell, "move-station-attacker");
       const defenderMove = await moveRegiment(setup.defender, setup.defenderCell, "move-station-defender");
       const territoryBeforeBattle = territoryDigest();
@@ -218,7 +237,7 @@ try {
     }
 
     async function verifyAdministration() {
-      await generateFreshMap("planner-administration-browser");
+      await generateFreshMap("planner-administration-browser", largeProvinceWar ? 100000 : 8000);
       const transferInspection = findProvinceTransferInspection();
       const staleMerge = findMergeInspection();
       const beforeTransferMap = transactionSnapshot().map;
@@ -258,7 +277,7 @@ try {
           .filter(id => id !== mergeInspection.normalizedInput.targetProvinceId)
           .every(id => !activeProvince(id))
       });
-      return {transfer, staleRejection: rejected.error.code, priorCommitPreserved: true, merge};
+      return {transfer, staleRejection: rejected.error.code, priorCommitPreserved: true, merge, cells: app.map.grid.cells.i.length};
     }
 
     async function verifyPublication() {
@@ -338,13 +357,17 @@ try {
         heightmapTemplate: "continents"
       }), `generate.newMap.${seed}`);
       app.editHistory.clear();
+      if (largeProvinceWar && app.map.grid.cells.i.length < 99000) throw new Error("省份与宣战用图未达十万格规模");
       await nextTwoFrames();
       clearHealth();
     }
 
     async function commitRule({recipe, step, inspection, execute, success}) {
       assertInspection(inspection, `${recipe}.${step}`, true);
-      const measure = recipe === "scenario.colonize-region";
+      const provinceEdit = step === "transfer-province" || step === "merge-provinces";
+      const measure = recipe === "scenario.colonize-region" || provinceEdit || step === "declare-war";
+      const r = app.renderer;
+      const previousLabels = r.lastLabelRefreshProfile;
       const before = transactionSnapshot(inspection.normalizedInput.gridCellIds);
       if (measure) await nextTwoFrames();
       const tasks = [];
@@ -353,6 +376,14 @@ try {
       const start = performance.now();
       const result = unwrap(await execute(executionOptions(inspection, true)), `${recipe}.${step}`);
       const durationMs = Math.round(performance.now() - start);
+      if (provinceEdit) {
+        if (r.overlayResourceBinding?.militaryIconItems !== r.militaryIconItems) throw new Error("撤军后首帧军团标牌引用已失效");
+        const deadline = performance.now() + 15000;
+        while (!r.politicalBrushLastError && performance.now() < deadline
+          && (r.politicalBrushRequest !== r.politicalBrushAppliedRequest || r.lastLabelRefreshProfile === previousLabels)) await nextTwoFrames();
+        if (!r.politicalBrushRequest || r.politicalBrushRequest !== r.politicalBrushAppliedRequest || r.politicalBrushLastError
+          || r.lastLabelRefreshProfile === previousLabels || !r.lastLabelRefreshProfile?.politicalOnly) throw new Error(step + " 局部边界与标签未更新");
+      }
       if (measure) {
         await nextTwoFrames();
         tasks.push(...observer.takeRecords());
@@ -361,6 +392,7 @@ try {
       const longTasksMs = tasks.map(task => task.duration);
       if (measure && Math.max(durationMs, ...longTasksMs) > 200) throw new Error(step + " 超过 200ms，" + JSON.stringify({durationMs, longTasksMs}));
       if (result.executed !== true) throw new Error(`${recipe}.${step} 没有执行`);
+      if (provinceEdit) checkProvinceProjection(result.result);
       const after = transactionSnapshot(inspection.normalizedInput.gridCellIds);
       assertSingleCommit(before, after, `${recipe}.${step}`);
       if (success && !success(result)) throw new Error(`${recipe}.${step} 成功事实不成立`);
@@ -379,6 +411,31 @@ try {
       };
       ledger.push(item);
       return item;
+    }
+
+    function checkProvinceProjection({gridCells, packCells}) {
+      const {map, renderer} = app;
+      const cells = map.grid.cells;
+      const ids = renderer.cellAttributeStore.snapshot.identities;
+      if (!gridCells.length || !packCells.length) throw new Error("没有命中省份辖区");
+      for (const cell of gridCells) {
+        if (ids[cell * 4] !== cells.state[cell] + 1 || ids[cell * 4 + 1] !== cells.province[cell] + 1) throw new Error("省份归属渲染不同步");
+      }
+      const cell = gridCells[0];
+      const [x, y] = map.grid.points[cells.p[cell]];
+      const pick = unwrap(api.cells.getAtPoint({coordinateSpace: "world", x, y}), "cells.getAtPoint");
+      if (pick.cell?.ownership.stateId !== cells.state[cell] || pick.cell.ownership.provinceId !== cells.province[cell]) throw new Error("省份拾取不同步");
+      const members = new Set(packCells);
+      const cities = new Map(map.settlements.cities.filter(city => city && members.has(city.packCell)).map(city => [city.id, city]));
+      for (const bucket of renderer.objectPickingIndex.buckets.values()) {
+        for (const entry of bucket.cities) {
+          const city = cities.get(entry.id);
+          if (!city) continue;
+          if (entry.state !== city.state || entry.province !== city.province || entry.provincial !== city.provincial) throw new Error("城市拾取归属已过期");
+          cities.delete(city.id);
+        }
+      }
+      if (cities.size) throw new Error("省内城市拾取缺失");
     }
 
     async function commitCellCreate({recipe, step, inspection, execute}) {
@@ -648,7 +705,9 @@ try {
 
     function transactionSnapshot(gridCellIds) {
       return {
-        map: largeTerritory
+        map: largeProvinceWar
+          ? JSON.stringify([app.map.politics.provinces, app.map.diplomacy, app.map.military.campaigns])
+          : largeTerritory
           ? JSON.stringify(gridCellIds.map(id => [app.map.grid.cells.state[id], app.map.grid.cells.province[id]]))
           : JSON.stringify(app.map),
         history: app.editHistory.getStats(),
@@ -728,7 +787,7 @@ try {
       }
       return publicResult.data;
     }
-  }, process.argv.includes("--territory-100k"));
+  }, {largeTerritory: process.argv.includes("--territory-100k"), largeProvinceWar: process.argv.includes("--province-war-100k")});
 
   const healthPerformanceSignals = consoleErrors.filter(message =>
     /^\[FMG health\] (main-thread-long-task|render-frame-gap|input-handler-stall)\b/.test(message)

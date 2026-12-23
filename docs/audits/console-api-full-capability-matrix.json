@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sourceDigest": "872a0f715290f0764409056042be244ae459b1906c7558b68ef2a87e256c47f5",
+  "sourceDigest": "e724984c59db1d13c6e7c78752780b36ac3f102ac8dbb9c0d84d27863701a7d0",
   "sourceRoots": [
     "app/webgl-generator/index.html",
     "app/webgl-generator/src/**/*.{js,vue}",

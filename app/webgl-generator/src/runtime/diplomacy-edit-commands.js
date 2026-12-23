@@ -159,9 +159,16 @@ function createDiplomacyRuleCommand(actionId, input, options) {
   let frozenPlan = null;
   let snapshot = null;
   let result = null;
+  const declaring = actionId === DIPLOMACY_RULE_ACTION.DECLARE_WAR;
   return {
     label: options.label || diplomacyRuleLabel(actionId),
     domain: "diplomacy-rule",
+    ...(declaring ? {
+      getReplicaFields: () => [
+        "politics.states", "pack.states", "diplomacy", "pack.diplomacy",
+        "military", "pack.military", "zones", "pack.zones", "summary"
+      ]
+    } : {}),
     effects: {
       ...DIPLOMACY_EFFECTS,
       affected: systemAffected("diplomacy-rule")
@@ -174,8 +181,12 @@ function createDiplomacyRuleCommand(actionId, input, options) {
       snapshot ??= snapshotDiplomacyRule(map);
       try {
         prepareDiplomacyRuleMap(map);
-        if (actionId === DIPLOMACY_RULE_ACTION.DECLARE_WAR) result = applyDeclareWar(map, frozenPlan, options);
-        else if (actionId === DIPLOMACY_RULE_ACTION.MAKE_PEACE) result = applyMakePeace(map, frozenPlan, options);
+        if (declaring) {
+          result = applyDeclareWar(map, frozenPlan, options);
+          this.effects.pointsOnlyPicking = true;
+          this.effects.derived = [...DIPLOMACY_EFFECTS.derived, "diplomacy-color"];
+          if (result.reconciliation.removedWarzones) this.effects.derived.push("zone-texture");
+        } else if (actionId === DIPLOMACY_RULE_ACTION.MAKE_PEACE) result = applyMakePeace(map, frozenPlan, options);
         else result = applyOverlordChange(map, frozenPlan, options);
         options.refreshSummary?.(map);
         this.effects.affected = systemAffected("diplomacy-rule", frozenPlan.affected);

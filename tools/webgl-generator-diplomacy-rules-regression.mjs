@@ -10,6 +10,9 @@ import {
   inspectOverlordChange
 } from "../app/webgl-generator/src/runtime/diplomacy-edit-commands.js";
 import {EditHistory} from "../app/webgl-generator/src/runtime/edit-history.js";
+import {createCommandMapReplicaPatch} from "../app/webgl-generator/src/runtime/map-replica-command-patch.js";
+import {computeCanonicalMapReplicaChecksum} from "../app/webgl-generator/src/runtime/map-replica-checksum.js";
+import {applyMapReplicaPatch} from "../app/webgl-generator/src/runtime/map-replica-journal.js";
 
 const warMap = createFixture();
 const rejectedMap = createFixture();
@@ -27,12 +30,22 @@ const warInspection = inspectDeclareWar(warMap, {attackerStateId: 1, defenderSta
 assert.equal(warInspection.allowed, true);
 assert.equal(warInspection.requiresConfirm, true);
 const warHistory = new EditHistory();
-warHistory.execute(createDeclareWarCommand(warInspection.normalizedInput, {
+const warReplica = structuredClone(warMap);
+const warCommand = warHistory.execute(createDeclareWarCommand(warInspection.normalizedInput, {
   refreshSummary(map) {
     warSummaryRefreshes += 1;
     refreshTestSummary(map);
   }
 }), {map: warMap});
+assert.ok(warCommand.effects.derived.includes("diplomacy-color"));
+async function verifyWarReplica(baseRevision) {
+  const baseChecksum = await computeCanonicalMapReplicaChecksum(warReplica, {revision: baseRevision});
+  const patch = await createCommandMapReplicaPatch({map: warMap, command: warCommand, mapIdentity: "war",
+    baseRevision, targetRevision: baseRevision + 1, baseChecksum});
+  applyMapReplicaPatch(warReplica, patch);
+  assert.deepEqual(warReplica, warMap, "宣战的外交、战争上下文和摘要须同步");
+}
+await verifyWarReplica(0);
 assert.notEqual(warMap.summary.checksum, warBeforeChecksum, "外交事务执行后必须在命令内刷新摘要 checksum");
 assert.equal(warMap.pack.states[1].diplomacy[2], "Enemy");
 assert.equal(warMap.pack.states[2].diplomacy[1], "Enemy");
@@ -43,6 +56,7 @@ assertMirrors(warMap);
 const warAfter = snapshot(warMap);
 const warAfterChecksum = warMap.summary.checksum;
 warHistory.undo({map: warMap});
+await verifyWarReplica(1);
 assert.equal(snapshot(warMap), warBefore);
 assert.equal(warMap.summary.checksum, warBeforeChecksum, "撤销必须恢复执行前摘要 checksum");
 assert.equal(warMap.pack.diplomacy, warMap.diplomacy, "共享外交根对象撤销后必须保持同一引用");
@@ -50,6 +64,7 @@ assert.equal(warMap.diplomacy.chronicle, warMap.pack.states[0].diplomacy, "外�
 assert.equal(warMap.pack.military, warMap.military, "共享军事根对象撤销后必须保持同一引用");
 assert.equal(warMap.pack.zones, warMap.zones.zones, "共享区域数组撤销后必须保持同一引用");
 warHistory.redo({map: warMap});
+await verifyWarReplica(2);
 assert.equal(snapshot(warMap), warAfter);
 assert.equal(warMap.summary.checksum, warAfterChecksum, "重做必须重新计算出一致的摘要 checksum");
 assert.equal(warSummaryRefreshes, 2, "摘要刷新回调应在执行与重做时各调用一次");
