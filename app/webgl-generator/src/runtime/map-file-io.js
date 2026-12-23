@@ -210,7 +210,7 @@ export async function parseMapDocumentPayloadAsync(documentRef, payload, options
       return migrateMapDocument(document, options);
     }
   }
-  return parseMapDocumentPayload(documentRef, payload);
+  return (await parseMapDocumentPayloadWithAdoptionBytes(documentRef, payload, options)).document;
 }
 
 export async function parseMapDocumentFile(documentRef, file) {
@@ -310,6 +310,13 @@ function* mapDocumentMigrationStages(document, options) {
     && Number.isInteger(sourceVersion) && sourceVersion >= 1 && sourceVersion <= MAP_DOCUMENT_VERSION;
   const upgrade = {needed: true, sourceVersion, targetVersion: MAP_DOCUMENT_VERSION};
   if (eligibleForNotice && needsCompatibilityBackfill) options.onUpgrade?.(upgrade);
+  // v2 → v3 会填满默认单位，必须在这之前区分存档显式值与缺失项。
+  const display = document?.map?.display ?? document?.display;
+  const units = display?.units;
+  if (eligibleForNotice && options.fallbackUnits && (!units || hasIncompleteUnitPreferences(display))) {
+    const merged = normalizeUnitPreferences({...options.fallbackUnits, ...units});
+    document = {...document, map: {...document.map, display: {...display, units: merged}}};
+  }
   const identityPrepared = preparePersistedDocumentIdentityMigration(document);
   const versioned = migrateMapDocumentWithRegistry(identityPrepared, {
     targetVersion: MAP_DOCUMENT_VERSION,

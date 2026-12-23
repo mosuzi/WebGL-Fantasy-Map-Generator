@@ -33,7 +33,7 @@ try {
 
   await page.goto(`http://${host}:${port}?healthClear=1`, {waitUntil: "domcontentloaded"});
   await waitForApiReady(page, timeoutMs);
-  const report = await page.evaluate(async () => {
+  const report = await page.evaluate(async largeTerritory => {
     const api = window.webglGeneratorApi;
     const app = window.__webglGeneratorApp;
     const summaries = unwrap(api.planner.listRecipes(), "planner.listRecipes");
@@ -51,6 +51,10 @@ try {
     for (const method of methods) unwrap(api.info.describe(method), `info.describe.${method}`);
     const ledger = [];
     const colonization = await verifyColonization();
+    if (largeTerritory) {
+      const health = unwrap(api.info.healthEvents({severity: "error", limit: 200}), "info.healthEvents");
+      return {colonization, ledger, health, healthErrors: health.total, glError: app.renderer.gl.getError()};
+    }
     const war = await verifyWar();
     const administration = await verifyAdministration();
     const publication = await verifyPublication();
@@ -68,8 +72,28 @@ try {
     };
 
     async function verifyColonization() {
-      await generateFreshMap("planner-colonization-browser");
+      await generateFreshMap("planner-colonization-browser", largeTerritory ? 100000 : 8000);
       const setup = findCedeSetup("ensure");
+      const cells = app.map.grid.cells;
+      if (largeTerritory && cells.i.length < 99000) throw new Error("大图未达到目标规模");
+      const {gridCell, packCell} = setup;
+      const [x, y] = app.map.grid.points[cells.p[gridCell]];
+      async function checkOwnership() {
+        const r = app.renderer;
+        const deadline = performance.now() + 15000;
+        while (r.politicalBrushRequest !== r.politicalBrushAppliedRequest && !r.politicalBrushLastError && performance.now() < deadline) await nextTwoFrames();
+        if (!r.politicalBrushRequest || r.politicalBrushRequest !== r.politicalBrushAppliedRequest || r.politicalBrushLastError) {
+          throw new Error(r.politicalBrushLastError || "政治边界未完成局部更新");
+        }
+        const picked = unwrap(api.cells.getAtPoint({coordinateSpace: "world", x, y}), "cells.getAtPoint");
+        const ids = r.cellAttributeStore.snapshot.identities;
+        for (const [offset, key] of ["state", "province"].entries()) {
+          const id = cells[key][gridCell];
+          if (id !== app.map.pack.cells[key][packCell] || ids[gridCell * 4 + offset] !== id + 1 || picked.cell?.ownership[key + "Id"] !== id) {
+            throw new Error(key + " 归属、渲染属性和拾取不一致");
+          }
+        }
+      }
       const cede = await commitRule({
         recipe: "scenario.colonize-region",
         step: "transfer-territory",
@@ -78,6 +102,7 @@ try {
         success: () => Number(app.map.grid.cells.state?.[setup.gridCell]) === setup.targetStateId
       });
 
+      await checkOwnership();
       const ensureInspection = findEnsureAfterCede(setup);
       const ensure = await commitRule({
         recipe: "scenario.colonize-region",
@@ -87,6 +112,9 @@ try {
         success: () => Number(app.map.grid.cells.province?.[setup.gridCell]) === Number(ensureInspection.normalizedInput.provinceId)
       });
 
+      await checkOwnership();
+      if (largeTerritory) return {cells: cells.i.length, gridCell, packCell, cede, ensure};
+      await nextTwoFrames();
       const cityInspection = unwrap(api.edit.cities.inspectCreateAtCell({
         cell: {space: "grid", id: setup.gridCell}
       }), "edit.cities.inspectCreateAtCell");
@@ -98,6 +126,7 @@ try {
         execute: request => api.edit.cities.createAtCell(request)
       });
 
+      await nextTwoFrames();
       const routeEnd = findLandNeighbor(setup.packCell, setup.targetStateId);
       const spatial = unwrap(api.cells.inspectAction("routes.createPath", {
         path: [
@@ -301,11 +330,11 @@ try {
       };
     }
 
-    async function generateFreshMap(seed) {
+    async function generateFreshMap(seed, cellsTarget = 8000) {
       unwrap(await api.generate.newMap({
         confirm: true,
         seed,
-        cellsTarget: 8000,
+        cellsTarget,
         heightmapTemplate: "continents"
       }), `generate.newMap.${seed}`);
       app.editHistory.clear();
@@ -315,15 +344,31 @@ try {
 
     async function commitRule({recipe, step, inspection, execute, success}) {
       assertInspection(inspection, `${recipe}.${step}`, true);
-      const before = transactionSnapshot();
+      const measure = recipe === "scenario.colonize-region";
+      const before = transactionSnapshot(inspection.normalizedInput.gridCellIds);
+      if (measure) await nextTwoFrames();
+      const tasks = [];
+      const observer = measure && new PerformanceObserver(list => tasks.push(...list.getEntries()));
+      if (measure) observer.observe({type: "longtask"});
+      const start = performance.now();
       const result = unwrap(await execute(executionOptions(inspection, true)), `${recipe}.${step}`);
+      const durationMs = Math.round(performance.now() - start);
+      if (measure) {
+        await nextTwoFrames();
+        tasks.push(...observer.takeRecords());
+        observer.disconnect();
+      }
+      const longTasksMs = tasks.map(task => task.duration);
+      if (measure && Math.max(durationMs, ...longTasksMs) > 200) throw new Error(step + " 超过 200ms，" + JSON.stringify({durationMs, longTasksMs}));
       if (result.executed !== true) throw new Error(`${recipe}.${step} 没有执行`);
-      const after = transactionSnapshot();
+      const after = transactionSnapshot(inspection.normalizedInput.gridCellIds);
       assertSingleCommit(before, after, `${recipe}.${step}`);
       if (success && !success(result)) throw new Error(`${recipe}.${step} 成功事实不成立`);
       const item = {
         recipe,
         step,
+        durationMs,
+        ...(measure ? {longTasksMs} : {}),
         beforeRevision: before.revision,
         afterRevision: after.revision,
         inspectionToken: inspection.inspectionToken,
@@ -410,13 +455,17 @@ try {
 
     function findCedeSetup(provinceMode) {
       const cells = app.map.pack.cells;
+      const counts = new Map();
+      for (const cell of cells.i || []) {
+        if (cells.h[cell] >= 20) counts.set(cells.state[cell], (counts.get(cells.state[cell]) || 0) + 1);
+      }
       const cityCells = new Set((app.map.settlements?.cities || []).filter(Boolean).map(city => Number(city.packCell ?? city.cell)));
       const rejected = {};
       for (const packCell of cells.i || []) {
         if (Number(cells.h?.[packCell]) < 20 || cityCells.has(packCell)) continue;
         const sourceStateId = Number(cells.state?.[packCell]);
         const gridCell = Number(cells.g?.[packCell]);
-        if (!(sourceStateId > 0) || !(gridCell >= 0) || ownedPackCells(sourceStateId) < 2) continue;
+        if (!(sourceStateId > 0) || !(gridCell >= 0) || counts.get(sourceStateId) < 2) continue;
         for (const neighbor of cells.c?.[packCell] || []) {
           if (Number(cells.h?.[neighbor]) < 20) continue;
           const targetStateId = Number(cells.state?.[neighbor]);
@@ -590,12 +639,6 @@ try {
       return province && !province.removed ? province : null;
     }
 
-    function ownedPackCells(stateId) {
-      return (app.map.pack.cells.i || []).filter(cell =>
-        Number(app.map.pack.cells.h?.[cell]) >= 20 && Number(app.map.pack.cells.state?.[cell]) === stateId
-      ).length;
-    }
-
     function territoryDigest() {
       return JSON.stringify({
         grid: Array.from(app.map.grid.cells.state || []),
@@ -603,9 +646,11 @@ try {
       });
     }
 
-    function transactionSnapshot() {
+    function transactionSnapshot(gridCellIds) {
       return {
-        map: JSON.stringify(app.map),
+        map: largeTerritory
+          ? JSON.stringify(gridCellIds.map(id => [app.map.grid.cells.state[id], app.map.grid.cells.province[id]]))
+          : JSON.stringify(app.map),
         history: app.editHistory.getStats(),
         revision: app.mapRevision.getSnapshot()
       };
@@ -683,7 +728,7 @@ try {
       }
       return publicResult.data;
     }
-  });
+  }, process.argv.includes("--territory-100k"));
 
   const healthPerformanceSignals = consoleErrors.filter(message =>
     /^\[FMG health\] (main-thread-long-task|render-frame-gap|input-handler-stall)\b/.test(message)

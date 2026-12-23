@@ -6388,7 +6388,9 @@ async function parseMapDocumentViaWorker(state, documentRef, input, {operation =
   // 首屏已经由 surface / line 使用 Worker 内的 cell visual cache 完整生成；
   // 34MB 左右的编辑期三角缓存改为后续真正需要 surface 重建时再交接，避免阻塞存档进入可交互状态。
   const render = createWorkerRegenerationRenderRequest(state, "generation", renderBinding, [...INITIAL_MAP_IMPORT_RENDER_LAYERS]);
+  const fallbackUnits = normalizeUnitPreferences(readControlPreferences(documentRef).units);
   Object.assign(render, {
+    unitPreferences: fallbackUnits,
     cellVisualGeometryMode: "boundary-only",
     linePathTransferMode: "reuse-shore-vertices",
     lineResidentMode: "smooth-hard-pair",
@@ -6489,7 +6491,7 @@ async function parseMapDocumentViaWorker(state, documentRef, input, {operation =
     const canonicalDocumentPromise = useWorkerCanonicalHandoff ? null : Promise.race([inputsReceived, rendering]).then(async () => {
       const startedAt = currentLoadTraceTime(documentRef.defaultView || window);
       const payload = await unwrapPreparedMapImportInput(documentRef, canonicalInput);
-      const document = await parseMapDocumentPayloadAsync(documentRef, payload, {budgetMs: 4, yieldToMain: () => yieldMapHandoffDecode(documentRef)});
+      const document = await parseMapDocumentPayloadAsync(documentRef, payload, {fallbackUnits, budgetMs: 4, yieldToMain: () => yieldMapHandoffDecode(documentRef)});
       await applyMainThreadMapProjectionAsync(document.map, {yieldToMain: () => yieldMapHandoffDecode(documentRef), signal: operation?.signal});
       canonicalDecodeMs = roundLoadTraceMs(currentLoadTraceTime(documentRef.defaultView || window) - startedAt);
       return document;
@@ -6516,7 +6518,7 @@ async function parseMapDocumentViaWorker(state, documentRef, input, {operation =
     acceptPendingMapAdoptionWorkerResult(state, output, renderBinding);
     const handoffDecodeStartedAt = currentLoadTraceTime(documentRef.defaultView || window);
     const document = useWorkerCanonicalHandoff
-      ? await materializeMapAdoptionHandoff(output.handoff, {yieldToMain: () => yieldMapHandoffDecode(documentRef)})
+      ? await materializeMapAdoptionHandoff(output.handoff, {fallbackUnits, yieldToMain: () => yieldMapHandoffDecode(documentRef)})
       : externalCanonicalDocument;
     const handoffDecodeMs = useWorkerCanonicalHandoff
       ? roundLoadTraceMs(currentLoadTraceTime(documentRef.defaultView || window) - handoffDecodeStartedAt)

@@ -106,7 +106,7 @@ export async function materializeMapAdoptionHandoff(handoff, options = {}) {
       attachGeneratedCellColumns(document.map, handoff.cells);
       await attachGeneratedGeometry(document.map, handoff.geometry, yieldToMain);
     }
-    if (handoff.migrateOnMaterialize === true) document = migrateMapDocument(document);
+    if (handoff.migrateOnMaterialize === true) document = migrateMapDocument(document, {fallbackUnits: options.fallbackUnits});
     await applyMainThreadMapProjectionAsync(document.map, {...options, yieldToMain});
     return document;
   } finally {

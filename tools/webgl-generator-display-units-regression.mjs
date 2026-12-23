@@ -78,9 +78,16 @@ const changedAfterImport = upsertCustomUnitDefinition(base, {id: "league", name:
 const reexported = createMapDocument({...sourceMap, display: {units: custom}}, {...sourceMap.options, display: {units: changedAfterImport}});
 assert.deepEqual(reexported.map.display.units, changedAfterImport, "再次导出没有以当前面板偏好覆盖运行时旧单位配置");
 
-const legacyDocument = createMapDocument(sourceMap, sourceMap.options);
-const legacyRoundtrip = parseMapDocument(stringifyMapDocument(legacyDocument));
-assert.equal(legacyRoundtrip.map.display, undefined, "旧地图没有显示配置时不应覆盖当前用户单位偏好");
+const legacyDocument = {...document, version: 2, map: {...document.map}};
+delete legacyDocument.map.display;
+const fallbackUnits = {...changedAfterImport, populationScale: 2, militaryScale: 3, precipitationScale: 4};
+const legacyRoundtrip = parseMapDocument(stringifyMapDocument(legacyDocument), {fallbackUnits});
+assert.deepEqual(legacyRoundtrip.map.display.units, fallbackUnits, "旧地图没有显示配置时不应覆盖当前用户单位偏好");
+assert.ok(legacyRoundtrip.map.display.brushRadii, "单位继承不得跳过画笔迁移");
+legacyDocument.display = {units: {populationScale: 1}};
+const partial = parseMapDocument(stringifyMapDocument(legacyDocument), {fallbackUnits});
+assert.deepEqual(partial.map.display.units, {...fallbackUnits, populationScale: 1}, "显式默认倍率被覆盖");
+assert.deepEqual(parseMapDocument(stringifyMapDocument(document), {fallbackUnits}).map.display.units, custom);
 
 const [consoleApiSource, appSource, controlPanelSource, economyPanelSource, panelSource, mapFileSource] = await Promise.all([
   readFile(new URL("../app/webgl-generator/src/runtime/console-api.js", import.meta.url), "utf8"),
@@ -90,7 +97,7 @@ const [consoleApiSource, appSource, controlPanelSource, economyPanelSource, pane
   readFile(new URL("../app/webgl-generator/src/ui/panel.js", import.meta.url), "utf8"),
   readFile(new URL("../app/webgl-generator/src/runtime/map-file-io.js", import.meta.url), "utf8")
 ]);
-assert.equal((consoleApiSource.match(/display: \{units\}/g) || []).length, 2, "JSON 与 gzip 完整地图导出没有共用单位显示配置");
+assert.equal((consoleApiSource.match(/display: \{units, brushRadii: state\.brushRadii, brushStrengths: state\.brushStrengths\}/g) || []).length, 2, "JSON 与 gzip 完整地图导出没有共用单位显示配置");
 assert.match(consoleApiSource, /customUnits: units\.customUnits/, "测量集合导出缺少自定义单位定义");
 assert.match(appSource, /document\.map\.display\?\.units/, "完整地图导入没有恢复单位显示配置");
 assert.match(appSource, /customUnits: units\.customUnits/, "当前测量导出缺少自定义单位定义");
@@ -109,6 +116,6 @@ console.log(JSON.stringify({
   builtInUnits: builtIns.map(([id]) => id),
   customUnit: custom.customUnits[0],
   jsonRoundtrip: roundtrip.map.display.units.distanceUnit,
-  legacyFallback: legacyRoundtrip.map.display === undefined,
+  legacyFallback: legacyRoundtrip.map.display.units.distanceUnit,
   sharedConsumers: ["比例尺", "测量", "悬停", "统计面板", "完整地图", "测量导出"]
 }, null, 2));

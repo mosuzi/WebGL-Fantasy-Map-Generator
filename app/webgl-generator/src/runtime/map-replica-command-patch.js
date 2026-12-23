@@ -36,7 +36,13 @@ const DOMAIN_PATHS = Object.freeze({
   province: ["politics.provinces", "grid.cells.province", "pack.cells.province", "settlements.cities"],
   "province-topology": ["politics.provinces", "grid.cells.province", "pack.cells.province", "settlements.cities"],
   "provincial-capital": ["politics.provinces", "settlements.cities"],
-  "political-transfer": ["politics", "grid.cells.state", "grid.cells.province", "pack.cells.state", "pack.cells.province", "settlements.cities"]
+  "political-transfer": [
+    "politics", "pack.states", "pack.provinces", "pack.politicsMetadata",
+    "grid.cells.state", "grid.cells.province", "pack.cells.state", "pack.cells.province",
+    "settlements.cities", "settlements.metadata", "pack.burgs", "settlements.routes", "pack.routes",
+    "economy.markets", "pack.markets", "metadata.derivedStale",
+    "diplomacy", "pack.diplomacy", "military", "pack.military"
+  ]
 });
 
 export async function createCommandMapReplicaPatch({map, command, action = "execute", mapIdentity, baseRevision, targetRevision, patchId, baseChecksum, capturedWrites = null, yieldToMain} = {}) {

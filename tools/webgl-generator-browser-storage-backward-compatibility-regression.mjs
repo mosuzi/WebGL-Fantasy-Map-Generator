@@ -140,6 +140,17 @@ try {
     data: playableLegacyBinary.toString("base64"), bytes: playableLegacyBinary.length
   });
   const legacyPreparation = {expected, raw};
+  const preferred = {distanceUnit: "mi", areaUnit: "mi2", customUnits: [], numberAbbreviation: "none",
+    mapScaleKmPerCm: 375, populationScale: 2, militaryScale: 3, precipitationScale: 4};
+  const readUnits = () => page.evaluate(() => ({
+    controls: window.webglGeneratorApi.units.get().data.units,
+    map: window.__webglGeneratorApp.map.display.units,
+    renderer: window.__webglGeneratorApp.renderer.unitPreferences
+  }));
+  const assertUnits = async (expected, action) => {
+    for (const [key, actual] of Object.entries(await readUnits())) assert.deepEqual(actual, expected, action + " " + key);
+  };
+  assert.equal(await page.evaluate(units => window.webglGeneratorApi.units.apply(units).ok, preferred), true);
   await page.evaluate(({key, raw}) => localStorage.setItem(key, raw), {key: storageKey, raw});
   setupLongTasks.push(...await collectTask350LongTaskWindow(page, "legacy-preparation"));
 
@@ -182,6 +193,7 @@ try {
   compactReport.screenshot = {path: screenshotPath, exists: existsSync(screenshotPath), bytes: statSync(screenshotPath).size};
 
   assert.equal(restored.seed, legacyPreparation.expected.seed, "旧 v2 浏览器存档没有恢复原 seed");
+  await assertUnits(preferred, "旧浏览器存档恢复");
   assert.equal(restored.checksum, legacyPreparation.expected.checksum, "旧 v2 浏览器存档没有保留 checksum");
   assert.equal(restored.gridCells, legacyPreparation.expected.gridCells, "旧 v2 浏览器存档没有保留网格规模");
   assert.equal(restored.stateName, legacyPreparation.expected.stateName, "旧 v2 浏览器存档没有保留国家数据");
@@ -215,12 +227,14 @@ try {
   compactReport.currentRestore = currentRestore;
   assert.deepEqual(currentRestore.notices, [], "当前版本存档打开时错误显示升级提示");
   assert.deepEqual(currentRestore.confirms, [], "当前版本存档恢复弹出了确认框");
+  await assertUnits(preferred, "升级后保存重载");
 
   await page.evaluate(() => {
     const exported = window.webglGeneratorApi.data.exportMap({download: false, includeText: true});
     if (!exported?.ok) throw new Error(exported?.error?.message || "旧文件准备失败");
     const document = JSON.parse(exported.data.text);
     delete document.map.notes;
+    document.map.display.units = {populationScale: 1};
     window.__legacyImportFile = new File([JSON.stringify(document)], "旧图.json", {type: "application/json"});
   });
   await resetTask350LongTaskWindow(page);
@@ -231,6 +245,7 @@ try {
       timings: result?.data?.timings || result?.timings || null};
   });
   const fileImportLongTasks = await collectTask350LongTaskWindow(page, "legacy-file-import");
+  await assertUnits({...preferred, populationScale: 1}, "旧 JSON 仅覆盖已保存的倍率");
   finalReport.fileImport = fileImport;
   compactReport.fileImport = fileImport;
   assert.equal(fileImport.ok, true, "旧文件没有自动整理并打开");
@@ -305,6 +320,7 @@ try {
     const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
     window.__legacyWebfmgFile = new File([bytes], "旧图.webfmg", {type: "application/gzip"});
   }, playableLegacyBinary.toString("base64"));
+  assert.equal(await page.evaluate(units => window.webglGeneratorApi.units.apply(units).ok, preferred), true);
   await resetTask350LongTaskWindow(page);
   const legacyWebfmgImport = await page.evaluate(async () => {
     window.__mapUpgradeNotices.length = 0;
@@ -317,6 +333,7 @@ try {
   compactReport.legacyWebfmgImport = legacyWebfmgImport;
   assert.equal(legacyWebfmgImport.ok, true, `完整旧结构 WEBFMG3 打开失败：${legacyWebfmgImport.error?.message || ""}`);
   assert.equal(legacyWebfmgImport.gridCells, 10004, "旧结构 WEBFMG3 地图规模未恢复");
+  await assertUnits(preferred, "旧 webfmg 继承使用中的非默认偏好");
   assert.deepEqual(legacyWebfmgImport.notices.map(item => item.phase), ["opening", "completed"], "完整旧结构 WEBFMG3 未显示完整升级提示");
   assert.deepEqual(legacyWebfmgImport.confirms, [], "完整旧结构 WEBFMG3 升级弹出了确认框");
 

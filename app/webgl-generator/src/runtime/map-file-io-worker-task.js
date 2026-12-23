@@ -84,6 +84,7 @@ async function importMapFile(payload, context) {
   reportTaskProgress(context, "parse", 0.45, "解析、迁移并校验地图文档");
   const parseStartedAt = taskNow();
   const parsed = await parseImportSource(source, {
+    fallbackUnits: payload.render?.unitPreferences,
     onUpgrade: () => reportTaskProgress(context, "upgrade", 0.5, "旧卷待整，正依今制重理山河")
   });
   const parsedDocument = parsed.document;

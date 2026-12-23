@@ -852,10 +852,13 @@ function inspectEnsureProvinceAssignmentPlan(map, input = {}) {
   const unchanged = selection.packCells.every(cell => numberId(map.pack.cells.province?.[cell]) === provincePlan.provinceId)
     && selection.gridCells.every(cell => numberId(map.grid.cells.province?.[cell]) === provincePlan.provinceId);
   if (unchanged) return invalidInspection("province-assignment-unchanged", "冻结选区已经属于目标省份");
-  const oldProvinceIds = [...new Set(selection.packCells.map(cell => numberId(map.pack.cells.province?.[cell])).filter(Boolean))];
-  const willTombstoneProvince = oldProvinceIds.some(id => landPackCells(map)
-    .filter(cell => numberId(map.pack.cells.province?.[cell]) === id)
-    .every(cell => selection.packCells.includes(cell)));
+  const emptied = new Set(selection.packCells.map(cell => numberId(map.pack.cells.province?.[cell])).filter(Boolean));
+  const selected = new Set(selection.packCells);
+  for (const cell of map.pack.cells.i) {
+    if (!emptied.size) break;
+    if (map.pack.cells.h[cell] >= 20 && !selected.has(cell)) emptied.delete(numberId(map.pack.cells.province?.[cell]));
+  }
+  const willTombstoneProvince = emptied.size > 0;
   const normalizedInput = {
     stateId: stateIdValue,
     gridCellIds: [...selection.gridCells],
@@ -947,6 +950,7 @@ export function createProvinceTransferCommand(input = {}, options = {}) {
 function createPoliticalTransferCommand(actionId, input, options) {
   let frozenPlan = null;
   let beforeSnapshot = null;
+  let replica = null;
   let result = null;
   const actionOptions = {...input, ...options};
   return {
@@ -964,6 +968,26 @@ function createPoliticalTransferCommand(actionId, input, options) {
       beforeSnapshot ??= captureTopologySnapshot(map);
       try {
         result = applyPoliticalTransferPlan(map, frozenPlan, actionOptions);
+        replica ??= politicalTransferWrites(map, beforeSnapshot, result);
+        if (result.operation !== "province-transfer") {
+          const cityIds = (replica.rows["settlements.cities"] || []).map(index => map.settlements.cities[index].id);
+          const militaryChanged = result.sourceExtinguished || frozenPlan.militaryRetreats?.length;
+          const gridCell = result.gridCells[0];
+          Object.assign(this.effects, {
+            cellAttributePatch: true,
+            changedGridCells: result.gridCells,
+            politicalPaletteEntries: frozenPlan.provincePlan?.created
+              ? {gridCell, stateId: map.grid.cells.state[gridCell], provinceId: map.grid.cells.province[gridCell]} : null,
+            deferLabels: "after-paint",
+            brushProvinceIds: result.provinceIds,
+            brushCityIds: militaryChanged ? [] : cityIds,
+            pointsOnlyPicking: true,
+            // 道路只变归属，线形和拾取范围不变。迁都或驻军撤退仍需更新点位。
+            derived: STATE_TOPOLOGY_EFFECTS.derived.filter(key => key !== "route-mesh"
+              && (key !== "point-layers" || cityIds.length || militaryChanged)
+              && (key !== "object-index" || militaryChanged))
+          });
+        }
         this.effects.affected = systemAffected("political-transfer", [
           ...(result.stateIds || []).map(id => ({kind: "state", id})),
           ...(result.provinceIds || []).map(id => ({kind: "province", id})),
@@ -977,7 +1001,10 @@ function createPoliticalTransferCommand(actionId, input, options) {
     revert(context) {
       if (!beforeSnapshot) throw new Error("缺少可撤销的政治领土事务快照");
       restoreTopologySnapshot(context?.map, beforeSnapshot);
+      this.effects.politicalPaletteEntries = null;
     },
+    getReplicaRows: () => replica.rows,
+    getReplicaFields: () => replica.fields,
     isNoop(context) {
       const inspection = frozenPlan || inspectPoliticalTransferTransaction(context?.map, actionId, input);
       return !inspection.valid && ["province-assignment-unchanged", "province-transfer-unchanged"].includes(inspection.code);
@@ -989,6 +1016,36 @@ function createPoliticalTransferCommand(actionId, input, options) {
       return result ? clonePlain(result) : null;
     }
   };
+}
+
+function politicalTransferWrites(map, before, result) {
+  // 撤销时同一组行从恢复后的地图取值。旧档缺表或扩容时要能创建和删除整个字段。
+  const fields = ["politics", "pack.states", "pack.provinces", "pack.politicsMetadata", "settlements.metadata", "metadata.derivedStale"];
+  const rows = {};
+  for (const [space, cells, previous] of [
+    ["grid", result.gridCells, before.gridProvinceRef], ["pack", result.packCells, before.packProvinceRef]
+  ]) {
+    if (result.operation !== "ensure-province-assignment") rows[space + ".cells.state"] = cells;
+    if (map[space].cells.province === previous) rows[space + ".cells.province"] = cells;
+    else fields.push(space + ".cells.province");
+  }
+  for (const [path, table, snapshot] of [
+    ["settlements.cities", map.settlements?.cities, before.cities],
+    ["pack.burgs", map.pack.burgs, before.burgs],
+    ["settlements.routes", map.settlements?.routes, before.routes],
+    ["pack.routes", map.pack.routes, before.packRoutes],
+    ["pack.markets", map.pack.markets, before.packMarkets],
+    ["economy.markets", map.economy?.markets, before.economyMarkets || before.packMarkets]
+  ]) {
+    if (table?.length !== snapshot?.length) fields.push(path);
+    else if (table) {
+      const changed = [];
+      for (let i = 0; i < table.length; i++) if (table[i] !== snapshot.items[i]) changed.push(i);
+      if (changed.length) rows[path] = changed;
+    }
+  }
+  if (result.sourceExtinguished) fields.push("diplomacy", "pack.diplomacy", "military", "pack.military");
+  return {fields, rows};
 }
 
 function applyPoliticalTransferPlan(map, plan, options) {
@@ -1086,21 +1143,28 @@ function inspectExactTerritorySelection(map, stateIdValue, values, {emptyCode = 
   if (!Array.isArray(values) || !values.length) return invalidInspection(emptyCode, "必须冻结至少一个 grid cell");
   const gridCells = [...new Set(values.map(optionalInteger).filter(value => value !== null))].sort(ascending);
   if (gridCells.length !== values.length) return invalidInspection("grid-cell-invalid", "gridCellIds 必须是互不重复的整数");
-  const validGrid = new Set(landGridCells(map));
+  const indices = map?.grid?.cells?.i || [];
   for (const cell of gridCells) {
-    if (!Array.from(map?.grid?.cells?.i || []).includes(cell)) return invalidInspection("grid-cell-invalid", `grid cell #${cell} 无效`);
-    if (!validGrid.has(cell)) return invalidInspection("grid-cell-water", `grid cell #${cell} 不是陆地`);
+    if (indices[cell] !== cell && !indices.includes(cell)) return invalidInspection("grid-cell-invalid", `grid cell #${cell} 无效`);
+    if (!(map.grid.cells.h?.[cell] >= 20)) return invalidInspection("grid-cell-water", `grid cell #${cell} 不是陆地`);
     if (numberId(map.grid.cells.state?.[cell]) !== stateIdValue) {
       return invalidInspection(mismatchCode, `grid cell #${cell} 不是指定国家陆地`);
     }
   }
   const gridSet = new Set(gridCells);
-  const packCells = landPackCells(map)
-    .filter(cell => gridSet.has(packGridCell(map, cell)) && numberId(map.pack.cells.state?.[cell]) === stateIdValue)
-    .sort(ascending);
+  const packCells = [];
+  const covered = new Set();
+  for (const cell of map.pack?.cells?.i || []) {
+    if (!(map.pack.cells.h?.[cell] >= 20) || numberId(map.pack.cells.state?.[cell]) !== stateIdValue) continue;
+    const gridCell = packGridCell(map, cell);
+    if (!gridSet.has(gridCell)) continue;
+    packCells.push(cell);
+    covered.add(gridCell);
+  }
+  packCells.sort(ascending);
   if (!packCells.length) return invalidInspection("grid-cell-invalid", "冻结 grid 选区没有对应来源国家 pack cells");
   for (const gridCell of gridCells) {
-    if (!packCells.some(cell => packGridCell(map, cell) === gridCell)) {
+    if (!covered.has(gridCell)) {
       return invalidInspection("grid-cell-invalid", `grid cell #${gridCell} 没有对应来源国家 pack cell`);
     }
   }
@@ -2068,10 +2132,17 @@ function refreshProvinceNeighbors(map, newProvinceIds, oldProvinceIds = [], prot
 
 function refreshPoliticalTopology(map, plan) {
   const activeStateIds = new Set(activeStates(map).map(state => stateId(state)));
-  const stateNeighbors = new Map([...activeStateIds].map(id => [id, new Set()]));
-  for (const cell of landPackCells(map)) {
+  const affected = new Set([...plan.resultStateIds, ...(plan.boundaryStateIds || [])]);
+  const stateNeighbors = new Map([...affected].map(id => [id, new Set()]));
+  const ownership = new Map(plan.resultStateIds.map(id => [id, []]));
+  let stateCells = 0, provinceCells = 0;
+  for (const cell of map.pack.cells.i) {
+    if (!(map.pack.cells.h?.[cell] >= 20)) continue;
     const current = numberId(map.pack.cells.state[cell]);
-    if (!activeStateIds.has(current)) continue;
+    if (current > 0) stateCells++;
+    if (numberId(map.pack.cells.province?.[cell]) > 0) provinceCells++;
+    if (!affected.has(current) || !activeStateIds.has(current)) continue;
+    ownership.get(current)?.push(cell);
     for (const neighbor of map.pack.cells.c?.[cell] || []) {
       if (map.pack.cells.h?.[neighbor] < 20) continue;
       const other = numberId(map.pack.cells.state[neighbor]);
@@ -2081,7 +2152,7 @@ function refreshPoliticalTopology(map, plan) {
 
   for (const stateIdValue of plan.resultStateIds) {
     const state = readState(map, stateIdValue);
-    const ownedCells = landPackCells(map).filter(cell => numberId(map.pack.cells.state[cell]) === stateIdValue);
+    const ownedCells = ownership.get(stateIdValue);
     const cities = activeCities(map).filter(city => numberId(city.state) === stateIdValue);
     const provinces = activeProvinces(map).filter(province => numberId(province.state) === stateIdValue).map(provinceId).sort(ascending);
     assignMirroredPoliticalFields(map, "states", stateIdValue, {
@@ -2101,7 +2172,7 @@ function refreshPoliticalTopology(map, plan) {
       neighbors: [...(stateNeighbors.get(stateIdValue) || [])].sort(ascending)
     });
   }
-  refreshPoliticsMetadata(map);
+  refreshPoliticsMetadata(map, stateCells, provinceCells);
   refreshSettlementMetadata(map);
 }
 
@@ -2303,10 +2374,11 @@ function synchronizeMarkets(map) {
 function synchronizeRoutes(map) {
   const routes = map?.settlements?.routes;
   if (!Array.isArray(routes)) return;
+  const cities = new Map(activeCities(map).map(city => [numberId(city.id), city]));
   for (let index = 0; index < routes.length; index++) {
     const route = routes[index];
     if (!route) continue;
-    const fromCity = findCity(map, route.from);
+    const fromCity = cities.get(optionalInteger(route.from));
     const anchorCell = fromCity ? cityPackCell(fromCity) : (route.packCells || []).find(cell => map.pack.cells.h?.[cell] >= 20);
     const state = fromCity ? numberId(fromCity.state) : numberId(map.pack.cells.state?.[anchorCell]);
     const province = fromCity ? numberId(fromCity.province) : numberId(map.pack.cells.province?.[anchorCell]);
@@ -2315,8 +2387,9 @@ function synchronizeRoutes(map) {
     if (!Number.isInteger(id) || !map?.pack) continue;
     if (!Array.isArray(map.pack.routes)) map.pack.routes = [];
     const packRoute = map.pack.routes[id];
-    if (packRoute) map.pack.routes[id] = {...clonePlain(packRoute), state, province};
-    else {
+    if (packRoute) {
+      if (packRoute.state !== state || packRoute.province !== province) map.pack.routes[id] = {...packRoute, state, province};
+    } else {
       map.pack.routes[id] = {
         i: id,
         group: route.type === "road" ? "roads" : route.type === "trail" ? "trails" : "searoutes",
@@ -2606,15 +2679,15 @@ function splitCellOwner(map, cell, sourceStateId, newStateId, selectedCells, rem
   return 0;
 }
 
-function refreshPoliticsMetadata(map) {
+function refreshPoliticsMetadata(map, stateCells, provinceCells) {
   const states = activeStates(map);
   const provinces = activeProvinces(map);
   const metadata = {
     ...(map?.politics?.metadata || map?.pack?.politicsMetadata || {}),
     states: states.length,
     provinces: provinces.length,
-    stateCells: landPackCells(map).filter(cell => numberId(map.pack.cells.state[cell]) > 0).length,
-    provinceCells: landPackCells(map).filter(cell => numberId(map.pack.cells.province?.[cell]) > 0).length
+    stateCells,
+    provinceCells
   };
   if (map?.politics) map.politics.metadata = clonePlain(metadata);
   if (map?.pack) map.pack.politicsMetadata = clonePlain(metadata);

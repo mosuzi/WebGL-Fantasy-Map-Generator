@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import {API_METHODS, CONFIRM_REQUIRED_METHODS} from "../app/webgl-generator/src/runtime/api-contract.js";
 import {buildApiMethodDescriptionRegistry} from "../app/webgl-generator/src/runtime/api-schema-registry.js";
 import {EditHistory} from "../app/webgl-generator/src/runtime/edit-history.js";
+import {createCommandMapReplicaPatch} from "../app/webgl-generator/src/runtime/map-replica-command-patch.js";
+import {computeCanonicalMapReplicaChecksum} from "../app/webgl-generator/src/runtime/map-replica-checksum.js";
+import {applyMapReplicaPatch} from "../app/webgl-generator/src/runtime/map-replica-journal.js";
 import {
   createEnsureProvinceAssignmentCommand,
   createProvinceTransferCommand,
@@ -26,7 +29,9 @@ assert.equal(ensureInspection.normalizedInput.mode, "ensure");
 assert.equal(ensureInspection.requiresConfirm, true);
 const ensuredProvinceId = ensureInspection.provincePlan.provinceId;
 const ensureHistory = new EditHistory();
-ensureHistory.execute(createEnsureProvinceAssignmentCommand(ensureInspection.normalizedInput), {map: ensureMap});
+const ensureReplica = structuredClone(ensureMap);
+const ensureCommand = ensureHistory.execute(createEnsureProvinceAssignmentCommand(ensureInspection.normalizedInput), {map: ensureMap});
+await verifyTransferReplica(ensureMap, ensureCommand, ensureReplica, 0);
 assert.equal(ensureMap.grid.cells.province[1], ensuredProvinceId);
 assert.equal(ensureMap.pack.cells.province[1], ensuredProvinceId);
 assert.equal(ensureMap.grid.cells.province[0], 1, "ensure 只能修改冻结选区，不能扩圈");
@@ -35,8 +40,10 @@ assertProvincialCapitals(ensureMap);
 assert.equal(ensureHistory.getStats().undo, 1);
 const ensureAfter = snapshot(ensureMap);
 ensureHistory.undo({map: ensureMap});
+await verifyTransferReplica(ensureMap, ensureCommand, ensureReplica, 1);
 assert.equal(snapshot(ensureMap), ensureBefore);
 ensureHistory.redo({map: ensureMap});
+await verifyTransferReplica(ensureMap, ensureCommand, ensureReplica, 2);
 assert.equal(snapshot(ensureMap), ensureAfter);
 assertProvincialCapitals(ensureMap);
 
@@ -60,7 +67,17 @@ assert.equal(
 );
 cedeMap.settlements.cities[1].capital = true;
 const cedeHistory = new EditHistory();
-cedeHistory.execute(createTerritoryTransferCommand(cedeInspection.normalizedInput), {map: cedeMap});
+const replica = structuredClone(cedeMap);
+const command = createTerritoryTransferCommand(cedeInspection.normalizedInput);
+async function verifyTransferReplica(map, command, replica, baseRevision) {
+  const baseChecksum = await computeCanonicalMapReplicaChecksum(replica, {revision: baseRevision});
+  const patch = await createCommandMapReplicaPatch({map, command, mapIdentity: "territory",
+    baseRevision, targetRevision: baseRevision + 1, baseChecksum});
+  applyMapReplicaPatch(replica, patch);
+  assert.deepEqual(replica, map, "领土事务后规划、保存所见的路线和归属必须与编辑地图一致");
+}
+cedeHistory.execute(command, {map: cedeMap});
+await verifyTransferReplica(cedeMap, command, replica, 0);
 assert.equal(cedeMap.pack.cells.state[2], 2);
 assert.equal(cedeMap.pack.cells.province[2], 3);
 assert.equal(cedeMap.settlements.cities[2].state, 2);
@@ -70,8 +87,10 @@ assertMirror(cedeMap, "states", [1, 2]);
 assertMirror(cedeMap, "provinces", [2, 3]);
 assertProvincialCapitals(cedeMap);
 cedeHistory.undo({map: cedeMap});
+await verifyTransferReplica(cedeMap, command, replica, 1);
 assert.equal(snapshot(cedeMap), cedeBefore);
 cedeHistory.redo({map: cedeMap});
+await verifyTransferReplica(cedeMap, command, replica, 2);
 assertProvincialCapitals(cedeMap);
 
 const provinceMap = createFixture();
@@ -118,11 +137,13 @@ assert.equal(extinctionMap.pack.states[2].military[0].id, "2:0");
 
 const neutralMap = createFixture();
 const neutralHistory = new EditHistory();
-neutralHistory.execute(createTerritoryTransferCommand({
+const neutralReplica = structuredClone(neutralMap);
+const neutralCommand = neutralHistory.execute(createTerritoryTransferCommand({
   mode: "neutralize",
   sourceStateId: 1,
   gridCellIds: [0, 1, 2]
 }), {map: neutralMap});
+await verifyTransferReplica(neutralMap, neutralCommand, neutralReplica, 0);
 assert.equal(neutralMap.politics.states[1].removed, true);
 assert.equal(neutralMap.politics.states[1].military.length, 0);
 assert.equal(neutralMap.pack.cells.state[0], 0);
@@ -143,12 +164,14 @@ delete oldMap.pack.provinces;
 delete oldMap.pack.routes;
 delete oldMap.economy;
 const oldHistory = new EditHistory();
-oldHistory.execute(createEnsureProvinceAssignmentCommand({
+const oldReplica = structuredClone(oldMap);
+const oldCommand = oldHistory.execute(createEnsureProvinceAssignmentCommand({
   stateId: 1,
   gridCellIds: [1],
   mode: "ensure",
   anchorGridCell: 1
 }), {map: oldMap});
+await verifyTransferReplica(oldMap, oldCommand, oldReplica, 0);
 assert.equal(oldMap.grid.cells.province[0], 1);
 assert(oldMap.politics.provinces.some(province => province?.center === 1), "旧图必须可追加新省");
 
