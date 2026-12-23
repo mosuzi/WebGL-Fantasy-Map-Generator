@@ -21,7 +21,9 @@ for (const signature of [
 
 const uiActionSignatures = {
   generation: "onGenerate: () => requestGenerate(state, documentRef, runtimeActions)",
-  regeneration: "onRegenerate: (kind, regenerationOptions = {}) => runtimeActions.generate.regenerate(kind, {confirm: true, ...regenerationOptions})",
+  regeneration: "onRegenerate: (kind, regenerationOptions = {}) => invokeRuntimeRegenerationFromUi( state, documentRef, () => runtimeActions.generate.regenerate(kind, {confirm: true, ...regenerationOptions}) )",
+  mapEdgeFade: "onMapEdgeFade: mapEdgeFade => invokeRuntimeDisplayActionFromUi(state, documentRef, () => runtimeActions.layers.setMapEdgeFade(mapEdgeFade))",
+  stateBorderBlend: "onStateBorderBlend: patch => invokeRuntimeDisplayActionFromUi(state, documentRef, () => runtimeActions.layers.setStateBorderBlend(patch))",
   viewMode: "onMode: mode => invokeRuntimeDisplayActionFromUi(state, documentRef, () => runtimeActions.layers.setViewMode(mode))",
   layer: "onLayerVisible: (layer, visible) => invokeRuntimeDisplayActionFromUi(state, documentRef, () => runtimeActions.layers.setVisible(layer, visible))",
   display: "onShowOceanHeight: showOceanHeight => invokeRuntimeDisplayActionFromUi(state, documentRef, () => runtimeActions.layers.setShowOceanHeight(showOceanHeight))",
@@ -43,12 +45,15 @@ const uiActionSignatures = {
   heightAll: 'runtimeActions.edit.height.rebuildAllDerived({confirm: true, mode: "edited-height"})',
   selection: "locate: target => state.renderer.locateObject(target, locateOptions)"
 };
-for (const [name, signature] of Object.entries(uiActionSignatures)) assert(appSource.includes(signature), `${name} UI 没有接入公共 action`);
+const compactSource = appSource.replace(/\s+/g, " ");
+for (const [name, signature] of Object.entries(uiActionSignatures)) assert(compactSource.includes(signature), `${name} UI 没有接入公共 action`);
 
 const apiActionSignatures = [
   "actions.layers?.setViewMode",
   "actions.layers?.setShowOceanHeight",
   "actions.layers?.setSmoothCellBorders",
+  "actions.layers?.setMapEdgeFade",
+  "actions.layers?.setStateBorderBlend",
   "actions.layers?.setShowHoverInfo",
   "actions.layers?.setMaxCityLabels",
   "actions.layers?.listThemes",
@@ -124,7 +129,7 @@ assert.equal(failure.error.code, "api_error", "公共 action 参数错误 code �
 assert.match(failure.error.message, /当前没有可导出的地图/, "公共 action 错误消息漂移");
 
 const declaredCounts = countDeclaredMethods(API_METHODS);
-assert.equal(declaredCounts.total, 329, "公共 API 方法总数漂移");
+assert.equal(declaredCounts.total, 331, "公共 API 方法总数漂移");
 assert.equal(declaredCounts.edit, 179, "edit 方法数漂移");
 
 console.log(JSON.stringify({

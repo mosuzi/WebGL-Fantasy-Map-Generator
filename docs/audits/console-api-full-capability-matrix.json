@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sourceDigest": "73c0aea1fa7d00d38723da72a8ca8f35ae8cc02e6d2d00263dd43d32cd6261e8",
+  "sourceDigest": "cf50d0b5c670a78b3233eff2000b1d8d5a42e00b7de9b916aef1258a5ab4df57",
   "sourceRoots": [
     "app/webgl-generator/index.html",
     "app/webgl-generator/src/**/*.{js,vue}",
@@ -12,9 +12,9 @@
     "excludedInteractionSurfaces": 34,
     "canvasModes": 30,
     "runtimeActions": 271,
-    "apiActionBindings": 267,
+    "apiActionBindings": 269,
     "commandAndInspectorExports": 223,
-    "publicApiMethods": 329
+    "publicApiMethods": 331
   },
   "statusPolicy": {
     "covered": "公共 API 已存在且与底层 action / command 或只读 helper 共路径",
@@ -23,15 +23,15 @@
     "gap": "适合参数化但没有公共 API，严格审计必须报告并失败"
   },
   "totals": {
-    "rows": 1250,
-    "covered": 1162,
+    "rows": 1254,
+    "covered": 1168,
     "excluded": 86,
     "deferred-owned": 0,
-    "gap": 2,
+    "gap": 0,
     "unknown": 0,
     "unclassified": 0,
     "missingExclusionReason": 0,
-    "unownedParameterizableGap": 2
+    "unownedParameterizableGap": 0
   },
   "rows": [
     {
@@ -6599,7 +6599,9 @@
       "uiEntry": "",
       "action": "layers.setMapEdgeFade",
       "commandOrInspector": "",
-      "apiMethods": [],
+      "apiMethods": [
+        "layers.setMapEdgeFade"
+      ],
       "inputSpace": "method-schema",
       "mutates": "runtime-or-display-state",
       "preflight": "按方法描述",
@@ -6611,9 +6613,9 @@
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
       ],
-      "status": "gap",
+      "status": "covered",
       "owner": "",
-      "exclusionReason": "runtime action layers.setMapEdgeFade 尚未进入公共 API"
+      "exclusionReason": ""
     },
     {
       "matrixId": "action:layers.setMaxCityLabels",
@@ -6742,7 +6744,9 @@
       "uiEntry": "",
       "action": "layers.setStateBorderBlend",
       "commandOrInspector": "",
-      "apiMethods": [],
+      "apiMethods": [
+        "layers.setStateBorderBlend"
+      ],
       "inputSpace": "method-schema",
       "mutates": "runtime-or-display-state",
       "preflight": "按方法描述",
@@ -6754,9 +6758,9 @@
       "evidence": [
         "app/webgl-generator/src/runtime/console-api.js"
       ],
-      "status": "gap",
+      "status": "covered",
       "owner": "",
-      "exclusionReason": "runtime action layers.setStateBorderBlend 尚未进入公共 API"
+      "exclusionReason": ""
     },
     {
       "matrixId": "action:layers.setTheme",
@@ -14610,6 +14614,36 @@
       "exclusionReason": ""
     },
     {
+      "matrixId": "api-action-binding:layers.setMapEdgeFade",
+      "capabilityId": "layers.setMapEdgeFade",
+      "title": "API action 绑定 layers.setMapEdgeFade",
+      "sourceKind": "api-action-binding",
+      "sourceFiles": [
+        "app/webgl-generator/src/runtime/console-api.js",
+        "app/webgl-generator/src/runtime/app.js"
+      ],
+      "uiEntry": "",
+      "action": "layers.setMapEdgeFade",
+      "commandOrInspector": "",
+      "apiMethods": [
+        "layers.setMapEdgeFade"
+      ],
+      "inputSpace": "method-schema",
+      "mutates": "runtime-or-display-state",
+      "preflight": "公共 API 绑定必须能解析到真实 runtime action",
+      "businessCodes": [],
+      "confirm": "按 API 确认清单",
+      "undoOrRollback": "按方法元数据",
+      "async": true,
+      "compatibility": "旧 API action 路径保持可调用",
+      "evidence": [
+        "tools/webgl-generator-api-action-convergence-regression.mjs"
+      ],
+      "status": "covered",
+      "owner": "",
+      "exclusionReason": ""
+    },
+    {
       "matrixId": "api-action-binding:layers.setMaxCityLabels",
       "capabilityId": "layers.setMaxCityLabels",
       "title": "API action 绑定 layers.setMaxCityLabels",
@@ -14713,6 +14747,36 @@
       "commandOrInspector": "",
       "apiMethods": [
         "layers.setSmoothCellBorders"
+      ],
+      "inputSpace": "method-schema",
+      "mutates": "runtime-or-display-state",
+      "preflight": "公共 API 绑定必须能解析到真实 runtime action",
+      "businessCodes": [],
+      "confirm": "按 API 确认清单",
+      "undoOrRollback": "按方法元数据",
+      "async": true,
+      "compatibility": "旧 API action 路径保持可调用",
+      "evidence": [
+        "tools/webgl-generator-api-action-convergence-regression.mjs"
+      ],
+      "status": "covered",
+      "owner": "",
+      "exclusionReason": ""
+    },
+    {
+      "matrixId": "api-action-binding:layers.setStateBorderBlend",
+      "capabilityId": "layers.setStateBorderBlend",
+      "title": "API action 绑定 layers.setStateBorderBlend",
+      "sourceKind": "api-action-binding",
+      "sourceFiles": [
+        "app/webgl-generator/src/runtime/console-api.js",
+        "app/webgl-generator/src/runtime/app.js"
+      ],
+      "uiEntry": "",
+      "action": "layers.setStateBorderBlend",
+      "commandOrInspector": "",
+      "apiMethods": [
+        "layers.setStateBorderBlend"
       ],
       "inputSpace": "method-schema",
       "mutates": "runtime-or-display-state",
@@ -24239,6 +24303,37 @@
       "exclusionReason": ""
     },
     {
+      "matrixId": "api:layers.setMapEdgeFade",
+      "capabilityId": "layers.setMapEdgeFade",
+      "title": "公共 API layers.setMapEdgeFade",
+      "sourceKind": "public-api",
+      "sourceFiles": [
+        "app/webgl-generator/src/runtime/api-contract.js",
+        "app/webgl-generator/src/runtime/console-api.js"
+      ],
+      "uiEntry": "",
+      "action": "layers.setMapEdgeFade",
+      "commandOrInspector": "",
+      "apiMethods": [
+        "layers.setMapEdgeFade"
+      ],
+      "inputSpace": "info.describe(method)",
+      "mutates": "runtime-or-display-state",
+      "preflight": "由 info.describe(method) 与领域 inspector 发现",
+      "businessCodes": [],
+      "confirm": "由 methodMetadata.requiresConfirm 发现",
+      "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
+      "async": true,
+      "compatibility": "受 API 主版本和方法稳定性契约保护",
+      "evidence": [
+        "tools/webgl-generator-api-capabilities-regression.mjs",
+        "tools/webgl-generator-api-stability-contract-regression.mjs"
+      ],
+      "status": "covered",
+      "owner": "",
+      "exclusionReason": ""
+    },
+    {
       "matrixId": "api:layers.setMaxCityLabels",
       "capabilityId": "layers.setMaxCityLabels",
       "title": "公共 API layers.setMaxCityLabels",
@@ -24345,6 +24440,37 @@
       "commandOrInspector": "",
       "apiMethods": [
         "layers.setSmoothCellBorders"
+      ],
+      "inputSpace": "info.describe(method)",
+      "mutates": "runtime-or-display-state",
+      "preflight": "由 info.describe(method) 与领域 inspector 发现",
+      "businessCodes": [],
+      "confirm": "由 methodMetadata.requiresConfirm 发现",
+      "undoOrRollback": "由 methodMetadata.undoable 与结果 metadata 发现",
+      "async": true,
+      "compatibility": "受 API 主版本和方法稳定性契约保护",
+      "evidence": [
+        "tools/webgl-generator-api-capabilities-regression.mjs",
+        "tools/webgl-generator-api-stability-contract-regression.mjs"
+      ],
+      "status": "covered",
+      "owner": "",
+      "exclusionReason": ""
+    },
+    {
+      "matrixId": "api:layers.setStateBorderBlend",
+      "capabilityId": "layers.setStateBorderBlend",
+      "title": "公共 API layers.setStateBorderBlend",
+      "sourceKind": "public-api",
+      "sourceFiles": [
+        "app/webgl-generator/src/runtime/api-contract.js",
+        "app/webgl-generator/src/runtime/console-api.js"
+      ],
+      "uiEntry": "",
+      "action": "layers.setStateBorderBlend",
+      "commandOrInspector": "",
+      "apiMethods": [
+        "layers.setStateBorderBlend"
       ],
       "inputSpace": "info.describe(method)",
       "mutates": "runtime-or-display-state",
@@ -36877,10 +37003,12 @@
         "layers.get",
         "layers.importTheme",
         "layers.listThemes",
+        "layers.setMapEdgeFade",
         "layers.setMaxCityLabels",
         "layers.setShowHoverInfo",
         "layers.setShowOceanHeight",
         "layers.setSmoothCellBorders",
+        "layers.setStateBorderBlend",
         "layers.setTheme",
         "layers.setViewMode",
         "layers.setVisible",
@@ -39048,10 +39176,12 @@
         "layers.get",
         "layers.importTheme",
         "layers.listThemes",
+        "layers.setMapEdgeFade",
         "layers.setMaxCityLabels",
         "layers.setShowHoverInfo",
         "layers.setShowOceanHeight",
         "layers.setSmoothCellBorders",
+        "layers.setStateBorderBlend",
         "layers.setTheme",
         "layers.setViewMode",
         "layers.setVisible",
@@ -39147,10 +39277,12 @@
         "layers.get",
         "layers.importTheme",
         "layers.listThemes",
+        "layers.setMapEdgeFade",
         "layers.setMaxCityLabels",
         "layers.setShowHoverInfo",
         "layers.setShowOceanHeight",
         "layers.setSmoothCellBorders",
+        "layers.setStateBorderBlend",
         "layers.setTheme",
         "layers.setViewMode",
         "layers.setVisible",
@@ -41989,10 +42121,12 @@
         "layers.get",
         "layers.importTheme",
         "layers.listThemes",
+        "layers.setMapEdgeFade",
         "layers.setMaxCityLabels",
         "layers.setShowHoverInfo",
         "layers.setShowOceanHeight",
         "layers.setSmoothCellBorders",
+        "layers.setStateBorderBlend",
         "layers.setTheme",
         "layers.setViewMode",
         "layers.setVisible",

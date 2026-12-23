@@ -444,7 +444,7 @@ function buildRuntimeActionRows(runtimeActions, apiMethods, asyncMethods) {
       businessCodes: [],
       confirm: "按 API 确认清单",
       undoOrRollback: actionMutation(action) === "none" ? "not-applicable" : "按方法元数据",
-      async: publicMethods.some(method => asyncMethods.has(method)) || ["layers.setMapEdgeFade", "layers.setStateBorderBlend"].includes(action),
+      async: publicMethods.some(method => asyncMethods.has(method)),
       compatibility: "UI 与 API 共用同一 runtime action",
       evidence: ["app/webgl-generator/src/runtime/console-api.js"],
       status: publicMethods.length ? "covered" : "gap",

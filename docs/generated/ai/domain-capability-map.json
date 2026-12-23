@@ -62,7 +62,7 @@
     },
     {
       "namespace": "layers",
-      "methodCount": 15,
+      "methodCount": 17,
       "aiHandbook": "docs/ai/README.md",
       "wikiPage": "docs/wiki/功能与领域总览.md"
     },

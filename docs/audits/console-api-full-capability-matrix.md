@@ -7,30 +7,28 @@
 - 交互表面：119（纳入 85，交互审计排除 34）
 - 画布模式：30
 - runtime actions：271
-- API action 绑定：267
+- API action 绑定：269
 - command / inspector 导出：223
-- 公共 API 方法：329
-- 矩阵总行数：1250
+- 公共 API 方法：331
+- 矩阵总行数：1254
 
 ## 分类结果
 
-- covered：1162
+- covered：1168
 - excluded：86
 - deferred-owned：0
-- gap：2
+- gap：0
 - unknown：0
 - unclassified：0
-- unownedParameterizableGap：2
+- unownedParameterizableGap：0
 
 ## 真实缺口
 
-- `action:layers.setMapEdgeFade`：runtime action layers.setMapEdgeFade 尚未进入公共 API
-- `action:layers.setStateBorderBlend`：runtime action layers.setStateBorderBlend 尚未进入公共 API
+- 无。
 
 ## runtime action 差集
 
-- `layers.setMapEdgeFade`
-- `layers.setStateBorderBlend`
+- 无。
 
 ## 第 195 项 Cell 能力收口
 

@@ -22,7 +22,12 @@ try {
     readFile(new URL("../app/webgl-generator/src/runtime/console-api.js", import.meta.url), "utf8")
   ]);
   let oceanWorldCalls = 0;
+  const displayCalls = [];
   const actions = {
+    layers: {
+      setMapEdgeFade: enabled => displayCalls.push({mapEdgeFade: enabled}),
+      setStateBorderBlend: patch => displayCalls.push({stateBorderBlend: patch})
+    },
     oceanCurrents: {
       rebuildWorld: options => {
         oceanWorldCalls++;
@@ -54,6 +59,28 @@ try {
     assert.equal(typeof description.metadata.undoable, "boolean", `${method} 缺少 undoable`);
     assert.equal(typeof description.metadata.async, "boolean", `${method} 缺少 async`);
   }
+
+  for (const name of ["setMapEdgeFade", "setStateBorderBlend"]) {
+    const description = unwrap(api.info.describe(`layers.${name}`));
+    assert.equal(description.metadata.async, true);
+    assert.equal(description.metadata.mutates, "display-preference");
+    assert.equal(description.metadata.undoable, false);
+    for (const example of description.examples) unwrap(await api.layers[name](...example.arguments));
+  }
+  const patch = {strength: 0};
+  unwrap(await api.layers.setStateBorderBlend(patch));
+  patch.strength = 1;
+  for (const value of [undefined, 0, "false", null]) {
+    assert.equal((await api.layers.setMapEdgeFade(value)).error?.code, "invalid_argument");
+  }
+  for (const value of [null, [], {}, {enabled: "true"}, {widthWorld: 0}, {strength: NaN}, {strength: 1.1}, {enabled: true, width: 1}]) {
+    assert.equal((await api.layers.setStateBorderBlend(value)).error?.code, "invalid_argument");
+  }
+  assert.deepEqual(displayCalls, [
+    {mapEdgeFade: true}, {mapEdgeFade: false},
+    {stateBorderBlend: {enabled: true, widthWorld: 7, strength: 0.25}},
+    {stateBorderBlend: {enabled: false}}, {stateBorderBlend: {strength: 0}}
+  ]);
 
   const heightApplyDescription = unwrap(api.info.describe("edit.height.applyGlobalTransform"));
   assert(heightApplyDescription.businessCodes.includes("inspection_required"), "高度应用描述缺少 inspection_required");

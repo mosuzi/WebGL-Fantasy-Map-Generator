@@ -175,6 +175,20 @@ export function createConsoleApi(documentRef, state, actions = {}) {
       fitView: () => apiCall(() => requireApiAction(actions.layers?.fitView, "layers.fitView")()),
       setShowOceanHeight: visible => apiCall(() => requireApiAction(actions.layers?.setShowOceanHeight, "layers.setShowOceanHeight")(visible)),
       setSmoothCellBorders: enabled => apiCall(() => requireApiAction(actions.layers?.setSmoothCellBorders, "layers.setSmoothCellBorders")(enabled)),
+      setMapEdgeFade: enabled => apiCall(async () => {
+        if (typeof enabled !== "boolean") throw invalidDisplayArgument("整图外框柔化的开关必须是布尔值");
+        return requireApiAction(actions.layers?.setMapEdgeFade, "layers.setMapEdgeFade")(enabled);
+      }),
+      setStateBorderBlend: patch => apiCall(async () => {
+        const changes = normalizePublicOptions(patch, ["enabled", "widthWorld", "strength"], "国界晕染");
+        const fields = Object.keys(changes);
+        if (!fields.length) throw invalidDisplayArgument("请至少指定一个国界晕染参数");
+        const normalized = normalizeStateBorderBlendStyle(changes);
+        for (const key of fields) {
+          if (changes[key] !== normalized[key]) throw invalidDisplayArgument(`国界晕染参数 ${key} 类型或取值范围无效`);
+        }
+        return requireApiAction(actions.layers?.setStateBorderBlend, "layers.setStateBorderBlend")(changes);
+      }),
       setShowHoverInfo: visible => apiCall(() => requireApiAction(actions.layers?.setShowHoverInfo, "layers.setShowHoverInfo")(visible)),
       setMaxCityLabels: limit => apiCall(() => requireApiAction(actions.layers?.setMaxCityLabels, "layers.setMaxCityLabels")(limit))
     }),
@@ -610,6 +624,8 @@ export function buildMethodMetadata() {
       fitView: {stable: "draft", mutates: "camera-state", undoable: false, async: false, requiresConfirm: false},
       setShowOceanHeight: {stable: "draft", mutates: "display-preference", undoable: false, async: true, requiresConfirm: false},
       setSmoothCellBorders: {stable: "draft", mutates: "display-preference", undoable: false, async: true, requiresConfirm: false},
+      setMapEdgeFade: {stable: "draft", mutates: "display-preference", undoable: false, async: true, requiresConfirm: false},
+      setStateBorderBlend: {stable: "draft", mutates: "display-preference", undoable: false, async: true, requiresConfirm: false},
       setShowHoverInfo: {stable: "draft", mutates: "display-preference", undoable: false, async: false, requiresConfirm: false},
       setMaxCityLabels: {stable: "draft", mutates: "display-preference", undoable: false, async: true, requiresConfirm: false}
     },
@@ -904,6 +920,10 @@ export function buildMethodMetadata() {
 function requireApiAction(action, name) {
   if (typeof action !== "function") throw new Error(`API action 未安装：${name}`);
   return action;
+}
+
+function invalidDisplayArgument(message) {
+  return Object.assign(new Error(message), {code: "invalid_argument"});
 }
 
 function normalizePublicOptions(value, allowedFields, label) {

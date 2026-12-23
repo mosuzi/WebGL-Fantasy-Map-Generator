@@ -64,8 +64,12 @@ const layers = api.layers.get();
 await api.layers.setTheme("atlas");
 await api.layers.setViewMode("states");
 await api.layers.setVisible("stateBorders", true);
+await api.layers.setMapEdgeFade(true);
+await api.layers.setStateBorderBlend({enabled: true, widthWorld: 7, strength: 0.25});
 api.layers.fitView();
 ```
+
+“整图外框柔化”使用 `setMapEdgeFade`。国界晕染只在国家视图显示，关闭时调用 `await api.layers.setStateBorderBlend({enabled: false})` 即可保留已选的宽度和强度。两项均为全局偏好，可从 `api.layers.get().data.display` 读回。
 
 图层和相机操作改变页面状态，但不改变地图数据 checksum。PNG 下载、浏览器存档、selection 和 history 只在浏览器运行时可用。
 

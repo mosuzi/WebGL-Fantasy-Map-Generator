@@ -10,13 +10,13 @@ const report = buildDangerRecoveryAudit();
 const generated = JSON.parse(readFileSync(new URL("../docs/generated/interaction-audit/danger-and-recovery.json", import.meta.url), "utf8"));
 assert.deepEqual(generated, report, "危险操作与恢复报告不得落后于当前源码");
 
-assert.equal(report.totals.destructiveUiActions, 25);
-assert.equal(report.totals.destructiveSemantics, 20);
+assert.equal(report.totals.destructiveUiActions, 26);
+assert.equal(report.totals.destructiveSemantics, 21);
 assert.equal(report.totals.canvasDeleteBypasses, 0);
-assert.equal(report.totals.publicApiMethods, 329);
+assert.equal(report.totals.publicApiMethods, 331);
 assert.equal(report.totals.publicApiDangerActions, 19);
 assert.equal(report.totals.localStorageRecoveryActions, 2);
-assert.equal(new Set(report.destructiveUiActions.map(item => item.actionId)).size, 25);
+assert.equal(new Set(report.destructiveUiActions.map(item => item.actionId)).size, 26);
 assert.deepEqual(report.destructiveUiActions.filter(item => item.history === "local-storage").map(item => item.actionId), ["delete-height-template", "delete-custom-unit"]);
 assert(report.destructiveUiActions.filter(item => item.actionId.endsWith("-canvas")).every(item => item.preflight === "delete-impact"
   && item.confirm === (item.actionId === "delete-state-canvas" ? "no-user-confirm" : "native-confirm")));

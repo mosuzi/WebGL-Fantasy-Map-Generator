@@ -6,6 +6,12 @@
 
 浏览器 API 依赖 BrowserRuntimeHost 所持有的 document、renderer、相机、下载、历史和 UI action。普通只读数据并不要求开启开发模式；`debug.enable()` 只打开开发 UI，`debug.snapshot / dumpState / renderer / health` 返回运行与渲染诊断，不是地图事实的唯一来源。
 
+### 显示偏好
+
+用 `await api.layers.setMapEdgeFade(true)` 开启整图外框柔化。用 `await api.layers.setStateBorderBlend({enabled: true, widthWorld: 7, strength: 0.25})` 调整国界晕染，仅在国家视图可见。可传部分字段，至少传一项。开关使用布尔值，宽度为 1～24 个地图单位，强度为 0～1。未知字段、错误类型和越界值会返回 `invalid_argument`，整次修改不生效。
+
+两项沿用当前浏览器的全局偏好，不进入地图撤销历史。调用前可保存 `api.layers.get().data.display`，成功后用返回的 `data.display` 核对。临时调整结束时分别传回原先的 `mapEdgeFade` 和 `stateBorderBlend`。
+
 ### 内置地图模板
 
 `generate.listMapTemplates()` 枚举 16 个离线模板，`generate.getMapTemplate(templateId)` 返回范围、版本、推荐规模、历史年代、来源与资源摘要；两者只读且不会提前加载模板资源。创建前先读取详情，再调用 `generate.createFromTemplate({templateId, cellsTarget, seed, confirm:true})`。创建会替换当前地图，因此必须显式确认；成功后得到普通可编辑地图，模板来源只保留在 metadata，不会持续覆盖后续编辑。资源校验或加载失败时当前地图、revision 和历史保持不变。

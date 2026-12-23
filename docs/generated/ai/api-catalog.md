@@ -2,7 +2,7 @@
 
 > 由 `pnpm run sync:ai-docs` 生成，请勿手工修改。
 
-## 浏览器 API（329）
+## 浏览器 API（331）
 
 | 方法 | 稳定性 | 副作用 | 确认 | AI 手册 |
 |---|---|---|---|---|
@@ -86,6 +86,8 @@
 | `layers.fitView` | stable | runtime-or-ui-state | 否 | `docs/ai/runtime-and-loading.md` |
 | `layers.setShowOceanHeight` | stable | runtime-or-ui-state | 否 | `docs/ai/runtime-and-loading.md` |
 | `layers.setSmoothCellBorders` | stable | runtime-or-ui-state | 否 | `docs/ai/runtime-and-loading.md` |
+| `layers.setMapEdgeFade` | stable | runtime-or-ui-state | 否 | `docs/ai/runtime-and-loading.md` |
+| `layers.setStateBorderBlend` | stable | runtime-or-ui-state | 否 | `docs/ai/runtime-and-loading.md` |
 | `layers.setShowHoverInfo` | stable | runtime-or-ui-state | 否 | `docs/ai/runtime-and-loading.md` |
 | `layers.setMaxCityLabels` | stable | runtime-or-ui-state | 否 | `docs/ai/runtime-and-loading.md` |
 | `units.get` | stable | none-or-export-result | 否 | `docs/ai/runtime-and-loading.md` |

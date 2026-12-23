@@ -3,7 +3,7 @@
     "generatedAt": "由 sync 脚本生成；时间不参与一致性比较",
     "apiVersion": "1.0.0",
     "plannerRecipeSchemaVersion": "1.0.0",
-    "browserMethods": 329,
+    "browserMethods": 331,
     "headlessMethods": 26,
     "headlessWriteVersion": "1.0.0",
     "headlessWriteMethods": 6,
@@ -895,6 +895,28 @@
       "requiresConfirm": false,
       "capabilityGroup": "layers",
       "schemaDiscovery": "window.webglGeneratorApi.info.describe(\"layers.setSmoothCellBorders\")",
+      "handbook": "docs/ai/runtime-and-loading.md"
+    },
+    {
+      "method": "layers.setMapEdgeFade",
+      "stability": "stable",
+      "mutates": "runtime-or-ui-state",
+      "undoable": false,
+      "async": false,
+      "requiresConfirm": false,
+      "capabilityGroup": "layers",
+      "schemaDiscovery": "window.webglGeneratorApi.info.describe(\"layers.setMapEdgeFade\")",
+      "handbook": "docs/ai/runtime-and-loading.md"
+    },
+    {
+      "method": "layers.setStateBorderBlend",
+      "stability": "stable",
+      "mutates": "runtime-or-ui-state",
+      "undoable": false,
+      "async": false,
+      "requiresConfirm": false,
+      "capabilityGroup": "layers",
+      "schemaDiscovery": "window.webglGeneratorApi.info.describe(\"layers.setStateBorderBlend\")",
       "handbook": "docs/ai/runtime-and-loading.md"
     },
     {

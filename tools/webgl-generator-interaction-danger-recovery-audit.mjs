@@ -35,6 +35,7 @@ const DESTRUCTIVE_UI_ACTIONS = Object.freeze([
   action("delete-orphan-note", "删除孤儿备注", "note", "command-validation", "no-user-confirm", "one-command", "undo-after-success", FILES.runtime, "deleteNoteViaApi"),
   action("delete-note-batch", "删除选中备注", "note", "command-validation", "native-confirm", "one-command", "undo-after-success", "app/webgl-generator/src/ui/vue/components/NotesPanel.vue", "确定批量删除"),
   action("delete-measurement", "删除测量", "measurement", "command-validation", "no-user-confirm", "one-command", "undo-after-success", FILES.runtime, "deleteMeasurementViaApi"),
+  action("delete-zone", "删除地区", "zone", "command-validation", "no-user-confirm", "one-command", "undo-after-success", FILES.runtime, "createDeleteZoneCommand(zoneId)"),
   action("delete-visual-theme", "删除用户主题", "visual-theme", "ui-validation", "no-user-confirm", "one-command", "undo-after-success", FILES.runtime, "deleteRuntimeVisualTheme"),
   action("reset-label-styles", "重置全部标签样式", "label-style", "command-validation", "no-user-confirm", "one-command", "undo-after-success", FILES.controlPanel, "webgl-generator-label-styles-reset-all"),
   action("delete-namebase", "删除用户名称库", "namebase", "shared-namebase-action", "native-confirm", "one-command", "undo-after-success", FILES.runtime, "deleteNamebaseViaAction"),
@@ -251,7 +252,7 @@ function listApplicationSourceFiles() {
 
 function discoverPanelCallbackContainers(source) {
   const containers = [];
-  const panelPattern = /\bcreate([A-Z][A-Za-z0-9]*)Panel\s*\([^,]+,\s*[^,]+,\s*\{/g;
+  const panelPattern = /\bcreate([A-Z][A-Za-z0-9]*)Panel\s*\([^,]+,\s*[^,]+,\s*(?:\w+Component\s*,\s*)?\{/g;
   for (const match of source.matchAll(panelPattern)) {
     const openIndex = match.index + match[0].lastIndexOf("{");
     const closeIndex = findMatchingDelimiter(source, openIndex, "{", "}");

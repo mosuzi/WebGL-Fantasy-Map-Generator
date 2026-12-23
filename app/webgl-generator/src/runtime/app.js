@@ -4690,7 +4690,7 @@ function setRuntimeStateBorderBlend(state, documentRef, patch = {}) {
   return measureHealthOperation(state, "set-state-border-blend", {stateBorderBlend: next, timings: {}}, () => {
     updateControlPreferences(documentRef, {stateBorderBlend: next});
     state.renderer?.setViewOptions?.({stateBorderBlend: next});
-    updateRuntimePanel(documentRef, state);
+    // 晕染没有独立统计行，显示操作提交后再统一同步面板。
     return runtimeDisplayActionResult(state, documentRef, ["display-preference", "renderer", "runtime-panel"]);
   });
 }

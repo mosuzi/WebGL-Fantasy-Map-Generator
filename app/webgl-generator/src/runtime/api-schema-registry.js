@@ -57,7 +57,38 @@ const REFERENCE_RULES = Object.freeze([
   [/(selection|objects)/, ["object"]]
 ]);
 
+const borderBlendProperties = {
+  enabled: {type: "boolean"},
+  widthWorld: {type: "number", minimum: 1, maximum: 24, description: "晕染宽度，以地图单位计"},
+  strength: {type: "number", minimum: 0, maximum: 1, description: "晕染强度"}
+};
+const borderDisplayResult = {
+  type: "object", required: ["display"],
+  properties: {
+    display: {
+      type: "object", required: ["mapEdgeFade", "stateBorderBlend"],
+      properties: {
+        mapEdgeFade: {type: "boolean"},
+        stateBorderBlend: {type: "object", properties: borderBlendProperties, required: Object.keys(borderBlendProperties)}
+      }
+    }
+  }
+};
+
 const METHOD_OVERRIDES = Object.freeze({
+  "layers.setMapEdgeFade": {
+    arguments: [argument("enabled", {type: "boolean", description: "是否柔化整图外框"})],
+    result: borderDisplayResult,
+    examples: [[true], [false]]
+  },
+  "layers.setStateBorderBlend": {
+    arguments: [argument("patch", {
+      type: "object", properties: borderBlendProperties, additionalProperties: false, minProperties: 1,
+      description: "更新国家视图的国界晕染偏好，保留未传入的字段"
+    })],
+    result: borderDisplayResult,
+    examples: [[{enabled: true, widthWorld: 7, strength: 0.25}], [{enabled: false}]]
+  },
   "debug.simulateContextLoss": {
     arguments: [argument("options", {
       type: "object",

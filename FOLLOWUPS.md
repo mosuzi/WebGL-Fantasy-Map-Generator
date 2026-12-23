@@ -45,5 +45,4 @@ S 为本轮讨论编号，不预占权威编号。源码依据、与已批准项
 
 | 编号 | 证据与边界 |
 | --- | --- |
-| T-02 | [能力矩阵](docs/audits/console-api-full-capability-matrix.md)仍有 `layers.setMapEdgeFade` 和 `layers.setStateBorderBlend` 两个缺口。界面支持地图边缘渐隐和国界晕染，是否开放对应方法待裁定。 |
 | T-03 | 旧的拾取准备范围报错在原配方连续运行时未复现。Chrome 使用 `planner-colonization-browser`、8000 格、continents，在 `commitRule`、`commitCellCreate`、`commitPlainEdit` 的执行前后各等两帧，割让、划省、格 1951 建城后，路段 155 → 205 预检通过，创建时返回 `operation_failed`，提示路线规划已过期。地图修订和撤销深度都保持 3。仅在建城后等两帧的对照成功。需核对来源数据和同步时序，不能移除过期检查。 |
