@@ -5,6 +5,7 @@ import {generatePlaceholderMap} from "../app/webgl-generator/src/generator/index
 import {buildRivers} from "../app/webgl-generator/src/generator/rivers.js";
 import {
   finalizeSettlements,
+  isSettlementWaterRoutePathValid,
   regenerateSettlementsWithinPolitics,
   routeNetworkEndpointBudget,
   selectSeaRouteNetworkBurgs,
@@ -24,6 +25,7 @@ const report = [];
 
 auditPureSparseSelection();
 auditZeroHabitabilityLandPassage();
+auditRiverPortEdges();
 
 for (const testCase of cases) {
   const startedAt = performance.now();
@@ -129,6 +131,34 @@ function auditZeroHabitabilityLandPassage() {
     goods: []
   };
   assert.deepEqual(traceSettlementRoutePath(pack, 0, 2), [0, 1, 2], "连续陆地不得因零适居度群系被道路寻路视为断裂");
+}
+
+function auditRiverPortEdges() {
+  const pack = {
+    cells: {
+      i: [0, 1, 2], h: [21, 18, 18], c: [[1, 2], [0], [0]], p: [[0, 0], [1, 0], [0, 1]],
+      r: [5, 0, 0], fl: [1069, 0, 0], haven: [1, 0, 0], t: [1, -1, -1], temp: [10, 10, 10]
+    },
+    rivers: [{i: 5, cells: [0, 2]}]
+  };
+  const check = (water, allowed) => {
+    for (const path of [[0, water], [water, 0]]) {
+      assert.deepEqual(traceSettlementWaterRoutePath(pack, ...path), allowed ? path : [], `水路寻路 ${path.join("→")}`);
+      assert.equal(isSettlementWaterRoutePathValid(pack, path), allowed, `水路校验 ${path.join("→")}`);
+    }
+  };
+  check(1, false);
+  check(2, true);
+  // 未达到通航阈值的沿岸城镇仍可双向使用港湾，不能穿过无河流边的可航河格。
+  for (const flux of [1, 99, 100]) {
+    pack.cells.fl[0] = flux;
+    check(1, flux < 100);
+    check(2, true);
+  }
+  pack.cells.r[0] = 0;
+  pack.rivers = [];
+  check(1, true);
+  check(2, false);
 }
 
 function auditRouteNetwork(map, label) {

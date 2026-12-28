@@ -3,12 +3,18 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 
 import {generatePlaceholderMap} from "../app/webgl-generator/src/generator/index.js";
+import {assertOceanCurrentWorldIdentity, snapshotOceanCurrentWorldIdentity} from "../app/webgl-generator/src/generator/ocean-current-world.js";
+import {runOceanCurrentWorldWorkerTask} from "../app/webgl-generator/src/runtime/ocean-current-world-worker-task.js";
+import {OCEAN_CURRENT_WORLD_REBUILD_ORDER} from "../app/webgl-generator/src/runtime/ocean-current-world-rebuild.js";
+import {active, allReferences, sampleReferences} from "./webgl-generator-world-lock-fixture.mjs";
 import {
   captureRegenerationConstraintBundle,
+  captureWorldLockVerifier,
   isRegenerationConstraintDomainFullyLocked,
   REGENERATION_CONSTRAINT_DOMAIN_KINDS
 } from "../app/webgl-generator/src/runtime/regeneration-constraint-bundle.js";
-import {REGENERATION_LOCK_KINDS} from "../app/webgl-generator/src/runtime/regeneration-locks.js";
+import {regenerationLockFingerprint, REGENERATION_LOCK_KINDS} from "../app/webgl-generator/src/runtime/regeneration-locks.js";
+import {fingerprintGridTopologyLocks} from "../app/webgl-generator/src/runtime/grid-topology-worker-task.js";
 
 const map = generatePlaceholderMap({
   seed: "regeneration-constraint-bundle",
@@ -115,15 +121,169 @@ assert(removedFastReference, "fast precheck 部分锁反例缺少可移除引用
 assert.equal(isRegenerationConstraintDomainFullyLocked(fastWorldMap, "world"), false, "缺少一个活动引用的 world 被误判为全锁");
 fastWorldMap.regenerationLocks.entries.push(removedFastReference);
 
+// 对照独立的原始计算，尤其不能漏掉原地改动和同长度替换。
+const checkMap = {regenerationLocks: structuredClone(fastWorldStore)};
+const checkFingerprint = () => {
+  const expected = fingerprintGridTopologyLocks(checkMap);
+  assert.equal(regenerationLockFingerprint(checkMap), expected);
+  assert.equal(regenerationLockFingerprint(checkMap), expected);
+  return expected;
+};
+const initialFingerprint = checkFingerprint();
+const rows = checkMap.regenerationLocks.entries;
+rows.reverse();
+assert.equal(checkFingerprint(), initialFingerprint);
+rows.at(-1).id = 0;
+const changedFingerprint = checkFingerprint();
+assert.notEqual(changedFingerprint, initialFingerprint);
+rows.at(-1).kind = "city";
+assert.notEqual(checkFingerprint(), changedFingerprint);
+const replaced = checkMap.regenerationLocks.entries = structuredClone(fastWorldStore.entries);
+assert.equal(checkFingerprint(), initialFingerprint);
+checkMap.regenerationLocks.version++;
+assert.notEqual(checkFingerprint(), initialFingerprint);
+checkMap.regenerationLocks.version--;
+replaced.pop();
+assert.notEqual(checkFingerprint(), initialFingerprint);
+
 const appSource = readFileSync(new URL("../app/webgl-generator/src/runtime/app.js", import.meta.url), "utf8");
 const worldActionSource = appSource.slice(
   appSource.indexOf("async function applyOceanCurrentWorldRebuildViaAction"),
   appSource.indexOf("function normalizeClimateApiPatch")
 );
-assert.match(worldActionSource, /const worldFullyLocked = isRegenerationConstraintDomainFullyLocked\(map, "world"\)/u, "world action 未使用无快照全锁预检");
-assert.match(worldActionSource, /const constraintBundle = worldFullyLocked \? null : captureRegenerationConstraintBundle\(map, \{closure: \["world"\]\}\)/u, "world action 全锁时仍捕获完整主线程 bundle");
-assert.match(worldActionSource, /worldFullyLocked && output\?\.result\?\.executed !== false/u, "world fast precheck 与 Worker 执行矛盾时未在提交前拒绝");
-assert.match(worldActionSource, /if \(!constraintBundle\) throw /u, "world 实际提交未强制持有完整 constraint bundle");
+// 第 365 项取消了整链全锁短路，快速判定只描述输入的覆盖率。
+assert.doesNotMatch(worldActionSource, /worldFullyLocked|isRegenerationConstraintDomainFullyLocked|domain-fully-locked/);
+assert.match(worldActionSource, /const constraintBundle = captureWorldLockVerifier\(map\);[\s\S]*executeWorkerMapMutation/);
+assert.match(worldActionSource, /assertOutput:[^;]*validateFoundationWorkerOutput\(\{task: OCEAN_CURRENT_WORLD_WORKER_TASK, binding, renderBinding, output\}\)/);
+assert.match(worldActionSource, /assertCommitted:[^{]*\{\s*assertOceanCurrentWorldIdentity\(state\.map, identity\);\s*constraintBundle\.assertDomain\(state\.map, "world", "after"\);/);
+
+const world = generatePlaceholderMap({seed: "ocean-current-world-worker-browser", cellsTarget: 1000, heightmapTemplate: "continents"});
+const samples = sampleReferences(world);
+const runs = [];
+for (const [mode, entries] of [
+  ["unlocked", []],
+  ["state-only", samples.filter(ref => ref.kind === "state")],
+  ["province-only", samples.filter(ref => ref.kind === "province")],
+  ["city-only", samples.filter(ref => ref.kind === "city")],
+  ["partial", samples],
+  ["full", allReferences(world)]
+]) runs.push(await verifyWorld(world, mode, entries));
+runs.push(await verifyWorld(fastWorldMap, "full", fastWorldReferences));
+
+async function verifyWorld(source, mode, entries) {
+  const input = structuredClone(source);
+  input.regenerationLocks = {version: 1, entries: structuredClone(entries)};
+  const store = input.regenerationLocks;
+  const before = captureRegenerationConstraintBundle(input, {closure: ["world"]});
+  const verifier = captureWorldLockVerifier(input);
+  assert.deepEqual(verifier.lockedCultures, before.lockedCultures);
+  assert.deepEqual(verifier.lockedReligions, before.lockedReligions);
+  const identity = snapshotOceanCurrentWorldIdentity(input);
+  assert.equal(before.isDomainFullyLocked("world"), mode === "full");
+  assert.equal(isRegenerationConstraintDomainFullyLocked(input, "world"), mode === "full");
+  assert.equal(before.selectedKinds.reduce((sum, kind) => sum + before.ids(kind).length, 0), entries.length);
+  if (mode === "full" || mode === "partial") assert.equal(new Set(entries.map(ref => ref.kind)).size, 15);
+  const stages = [];
+  const binding = {operationId: "world-test-" + mode};
+  const output = await runOceanCurrentWorldWorkerTask({map: input, seed: "different-seed"}, {
+    binding,
+    report(system) {
+      if (OCEAN_CURRENT_WORLD_REBUILD_ORDER.includes(system)) {
+        assert.equal(input.regenerationLocks.entries.length, 0, "选址和重算期间不应看到锁仓");
+        stages.push(system);
+      }
+    }
+  });
+  const result = output.result;
+  assert.equal(output.binding, binding);
+  assert.equal(result.executed, true);
+  assert.equal(result.steps.length, 11);
+  assert.deepEqual(stages, OCEAN_CURRENT_WORLD_REBUILD_ORDER);
+  assert.deepEqual(result.executionOrder, stages);
+  assert.deepEqual(result.steps.map(step => step.system), stages);
+  assert(result.steps.every(step => step.executed && step.reason !== "domain-fully-locked"));
+  assert.deepEqual(result.staleSystems, []);
+  assert.equal(output.replacementMap, input);
+  assert.equal(input.regenerationLocks, store);
+  assert.deepEqual(input.regenerationLocks.entries, entries);
+  before.assertDomain(input, "world", "after");
+  verifier.assertDomain(input, "world", "after");
+  assertOceanCurrentWorldIdentity(input, identity);
+  assert.notDeepEqual(input.grid.cells.temp, source.grid.cells.temp, "锁住对象不能跳过气候重算");
+  assert.equal(input.oceanCurrents.seed, "different-seed:currents");
+  const currents = active(input.oceanCurrents.currents);
+  assert.equal(input.oceanCurrents.metadata.count, currents.length);
+  if (mode === "unlocked") assert.notDeepEqual(currents, active(source.oceanCurrents.currents));
+  const ids = allReferences(input).map(({kind, id}) => kind + ":" + id);
+  const unique = new Set(ids);
+  assert.equal(unique.size, ids.length, "合并产生了重复身份");
+  for (const ref of entries) assert(unique.has(ref.kind + ":" + ref.id), "锁定身份丢失 " + ref.kind + ":" + ref.id);
+  const cities = active(input.settlements.cities);
+  assert.equal(input.summary.settlements.cityCount, cities.length);
+  assert.equal(input.summary.settlements.routeCount, active(input.settlements.routes).length);
+  assert.equal(input.summary.politics.stateCount, active(input.politics.states, true).length);
+  assert.equal(input.summary.politics.provinceCount, active(input.politics.provinces, true).length);
+  assert.equal(input.summary.economy.deals, active(input.pack.deals).length);
+  const lockedMarkets = new Set(before.lockedMarkets.map(market => market.i));
+  const lockedDeals = new Set(before.ids("trade-flow"));
+  for (const cell of input.pack.cells.i) {
+    const from = source.pack.cells.market[cell], to = input.pack.cells.market[cell];
+    if (lockedMarkets.has(from) || lockedMarkets.has(to)) assert.equal(to, from, "锁定市场的领地变化 " + cell);
+  }
+  for (const deal of active(input.pack.deals)) {
+    if (lockedDeals.has(String(deal.id ?? deal.i))) continue;
+    for (const side of ["seller", "buyer"]) {
+      if (deal[side + "Type"] !== "market") continue;
+      assert(!lockedMarkets.has(deal[side]), "新交易借用了锁定市场编号");
+      assert.equal(input.pack.markets[deal[side]]?.i, deal[side]);
+    }
+  }
+  assert.equal(input.summary.rivers.rivers, active(input.rivers.rivers).length);
+  assert.equal(active(input.pack.burgs, true).length, cities.length);
+  for (const state of active(input.pack.states, true)) {
+    if (state.capital) assert.equal(input.pack.burgs[state.capital]?.state, state.i, "首都编号被异国复用");
+  }
+  for (const province of active(input.pack.provinces, true)) {
+    if (province.burg) assert.equal(input.pack.burgs[province.burg]?.province, province.i, "省会编号被邻省复用");
+  }
+  if (mode === "state-only") {
+    const id = before.lockedStates[0].capital;
+    assert.equal(input.pack.burgs[id].cell, source.pack.burgs[id].cell);
+    assert.notDeepEqual(input.pack.burgs[id], source.pack.burgs[id], "锁国不得顺带锁城");
+  }
+  for (const city of cities) {
+    const burg = input.pack.burgs[city.burgId];
+    assert.equal(burg.cityId, city.id);
+    assert.equal(burg.cell, city.packCell);
+    assert.equal(input.grid.cells.burg[city.cell], city.id);
+    assert.equal(input.pack.cells.burg[city.packCell], city.burgId);
+    assert.equal(input.pack.cells.state[city.packCell], city.state);
+    assert.equal(input.pack.cells.province[city.packCell], city.province);
+    assert.equal(burg.state, city.state);
+    assert.equal(burg.province, city.province);
+    assert.equal(Boolean(city.capital), input.pack.states[city.state]?.capital === city.burgId);
+    assert.equal(Boolean(city.provincial), input.pack.provinces[city.province]?.burg === city.burgId);
+    assert.equal(Boolean(burg.capital), Boolean(city.capital));
+    assert.equal(Boolean(burg.provincial), Boolean(city.provincial));
+  }
+  if (mode === "full") {
+    const locked = input.oceanCurrents.currents.find(Boolean);
+    assert(locked);
+    locked.strength += 1;
+    assert.throws(() => before.assertDomain(input, "world", "after"), error =>
+      error.code === "regeneration_lock_conflict" && error.details.kind === "ocean-current");
+    assert.throws(() => verifier.assertDomain(input, "world", "after"), error =>
+      error.code === "regeneration_lock_conflict" && error.details.kind === "ocean-current");
+  }
+  return {mode, locks: entries.length, stages: stages.length, cities: cities.length};
+}
+
+const failed = structuredClone(world);
+failed.regenerationLocks = {version: 1, entries: samples};
+const originalStore = failed.regenerationLocks;
+await assert.rejects(runOceanCurrentWorldWorkerTask({map: failed, faultAt: "after:rivers"}), /故障注入/);
+assert.equal(failed.regenerationLocks, originalStore, "失败后未归还原锁仓");
+assert.deepEqual(originalStore.entries, samples);
 
 console.log(JSON.stringify({
   ok: true,
@@ -131,80 +291,11 @@ console.log(JSON.stringify({
   immutable: true,
   exactSlices: ["states-provinces", "economy"],
   compositeFullLock: true,
+  runs,
   fastWorld: {locks: fastWorldReferences.length, durationMs: Number(fastWorldMs.toFixed(1)), partialRejected: true},
   conflict: "regeneration_lock_conflict"
 }, null, 2));
 
-function sampleReferences(value) {
-  const states = active(value.politics.states, true);
-  const regimentalState = states.find(state => active(state.military).length);
-  const regiment = active(regimentalState?.military)[0];
-  const left = states[0];
-  const right = states[1];
-  const samples = [
-    ["state", active(value.politics.states, true)[0]],
-    ["province", active(value.politics.provinces, true)[0]],
-    ["city", active(value.settlements.cities)[0]],
-    ["route", active(value.settlements.routes)[0]],
-    ["river", active(value.rivers.rivers)[0]],
-    ["marker", active(value.markers.markers)[0]],
-    ["religion", active(value.society.religions, true)[0]],
-    ["culture", active(value.society.cultures, true)[0]],
-    ["zone", active(value.zones.zones)[0]],
-    ["feature", active(value.pack.features)[0]],
-    ["ocean-current", active(value.oceanCurrents.currents)[0]],
-    ["economy-market", active(value.pack.markets, true)[0]],
-    ["trade-flow", active(value.pack.deals)[0]]
-  ];
-  const references = samples.map(([kind, object]) => {
-    assert(object, `固定图缺少 ${kind} 样本`);
-    return {kind, id: object.id ?? object.i};
-  });
-  assert(left && right, "固定图缺少外交国家对");
-  references.push({
-    kind: "diplomacy-relation",
-    id: `${Math.min(left.i, right.i)}:${Math.max(left.i, right.i)}`
-  });
-  assert(regimentalState && regiment, "固定图缺少军团");
-  references.push({
-    kind: "military",
-    id: `${regimentalState.i}:${regiment.i}`
-  });
-  return REGENERATION_LOCK_KINDS.map(kind => references.find(reference => reference.kind === kind));
-}
-
-function active(rows, positive = false) {
-  return (rows || []).filter(object => object && !object.removed && (!positive || Number(object.i ?? object.id) > 0));
-}
-
 function findById(rows, id) {
   return (rows || []).find(object => String(object?.id ?? object?.i) === String(id));
-}
-
-function allReferences(value) {
-  const states = active(value.politics?.states, true);
-  const references = [
-    ...active(value.politics?.states, true).map(object => ({kind: "state", id: object.i})),
-    ...active(value.politics?.provinces, true).map(object => ({kind: "province", id: object.i})),
-    ...active(value.settlements?.cities).map(object => ({kind: "city", id: object.id ?? object.i})),
-    ...active(value.settlements?.routes).map(object => ({kind: "route", id: object.id ?? object.i})),
-    ...active(value.rivers?.rivers).map(object => ({kind: "river", id: object.id ?? object.i})),
-    ...active(value.markers?.markers).map(object => ({kind: "marker", id: object.id ?? object.i})),
-    ...active(value.society?.religions, true).map(object => ({kind: "religion", id: object.i})),
-    ...active(value.society?.cultures, true).map(object => ({kind: "culture", id: object.i})),
-    ...active(value.zones?.zones).map(object => ({kind: "zone", id: object.id ?? object.i})),
-    ...active(value.pack?.features).map(object => ({kind: "feature", id: object.id ?? object.i})),
-    ...active(value.oceanCurrents?.currents).map(object => ({kind: "ocean-current", id: object.id})),
-    ...active(value.pack?.markets, true).map(object => ({kind: "economy-market", id: object.i})),
-    ...active(value.pack?.deals).map(object => ({kind: "trade-flow", id: object.id ?? object.i}))
-  ];
-  for (let left = 0; left < states.length; left++) {
-    for (let right = left + 1; right < states.length; right++) {
-      references.push({kind: "diplomacy-relation", id: `${states[left].i}:${states[right].i}`});
-    }
-  }
-  for (const state of states) {
-    for (const regiment of active(state.military)) references.push({kind: "military", id: `${state.i}:${regiment.i}`});
-  }
-  return references;
 }

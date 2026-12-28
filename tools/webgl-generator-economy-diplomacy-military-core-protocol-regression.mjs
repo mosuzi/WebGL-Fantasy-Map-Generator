@@ -474,34 +474,46 @@ try {
   const policyFront = structuredClone(outputs["military-policy"].output);
   const policyFrontMilitary = operation(policyFront.patch, "military").value;
   const policyFrontPackMilitary = operation(policyFront.patch, "pack.military").value;
-  const sourceFront = policyFrontMilitary.fronts[0];
-  if (sourceFront) {
-    sourceFront.borderCells = [999999];
-    policyFrontPackMilitary.fronts[0].borderCells = [999999];
-  } else {
-    const invalidFront = {id: "policy:unrelated-front", attacker: otherState.i, defender: 999999, borderCells: [999999], borderCellPairs: []};
-    policyFrontMilitary.fronts.push(structuredClone(invalidFront));
-    policyFrontPackMilitary.fronts.push(structuredClone(invalidFront));
-    policyFrontMilitary.metadata.fronts = policyFrontPackMilitary.metadata.fronts = policyFrontMilitary.fronts.length;
-  }
-  assert.doesNotThrow(() => validate("military-policy", policyFront));
+  const invalidFront = {id: "policy:unrelated-front", attacker: otherState.i, defender: 999999, borderCells: [999999], borderCellPairs: []};
+  policyFrontMilitary.fronts.push(structuredClone(invalidFront));
+  policyFrontPackMilitary.fronts.push(structuredClone(invalidFront));
+  policyFrontMilitary.metadata.fronts = policyFrontPackMilitary.metadata.fronts = policyFrontMilitary.fronts.length;
+  assertProtocol(() => validate("military-policy", policyFront), "military-policy-front-scope-invalid");
 
-  const unrelatedSource = generatePlaceholderMap({seed: "policy-valid-unrelated", cellsTarget: 10000, heightmapTemplate: "continents"});
-  unrelatedSource.politics.states = structuredClone(unrelatedSource.pack.states);
-  const unrelatedTarget = unrelatedSource.pack.states.find(item => item?.i && !item.removed && item.military?.length);
-  assert.ok(unrelatedTarget, "军事策略非目标战线负例缺少目标国家");
-  const unrelatedRatios = normalizeUnitRatios(unrelatedTarget.militaryPolicy?.unitRatios || {});
-  const unrelatedRequest = {stateId: unrelatedTarget.i, ratios: normalizeUnitRatios({...unrelatedRatios, infantry: unrelatedRatios.infantry + 0.7, cavalry: unrelatedRatios.cavalry * 0.35}), confirm: true};
-  const unrelatedOutput = await runMilitaryPolicyWorkerTask({map: structuredClone(unrelatedSource), request: unrelatedRequest, binding}, context(binding));
-  const unrelatedPolicy = getMilitaryPolicyWorkerPatchPolicy(unrelatedSource, unrelatedOutput.patch, unrelatedRequest.stateId);
-  const unrelatedFrontOutput = structuredClone(unrelatedOutput);
-  const unrelatedMilitary = operation(unrelatedFrontOutput.patch, "military").value;
-  const unrelatedPackMilitary = operation(unrelatedFrontOutput.patch, "pack.military").value;
-  const unrelatedFrontIndex = unrelatedMilitary.fronts.findIndex(front => Number(front.attacker) !== unrelatedRequest.stateId && Number(front.defender) !== unrelatedRequest.stateId);
-  assert.ok(unrelatedFrontIndex >= 0, "军事策略非目标战线负例缺少真实战线");
-  unrelatedMilitary.fronts[unrelatedFrontIndex].label = "request-scope-drift";
-  unrelatedPackMilitary.fronts[unrelatedFrontIndex].label = "request-scope-drift";
-  assertProtocol(() => validateEconomyDiplomacyMilitaryWorkerOutput({kind: "military-policy", sourceMap: unrelatedSource, binding, output: unrelatedFrontOutput, policy: unrelatedPolicy, expectation: {stateId: unrelatedRequest.stateId}}), "military-policy-front-scope-invalid");
+  // 同一条真实战线的派生引用可由交战双方更新，第三国不能改动这条战线。
+  const frontSource = generatePlaceholderMap({seed: "policy-valid-unrelated", cellsTarget: 10000, heightmapTemplate: "continents"});
+  frontSource.politics.states = structuredClone(frontSource.pack.states);
+  const active = frontSource.pack.states.filter(item => item?.i && !item.removed && item.military?.length);
+  const front = frontSource.military.fronts.find(item => item.borderCells?.length && item.attacker !== item.defender
+    && active.some(state => state.i === item.attacker) && active.some(state => state.i === item.defender));
+  assert.ok(front, "军事策略正例缺少交战双方均有军团的真实战线");
+  const third = active.find(state => state.i !== front.attacker && state.i !== front.defender);
+  assert.ok(third, "军事策略非目标战线负例缺少第三国");
+  for (const stateId of [front.attacker, front.defender, third.i]) {
+    const ratios = normalizeUnitRatios(frontSource.pack.states[stateId].militaryPolicy?.unitRatios || {});
+    const request = {stateId, ratios: normalizeUnitRatios({...ratios, infantry: ratios.infantry + 0.7, cavalry: ratios.cavalry * 0.35}), confirm: true};
+    const output = await runMilitaryPolicyWorkerTask({map: structuredClone(frontSource), request, binding}, context(binding));
+    const policy = getMilitaryPolicyWorkerPatchPolicy(frontSource, output.patch, stateId);
+    const check = result => validateEconomyDiplomacyMilitaryWorkerOutput({kind: "military-policy", sourceMap: frontSource, binding, output: result, policy, expectation: {stateId}});
+    check(output);
+    const mutateFront = changes => {
+      const result = structuredClone(output);
+      for (const root of ["military", "pack.military"]) {
+        const row = operation(result.patch, root).value.fronts.find(item => item.id === front.id);
+        assert.ok(row, `${root} 缺少战线 ${front.id}`);
+        Object.assign(row, changes);
+      }
+      return result;
+    };
+    const badReference = mutateFront({borderCells: [999999]});
+    if (stateId === third.i) {
+      assertProtocol(() => check(badReference), "military-policy-front-scope-invalid");
+      const badLabel = mutateFront({label: "request-scope-drift"});
+      assertProtocol(() => check(badLabel), "military-policy-front-scope-invalid");
+    } else {
+      assert.doesNotThrow(() => check(badReference));
+    }
+  }
 
   console.log(JSON.stringify({ok: true, manifests: ["economy", "diplomacy", "military"], workers: ["economy.compute", "regeneration.compute:diplomacy", "regeneration.compute:military", "military-policy.compute"], writes: {economyRoots: ECONOMY_WORKER_WRITE_SET.length, diplomacy: DIPLOMACY_WORKER_WRITE_SET.length, military: MILITARY_REGENERATION_WORKER_WRITE_SET.length, militaryPolicyRoots: MILITARY_POLICY_WORKER_WRITE_SET.length}, performance: {economyOperations: economyOutput.patch.operations.length, economyValidationMs}, acceptedSoftRelations: ["economy-mirror", "economy-deal-extra-field", "economy-metadata-extra-field", "diplomacy-mirror", "diplomacy-relation-mirror", "diplomacy-stale-military-state", "diplomacy-stale-military-metadata", "diplomacy-stale-military-freshness", "diplomacy-warzone-state-reference", "diplomacy-warzone-cell-owner", "diplomacy-zone-metadata", "military-mirror", "military-event-archive-flags", "military-event-content", "military-event-generation", "military-event-sequence", "military-policy-mirror", "military-policy-metadata-summary", "military-policy-target-front-reference"], rejected: ["stale-binding", "stale-render-binding", "incomplete-render-binding", "missing-render-binding", "partial-write-set", "required-delete", "generation-log-shape", "generation-log-prefix", "generation-counter", "path-escape", "data-view", "economy-item-replacement", "economy-item-reference-replacement", "economy-unknown-field", "economy-collection-replacement", "economy-burg-object-replacement", "diplomacy-warzone-cell-bounds", "military-reference", "military-policy-cross-state", "military-policy-result-state", "military-policy-event-scope", "military-policy-root-scope", "military-policy-campaign-scope", "military-policy-unrelated-front"], browserRuns: 0}, null, 2));
 

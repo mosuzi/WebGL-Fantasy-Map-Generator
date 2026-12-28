@@ -303,7 +303,10 @@ export function reexpandPackPoliticsPreservingIdentity(grid, society, pack, sett
   const provinceIdentity = snapshotPoliticalIdentity(provinces);
   const unanchoredStateIds = repairStateCapitalAnchors(pack, states, lockedStates.requiredIds);
   for (const stateId of unanchoredStateIds) lockedStates.requiredIds.add(stateId);
-  const stateAnchors = preservedProvinceStateAnchors(pack, provinces);
+  // 整链重算会临时隐藏锁国。其未锁子省没有可供扩张的父国，不能据此删除稳定身份。
+  const detached = new Set(provinces.filter(p => p?.i && !p.removed && !states[p.state]).map(p => p.i));
+  const expanding = detached.size ? provinces.map(p => detached.has(p?.i) ? null : p) : provinces;
+  const stateAnchors = preservedProvinceStateAnchors(pack, expanding);
   const protectedStateCells = new Set([...stateAnchors.cells, ...lockedStates.packCells]);
   expandPackStates(pack, states, society, stateAnchors, lockedStates);
   normalizePackStates(pack, states, protectedStateCells, lockedStates.ids);
@@ -314,11 +317,17 @@ export function reexpandPackPoliticsPreservingIdentity(grid, society, pack, sett
   findStateNeighbors(pack, states, lockedStates.ids);
   grid.cells.state = mirrorPackStateToGrid(grid, pack, lockedStates.gridOwners, lockedStates.ids);
 
-  const provinceIds = seedPreservedProvinceCenters(pack, states, provinces, lockedProvinces, lockedStates);
-  expandPackProvinces(pack, provinces, provinceIds, Infinity, lockedProvinces.packOwners);
-  fillPreservedProvinceGaps(pack, provinces, provinceIds);
-  justifyPackProvinces(pack, provinces, provinceIds, lockedProvinces.packOwners);
-  smoothPackProvinceBoundarySpikes(pack, provinces, provinceIds, lockedProvinces.packOwners);
+  const provinceIds = seedPreservedProvinceCenters(pack, states, expanding, lockedProvinces, lockedStates);
+  expandPackProvinces(pack, expanding, provinceIds, Infinity, lockedProvinces.packOwners);
+  fillPreservedProvinceGaps(pack, expanding, provinceIds);
+  justifyPackProvinces(pack, expanding, provinceIds, lockedProvinces.packOwners);
+  smoothPackProvinceBoundarySpikes(pack, expanding, provinceIds, lockedProvinces.packOwners);
+  if (detached.size) {
+    for (const cell of pack.cells.i) {
+      const id = pack.cells.province?.[cell];
+      if (detached.has(id)) provinceIds[cell] = id;
+    }
+  }
   collectProvinceStatistics(pack, provinces, provinceIds, lockedProvinces.ids);
   assignProvincePoles(pack, provinces, provinceIds, lockedProvinces.ids);
   findPackProvinceNeighbors(pack, provinces, provinceIds, lockedProvinces.ids);

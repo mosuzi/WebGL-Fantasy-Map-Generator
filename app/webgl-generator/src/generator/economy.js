@@ -128,27 +128,53 @@ export function prepareInitialGoods(pack, options = {}) {
   return assignment.metadata;
 }
 
-export function buildEconomy(pack, options = {}) {
+function calculateEconomyResources(pack, rawGoods, random) {
+  const assignment = assignResourceGoods(pack, rawGoods, random, {includeMarkers: true, preserveExisting: true});
+  writeResourceGoods(pack, assignment);
+  restoreSuitabilityBase(pack);
+  const resourcePopulation = applyResourcePopulationBonus(pack, {markerOnly: true});
+  captureSuitabilityBase(pack);
+  applySuitabilityOverrides(pack);
+  return resourcePopulation;
+}
+
+// 新图选省会需要最终适居度，但寻路和后续标记仍消费原有的自然资源与人口。
+// 仅隔离原地写入的两列，经济阶段接收同一份计算结果和随机源，避免重复加成。
+export function prepareGeneratedResources(pack, markers, options) {
+  const random = createRandom(`${options.seed}:economy`);
+  const rawGoods = ensurePackGoods(pack).filter(good => good?.distribution);
+  const cells = {...pack.cells, s: pack.cells.s.slice(), pop: pack.cells.pop.slice()};
+  const projected = {...pack, markers, cells, metadata: {}};
+  const resourcePopulation = calculateEconomyResources(projected, rawGoods, random);
+  const {s, pop, suitabilityBase, suitabilityOverride, good, goodSupply, goodSource} = cells;
+  return {
+    random, resourcePopulation, resourceGoods: projected.metadata.resourceGoods,
+    columns: {s, pop, suitabilityBase, suitabilityOverride, good, goodSupply, goodSource}
+  };
+}
+
+export function buildEconomy(pack, options = {}, prepared = null) {
   const locks = prepareEconomyRegenerationLocks(pack, options);
   const protectedStateIds = regenerationSnapshotIds(options.lockedStates);
   const protectedProvinceIds = regenerationSnapshotIds(options.lockedProvinces);
   const protectedBurgIds = collectProtectedEconomyBurgIds(pack, locks, options);
-  const random = createRandom(`${options.seed}:economy`);
+  const random = prepared?.random ?? createRandom(`${options.seed}:economy`);
   const goods = ensurePackGoods(pack);
   const rawGoods = goods.filter(good => good?.distribution);
   const manufacturedGoods = goods.filter(good => good?.recipes?.length);
   const aliveBurgs = (pack.burgs || []).filter(burg => burg?.i && !burg.removed);
   const states = (pack.states || []).filter(state => state?.i && !state.removed);
 
-  const resourceAssignment = assignResourceGoods(pack, rawGoods, random, {includeMarkers: true, preserveExisting: true});
-  writeResourceGoods(pack, resourceAssignment);
-  restoreSuitabilityBase(pack);
-  const resourcePopulation = applyResourcePopulationBonus(pack, {markerOnly: true});
-  captureSuitabilityBase(pack);
-  applySuitabilityOverrides(pack);
+  if (prepared) {
+    Object.assign(pack.cells, prepared.columns);
+    pack.metadata.resourceGoods = prepared.resourceGoods;
+  }
+  const resourcePopulation = prepared?.resourcePopulation ?? calculateEconomyResources(pack, rawGoods, random);
   syncPoliticalPopulationStats(pack, {protectedStateIds, protectedProvinceIds});
   pack.markets = createMarkets(pack, aliveBurgs, goods, random, {...options, economyLocks: locks});
   pack.cells.market = assignMarketsToCells(pack, pack.markets, locks);
+  const reserved = options.worldMarketIds?.();
+  if (reserved?.length) reindexGeneratedMarkets(pack, reserved);
   validateLockedMarketDependencies(pack, locks);
   const resourceTrade = applyResourceSupplyToMarkets(pack, pack.markets, locks.marketIds);
   assignMarketsToBurgs(pack, aliveBurgs, pack.markets, {lockedMarketIds: locks.marketIds, protectedBurgIds});
@@ -829,6 +855,24 @@ function createMarkets(pack, aliveBurgs, goods, random, options = {}) {
   }
 
   return markets;
+}
+
+// 选址和分格不看锁。生成交易前再让出被锁的编号，避免并回时把新市场的格也划入旧市场。
+function reindexGeneratedMarkets(pack, reserved) {
+  const ids = new Set(reserved.map(Number));
+  const moved = new Map();
+  for (const id of ids) {
+    const market = pack.markets[id];
+    if (!market) continue;
+    const next = nextAvailableMarketId(pack.markets, ids);
+    moved.set(id, next);
+    pack.markets[id] = null;
+    pack.markets[next] = market;
+    market.i = market.id = next;
+  }
+  if (!moved.size) return;
+  const owners = pack.cells.market;
+  for (let i = 0; i < owners.length; i++) owners[i] = moved.get(owners[i]) ?? owners[i];
 }
 
 function nextAvailableMarketId(markets, reservedIds) {

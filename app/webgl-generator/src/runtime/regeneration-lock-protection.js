@@ -10,7 +10,7 @@ import {prepareRiverRegenerationLocks} from "../generator/river-regeneration-loc
 import {prepareSocialRegenerationLocks} from "../generator/social-regeneration-locks.js";
 import {burgIdsAtPackCell, cityIdsAtGridCell} from "./settlement-cell-index.js";
 
-export function captureLockedRegenerationObjects(map, kind, {filter = null} = {}) {
+export function captureLockedRegenerationObjects(map, kind, {filter = null, purpose = "complete"} = {}) {
   const references = rawRegenerationLockReferences(map, kind);
   const staleLockReferences = [];
   const entries = references.map(reference => {
@@ -20,13 +20,17 @@ export function captureLockedRegenerationObjects(map, kind, {filter = null} = {}
       return null;
     }
     if (filter && !filter(object, reference)) return null;
-    return {reference: {...reference}, snapshot: clone(object), related: captureRelatedSnapshot(map, reference, object)};
+    if (purpose === "verify") return {reference, snapshot: object};
+    const related = purpose === "merge" ? captureMergeMirrors(map, reference, object) : captureRelatedSnapshot(map, reference, object);
+    return {reference: {...reference}, snapshot: clone(object), related};
   }).filter(Boolean);
+  // 主线程只读校验不需要并回所用的格和引用镜像。每类一起克隆，不向外暴露原图对象。
+  if (purpose === "verify") return {kind, entries: clone(entries)};
   return {
     kind,
     entries,
     ids: new Set(entries.map(entry => String(entry.reference.id))),
-    snapshots: entries.map(entry => clone(entry.snapshot)),
+    snapshots: entries.map(entry => purpose === "merge" ? entry.snapshot : clone(entry.snapshot)),
     staleLockReferences
   };
 }
@@ -37,6 +41,7 @@ function rawRegenerationLockReferences(map, kind) {
   const seen = new Set();
   for (const source of map.regenerationLocks.entries) {
     try {
+      if (String(source?.kind || "").trim() !== kind) continue;
       const reference = normalizeRegenerationLockReference(source);
       if (reference.kind !== kind) continue;
       const key = `${reference.kind}\u0000${String(reference.id)}`;
@@ -79,7 +84,7 @@ export function assertLockedRegenerationSnapshots(map, capture) {
     const object = resolveProtectedObject(map, entry.reference);
     if (!object && isSoftOrphanedCompositeLock(map, entry)) continue;
     if (!object) throw regenerationLockConflict(capture.kind, entry.reference, "locked_object_removed", "重生成结果删除了锁定对象");
-    if (stableSnapshot(object) !== stableSnapshot(entry.snapshot)) {
+    if (!sameFields(object, entry.snapshot) && stableSnapshot(object) !== stableSnapshot(entry.snapshot)) {
       throw regenerationLockConflict(capture.kind, entry.reference, "locked_snapshot_changed", "重生成结果改写了锁定对象快照", {
         changedFields: changedTopLevelFields(entry.snapshot, object),
         changedSummary: summarizeTopLevelChanges(entry.snapshot, object)
@@ -180,8 +185,10 @@ function resolveProtectedObject(map, reference) {
   if (reference.kind === OBJECT_KIND.MILITARY) {
     return captureMilitaryRegimentSnapshotLoose(map, reference);
   }
-  return listRegenerationObjects(map, reference.kind)
-    .find(object => String(objectId(reference.kind, object)) === String(reference.id)) || null;
+  const rows = listRegenerationObjects(map, reference.kind);
+  const indexed = rows[reference.id];
+  if (indexed && String(objectId(reference.kind, indexed)) === String(reference.id)) return indexed;
+  return rows.find(object => String(objectId(reference.kind, object)) === String(reference.id)) || null;
 }
 
 function captureDiplomacyRelationSnapshotLoose(map, identity) {
@@ -406,7 +413,7 @@ function hideLockedRegenerationEntry(map, entry) {
   }
   if (reference.kind === OBJECT_KIND.TRADE_FLOW) {
     hideCollectionObject(map?.pack?.deals, reference.kind, reference.id);
-    hideCollectionObject(map?.economy?.deals, reference.kind, reference.id);
+    if (map?.economy?.deals !== map?.pack?.deals) hideCollectionObject(map?.economy?.deals, reference.kind, reference.id);
     return;
   }
   if (reference.kind === OBJECT_KIND.DIPLOMACY_RELATION) {
@@ -457,6 +464,10 @@ function hideIndexedObject(collection, id) {
 
 function hideCollectionObject(collection, kind, id) {
   if (!Array.isArray(collection)) return;
+  if (collection[id] && String(objectId(kind, collection[id])) === String(id)) {
+    collection[id] = null;
+    return;
+  }
   const index = collection.findIndex(item => item && String(objectId(kind, item)) === String(id));
   if (index >= 0) collection[index] = null;
 }
@@ -545,17 +556,27 @@ function ensureStateEnvelope(states, id, identity = null) {
   return states[id];
 }
 
+const STATE_ANCHOR_FIELDS = ["capital", "center", "gridCenter", "capitalName"];
+const PROVINCE_ANCHOR_FIELDS = ["burg", "center", "gridCenter"];
+
+function restoreAnchorFields(row, snapshot, fields) {
+  // 旧档缺少字段与字段显式为空是不同的原像。
+  for (const key of fields) {
+    if (Object.hasOwn(snapshot, key)) row[key] = snapshot[key];
+    else delete row[key];
+  }
+}
+
 function restorePoliticalAnchor(map, snapshot, related) {
-  const burgId = Number(snapshot?.burgId);
   const stateId = Number(snapshot?.state);
   const provinceId = Number(snapshot?.province);
   if (related?.stateAnchor) for (const states of [map?.politics?.states, map?.pack?.states]) {
     const state = states?.[stateId];
-    if (state) Object.assign(state, clone(related.stateAnchor), {capital: burgId});
+    if (state) restoreAnchorFields(state, related.stateAnchor, STATE_ANCHOR_FIELDS);
   }
   if (related?.provinceAnchor) for (const provinces of [map?.politics?.provinces, map?.pack?.provinces]) {
     const province = provinces?.[provinceId];
-    if (province) Object.assign(province, clone(related.provinceAnchor), {burg: burgId});
+    if (province) restoreAnchorFields(province, related.provinceAnchor, PROVINCE_ANCHOR_FIELDS);
   }
 }
 
@@ -568,7 +589,9 @@ function replacePairRecords(current, snapshots, leftId, rightId) {
 
 function replacePairCollection(collection, snapshots, leftId, rightId) {
   if (!Array.isArray(collection)) return;
-  const next = replacePairRecords(collection, snapshots, leftId, rightId);
+  // 新战区可能复用旧战区编号。外交锁和地区锁必须合并到同一条记录。
+  const next = replacePairRecords(collection, [], leftId, rightId);
+  for (const zone of snapshots || []) restoreCollectionObject(next, zone, OBJECT_KIND.ZONE);
   collection.splice(0, collection.length, ...next);
 }
 
@@ -906,6 +929,24 @@ function findNumericObject(collection, id) {
   return (collection || []).find(object => Number(object?.i ?? object?.id) === id) || null;
 }
 
+function captureMergeMirrors(map, reference, object) {
+  const id = Number(reference.id);
+  switch (reference.kind) {
+    case OBJECT_KIND.STATE:
+    case OBJECT_KIND.PROVINCE:
+      return {
+        packCells: memberCells(map?.pack?.cells?.[reference.kind], id),
+        gridCells: memberCells(map?.grid?.cells?.[reference.kind], id)
+      };
+    case OBJECT_KIND.ECONOMY_MARKET:
+      return {ownedCells: memberCells(map?.pack?.cells?.market, id)};
+    case OBJECT_KIND.TRADE_FLOW:
+      return null;
+    default:
+      return captureRelatedSnapshot(map, reference, object);
+  }
+}
+
 function captureRelatedSnapshot(map, reference, object) {
   if (reference.kind === OBJECT_KIND.STATE) return captureStateMirrors(map, object);
   if (reference.kind === OBJECT_KIND.PROVINCE) return captureProvinceMirrors(map, object);
@@ -1205,7 +1246,6 @@ function captureCityMirrors(map, city) {
   const provinceCenter = Number(province?.center);
   const packProvince = map?.pack?.provinces?.[provinceId] || null;
   const packBurg = clone(map?.pack?.burgs?.[burgId] || null);
-  if (packBurg) packBurg.provincial = Boolean(packBurg.provincial);
   const consistentProvinceAnchor = province
     && packProvince
     && Number(province.burg) === burgId
@@ -1220,8 +1260,10 @@ function captureCityMirrors(map, city) {
     packCellBurgIds: burgIdsAtPackCell(map, packCell),
     gridCellBurg: Number(map?.grid?.cells?.burg?.[gridCell]) || 0,
     gridCellCityIds: cityIdsAtGridCell(map, gridCell),
-    stateAnchor: state && Number(state.capital) === burgId ? pickFields(state, ["capital", "center", "gridCenter", "capitalName"]) : null,
-    provinceAnchor: consistentProvinceAnchor ? pickFields(province, ["burg", "center", "gridCenter"]) : null
+    stateAnchor: state && Number(state.capital) === burgId
+      ? pickFields(state, STATE_ANCHOR_FIELDS.filter(key => Object.hasOwn(state, key))) : null,
+    provinceAnchor: consistentProvinceAnchor
+      ? pickFields(province, PROVINCE_ANCHOR_FIELDS.filter(key => Object.hasOwn(province, key))) : null
   };
 }
 
@@ -1291,6 +1333,17 @@ function validateOceanCurrent(map, reference, current) {
   ))) {
     throw regenerationLockConflict(reference.kind, reference, "invalid_current_path", "锁定洋流缺少有效路径");
   }
+}
+
+// 相同的原像无需排序、复制和序列化。差异仍走原有规范化比较和冲突诊断。
+function sameFields(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) !== Array.isArray(b) || a.length !== b.length) return false;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  for (const key of keys) if (!Object.hasOwn(b, key) || !sameFields(a[key], b[key])) return false;
+  return true;
 }
 
 function stableSnapshot(value) {

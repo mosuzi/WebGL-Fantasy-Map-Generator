@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 
 import {generatePlaceholderMap} from "../app/webgl-generator/src/generator/index.js";
-import {applyMarketAssignmentPreview, buildMarketAssignmentChanges, createApplyMarketAssignmentCommand, getMarketAssignmentBrushChanges, inspectMarketAssignment, restoreMarketAssignmentPreview} from "../app/webgl-generator/src/runtime/economy-edit-commands.js";
+import {applyMarketAssignmentPreview, buildMarketAssignmentChanges, createApplyMarketAssignmentCommand, getMarketAssignmentBrushChanges, inspectMarketAssignment, restoreMarketAssignmentPreview, suspendMarketPreview} from "../app/webgl-generator/src/runtime/economy-edit-commands.js";
 import {EditHistory} from "../app/webgl-generator/src/runtime/edit-history.js";
+import {createMapArchiveInput} from "../app/webgl-generator/src/runtime/map-archive-input.js";
 import {createMapDocument, parseMapDocument, stringifyMapDocument} from "../app/webgl-generator/src/runtime/map-file-io.js";
 import {BRUSH_RADIUS_ID, normalizeBrushRadius} from "../app/webgl-generator/src/runtime/brush-radius-contract.js";
 
@@ -26,7 +27,36 @@ function paintTarget(marketId) {
 assert.equal(paintTarget(target.beforeMarketId), 0);
 assert.equal(originals.size, 0, "重复涂抹原市场不能扩大高亮范围");
 assert.equal(paintTarget(target.marketId), 1);
+const state = {map, economyEdit: {originals, activeStroke: null}};
+const projected = createMapArchiveInput(state);
+assert.notEqual(projected, map);
+assert.equal(projected.pack.cells.market[target.packCell], target.beforeMarketId);
+assert.equal(map.pack.cells.market[target.packCell], target.marketId);
+assert.equal(projected.pack.cells.market.constructor, map.pack.cells.market.constructor);
+assert.equal(projected.pack.cells.g, map.pack.cells.g);
+assert.throws(() => createMapArchiveInput({...state, workerAtomicCommitGuard: true}), {code: "operation_busy"});
+{
+  const draft = {map: {pack: {cells: {market: new Uint16Array([2, 2])}}}, economyEdit: {originals: new Map([[0, 26], [1, 1]])}};
+  const resume = suspendMarketPreview(draft, [{packCell: 0, before: 26, after: 2}, {packCell: 1, before: 1, after: 2}]);
+  assert.deepEqual([...draft.map.pack.cells.market], [26, 1]);
+  draft.map.pack.cells.market = new Uint16Array([0, 2]);
+  assert.ok(resume());
+  assert.deepEqual([...draft.economyEdit.originals], [[0, 0]]);
+  assert.deepEqual([...draft.map.pack.cells.market], [2, 2]);
+  assert.deepEqual([...createMapArchiveInput(draft).pack.cells.market], [0, 2]);
+  const cancelled = suspendMarketPreview(draft, [{packCell: 0, before: 0, after: 2}]);
+  draft.economyEdit.originals = new Map();
+  assert.equal(cancelled(), false);
+  assert.deepEqual([...draft.map.pack.cells.market], [0, 2]);
+}
+for (const market of [[26], new Uint16Array([26])]) {
+  const input = createMapArchiveInput({map: {pack: {cells: {market}}}, economyEdit: {originals: new Map([[0, 0]])}});
+  assert.equal(input.pack.cells.market.constructor, market.constructor);
+  assert.equal(input.pack.cells.market[0], 0);
+  assert.equal(market[0], 26);
+}
 assert.equal(paintTarget(target.beforeMarketId), 1);
+assert.equal(createMapArchiveInput(state).pack, map.pack);
 assert.equal(originals.size, 0, "同一预览涂回原市场后应清除待改范围");
 assert.deepEqual(economySnapshot(map), beforePreview);
 applyMarketAssignmentPreview(map, previewChanges);

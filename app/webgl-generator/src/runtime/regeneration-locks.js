@@ -34,6 +34,39 @@ const NUMERIC_ID_KINDS = new Set([
   OBJECT_KIND.TRADE_FLOW
 ]);
 
+// 流式校验每个包和安装分段时都要检查锁变化。复用排序结果前逐项核对值，不能信任数组身份或长度。
+const lockFingerprints = new WeakMap();
+
+export function regenerationLockFingerprint(map) {
+  const rows = map?.regenerationLocks?.entries || [];
+  const version = Number(map?.regenerationLocks?.version) || 0;
+  const previous = lockFingerprints.get(map);
+  if (previous?.version === version && previous.ids.length === rows.length) {
+    let index = 0;
+    while (index < rows.length && rows[index]?.kind === previous.kinds[index] && rows[index]?.id === previous.ids[index]) index++;
+    if (index === rows.length) return previous.value;
+  }
+
+  const entries = rows
+    .map(entry => `${String(entry?.kind || "")}:${String(entry?.id ?? "")}`)
+    .sort();
+  let hash = 0x811c9dc5;
+  for (const character of `${version}|${entries.join("|")}`) {
+    hash ^= character.charCodeAt(0);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  const value = (hash >>> 0).toString(16).padStart(8, "0");
+  if (!rows.length) return value;
+  const kinds = [], ids = [];
+  for (const row of rows) {
+    if (typeof row?.kind !== "string" || (typeof row.id !== "number" && typeof row.id !== "string")) return value;
+    kinds.push(row.kind);
+    ids.push(row.id);
+  }
+  lockFingerprints.set(map, {version, kinds, ids, value});
+  return value;
+}
+
 export function createEmptyRegenerationLockStore() {
   return {version: REGENERATION_LOCK_VERSION, entries: []};
 }

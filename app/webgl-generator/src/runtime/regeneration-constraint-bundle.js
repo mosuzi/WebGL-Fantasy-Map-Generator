@@ -87,6 +87,22 @@ export function isRegenerationConstraintDomainFullyLocked(map, domain) {
   return activeCount > 0;
 }
 
+// 整图替换时仅 Worker 负责隐藏和并回。主线程保留独立的全量锁本体，校验提交与刷新后的正式地图。
+export function captureWorldLockVerifier(map) {
+  if (!Array.isArray(map.regenerationLocks?.entries)) return captureRegenerationConstraintBundle(map, {closure: ["world"]});
+  const captures = REGENERATION_LOCK_KINDS.map(kind => captureLockedRegenerationObjects(map, kind, {purpose: "verify"}));
+  const snapshots = kind => captures.find(c => c.kind === kind).entries.map(entry => entry.snapshot);
+  return deepFreeze({
+    lockedCultures: snapshots(OBJECT_KIND.CULTURE),
+    lockedReligions: snapshots(OBJECT_KIND.RELIGION),
+    assertDomain(target, domain) {
+      if (domain !== "world") throw new Error("整图校验仅支持 world");
+      for (const capture of captures) assertLockedRegenerationSnapshots(target, capture);
+      return true;
+    }
+  });
+}
+
 export function captureRegenerationConstraintBundle(map, {domains = null, closure = null} = {}) {
   const requestedDomains = normalizeRequestedDomains(domains, closure);
   const selectedKinds = new Set(requestedDomains.flatMap(resolveDomainKinds));
@@ -94,18 +110,19 @@ export function captureRegenerationConstraintBundle(map, {domains = null, closur
   const snapshotsByKind = new Map();
   const idsByKind = new Map();
   const activeIdsByKind = new Map();
+  const frozen = new WeakSet();
   const hadLockStore = Object.prototype.hasOwnProperty.call(map, "regenerationLocks");
   const lockStore = map.regenerationLocks;
   try {
     for (const kind of REGENERATION_LOCK_KINDS) {
       if (!selectedKinds.has(kind)) continue;
-      const captured = captureLockedRegenerationObjects(map, kind);
+      const captured = captureLockedRegenerationObjects(map, kind, {purpose: "merge"});
       const immutableCapture = deepFreeze({
         kind,
         entries: captured.entries,
         snapshots: captured.snapshots,
         staleLockReferences: captured.staleLockReferences
-      });
+      }, frozen);
       captures.set(kind, immutableCapture);
       snapshotsByKind.set(kind, immutableCapture.snapshots);
       idsByKind.set(kind, Object.freeze([...captured.ids].map(String)));
@@ -124,7 +141,7 @@ export function captureRegenerationConstraintBundle(map, {domains = null, closur
   const domainSlices = Object.fromEntries(
     Object.keys(REGENERATION_CONSTRAINT_DOMAIN_KINDS).map(domain => [
       domain,
-      deepFreeze(Object.fromEntries(resolveDomainKinds(domain).map(kind => [KIND_SLICE_KEY[kind], snapshotFor(kind)])))
+      deepFreeze(Object.fromEntries(resolveDomainKinds(domain).map(kind => [KIND_SLICE_KEY[kind], snapshotFor(kind)])), frozen)
     ])
   );
 
@@ -132,10 +149,22 @@ export function captureRegenerationConstraintBundle(map, {domains = null, closur
     version: 1,
     selectedDomains: Object.freeze([...requestedDomains]),
     selectedKinds: Object.freeze([...selectedKinds]),
-    domains: deepFreeze(domainSlices),
+    domains: deepFreeze(domainSlices, frozen),
     ...topLevelSlices,
     snapshots: snapshotFor,
     ids: idsFor,
+    cityEntriesForMerge() {
+      return captures.get(OBJECT_KIND.CITY)?.entries || EMPTY_ARRAY;
+    },
+    worldMerge: {
+      marketIds: () => idsFor(OBJECT_KIND.ECONOMY_MARKET),
+      settlementSlots() {
+        const anchors = new Map();
+        for (const state of snapshotFor(OBJECT_KIND.STATE)) if (state.capital > 0) anchors.set(Number(state.capital), Number(state.center));
+        for (const province of snapshotFor(OBJECT_KIND.PROVINCE)) if (province.burg > 0) anchors.set(Number(province.burg), Number(province.center));
+        return {entries: bundle.cityEntriesForMerge(), anchors};
+      }
+    },
     restore(targetMap = map) {
       for (const capture of captures.values()) restoreLockedRegenerationSnapshots(targetMap, capture);
       return targetMap;
@@ -166,7 +195,7 @@ export function captureRegenerationConstraintBundle(map, {domains = null, closur
     }
   };
 
-  return deepFreeze(bundle);
+  return deepFreeze(bundle, frozen);
 }
 
 export function createRegenerationPostMergeSession(map, options = {closure: ["world"]}) {

@@ -250,6 +250,31 @@ export function restoreMarketAssignmentPreview(map, changes) {
   applyMarketAssignmentChanges(map, normalizeMarketAssignmentChanges(changes), "before");
 }
 
+// 经济历史会替换整列。先取下笔刷，避免把预览捕获进反向补丁；
+// 事务结束后以实际提交（或回滚）的值重新确定每一格的取消基准。
+export function suspendMarketPreview(state, changes) {
+  const {map, economyEdit} = state;
+  restoreMarketAssignmentPreview(map, changes);
+  const suspended = new Map();
+  economyEdit.originals = suspended;
+  return function finish(applied = false) {
+    if (state.map !== map || economyEdit !== state.economyEdit || economyEdit.originals !== suspended) return false;
+    const pending = [];
+    const originals = new Map();
+    if (!applied) {
+      for (const {packCell, after} of changes) {
+        const before = Number(map.pack.cells.market[packCell]);
+        if (before === after) continue;
+        originals.set(packCell, before);
+        pending.push({packCell, before, after});
+      }
+      applyMarketAssignmentPreview(map, pending);
+    }
+    economyEdit.originals = originals;
+    return true;
+  };
+}
+
 function normalizeMarketAssignmentChanges(changes) {
   const byCell = new Map();
   for (const change of changes || []) {

@@ -70,28 +70,39 @@ try {
   staleRenderedStates.preparedRender.binding.renderPreparationId = "society-politics:forged";
   assertProtocol(() => validateSocietyPoliticsWorkerOutput({kind: "states", sourceMap: outputs.states.sourceMap, binding, renderBinding, output: staleRenderedStates, policy: outputs.states.policy}), "society-politics-render-binding-stale");
 
-  const chainMap = generatePlaceholderMap({...DEFAULT_OPTIONS, seed: "states-chain-seed-5", cellsTarget: 2000, heightmapTemplate: "continents"});
-  await runRegenerationWorkerTask({map: chainMap, kind: "features"}, {binding, checkpoint() {}, report() {}});
-  const chainStatesSource = structuredClone(chainMap);
-  const chainStatesOutput = await runRegenerationWorkerTask({map: chainMap, kind: "states"}, {binding, checkpoint() {}, report() {}});
-  validateSocietyPoliticsWorkerOutput({
-    kind: "states",
-    sourceMap: chainStatesSource,
-    binding,
-    output: chainStatesOutput,
-    policy: getRegenerationPatchPolicy("states")
-  });
-  const chainCities = operationValue(chainStatesOutput.patch, "settlements").cities;
-  const chainBurgs = operationValue(chainStatesOutput.patch, "pack.burgs");
-  const sourceCitiesByBurg = new Map(chainStatesSource.settlements.cities.filter(Boolean).map(city => [Number(city.burgId), city]));
-  const clearedOrphanProvincial = chainCities.find(city => {
-    const sourceCity = sourceCitiesByBurg.get(Number(city?.burgId));
-    return city && !city.removed && sourceCity?.provincial && Number(sourceCity.province) > 0
-      && Number(city.province) === 0 && city.provincial === false;
-  });
-  assert(clearedOrphanProvincial, "features → states 连续夹具没有覆盖旧省会归入中立省份后的标记清理");
-  assert.equal(Number(chainBurgs[clearedOrphanProvincial.burgId]?.province), 0, "中立省份 burg 归属没有同步清零");
-  assert.equal(Number(chainBurgs[clearedOrphanProvincial.burgId]?.provincial), 0, "中立省份 burg 仍残留省会标记");
+  async function checkStatesChain(options) {
+    const map = generatePlaceholderMap({...DEFAULT_OPTIONS, seed: "states-chain-seed-5", cellsTarget: 2000, ...options});
+    await runRegenerationWorkerTask({map, kind: "features"}, {binding, checkpoint() {}, report() {}});
+    const sourceMap = structuredClone(map);
+    const output = await runRegenerationWorkerTask({map, kind: "states"}, {binding, checkpoint() {}, report() {}});
+    validateSocietyPoliticsWorkerOutput({kind: "states", sourceMap, binding, output, policy: getRegenerationPatchPolicy("states")});
+
+    const cities = operationValue(output.patch, "settlements").cities;
+    const burgs = operationValue(output.patch, "pack.burgs");
+    const provinces = operationValue(output.patch, "pack.cells.province");
+    const sourceByBurg = new Map(sourceMap.settlements.cities.filter(Boolean).map(city => [city.burgId, city]));
+    const cleared = [];
+    for (const city of cities) {
+      if (!city || city.removed || provinces[city.packCell] !== 0) continue;
+      const burg = burgs[city.burgId];
+      assert.equal(Number(city.province), 0, "中立格城市的省份归属没有清零");
+      assert.equal(city.provincial, false, "中立格城市仍残留省会标记");
+      assert.equal(Number(burg.province), 0, "中立省份 burg 归属没有同步清零");
+      assert.equal(Number(burg.provincial), 0, "中立省份 burg 仍残留省会标记");
+      const previous = sourceByBurg.get(city.burgId);
+      if (!previous?.provincial || !(previous.province > 0)) continue;
+      assert.equal(previous.id, city.id);
+      assert.equal(sourceMap.pack.provinces[previous.province].burg, city.burgId);
+      assert.ok(sourceMap.pack.burgs[city.burgId].provincial, "重建前 burg 缺少省会标记");
+      cleared.push(city.burgId);
+    }
+    return cleared;
+  }
+
+  await checkStatesChain({heightmapTemplate: "continents"});
+  // 群岛上重建出的单城国家不设省份，原省会会失去省级归属。
+  const clearedBurgs = await checkStatesChain({heightmapTemplate: "archipelago", statesNumber: 40});
+  assert.ok(clearedBurgs.length > 0, "features → states 连续夹具没有覆盖旧省会归入中立省份后的标记清理");
 
   assertProtocol(() => validateSocietyPoliticsWorkerOutput({
     kind: "religions",
@@ -217,7 +228,7 @@ try {
     manifest: societyPoliticsManifest.id,
     cases,
     commit: {revision: owner.getCoreSnapshot(), history: history.getStats()},
-    chain: {kind: "features->states", clearedOrphanProvincial: clearedOrphanProvincial.burgId},
+    chain: {kind: "features->states", clearedOrphanProvincial: clearedBurgs[0], clearedBurgs},
     acceptedSoftRelations: ["religion-mirror", "province-mirror", "capital-reference", "capital-clear"],
     rejected: ["stale-binding", "partial-write-set", "delete-write", "undefined-write", "data-view", "typed-record", "map-record", "policy-drift"],
     lockedZeroProvince: {state: lockedZeroStateId, province: lockedZeroProvinceId},

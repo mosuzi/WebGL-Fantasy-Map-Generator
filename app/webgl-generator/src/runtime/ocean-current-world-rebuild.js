@@ -1,6 +1,7 @@
 import {cloneMapSnapshotInChunks, restoreMapSnapshot} from "./climate-downstream-rebuild.js";
 import {systemAffected} from "./edit-command-effects.js";
 import {createRegenerationPostMergeSession} from "./regeneration-constraint-bundle.js";
+import {refreshMergedWorld} from "../generator/ocean-current-world.js";
 
 export const OCEAN_CURRENT_WORLD_REBUILD_ORDER = Object.freeze([
   "ocean-currents",
@@ -94,7 +95,9 @@ export async function executeOceanCurrentWorldRebuild({
       ensureActive(signal, assertCurrent, system);
       onProgress?.({phase: "system", system, message: `正在重算${STAGE_LABELS[system]}`});
       const stageStartedAt = now();
-      const result = await executeStage(system, {preview, seed: preview.seed, signal, constraintBundle});
+      const result = await executeStage(system, {
+        preview, seed: preview.seed, signal, constraintBundle, worldMerge: session.preserved.worldMerge
+      });
       const durationMs = roundTiming(now() - stageStartedAt);
       chunks.push({id: `world:${system}`, blockingMs: durationMs});
       if (!result || (result.executed === false && result.reason !== "domain-fully-locked")) {
@@ -108,6 +111,7 @@ export async function executeOceanCurrentWorldRebuild({
 
     session.commit("ocean-current-world");
     session.close();
+    refreshMergedWorld(map, session.preserved);
     refreshSummary?.(map);
     ensureActive(signal, assertCurrent, "snapshot-after");
     onProgress?.({phase: "snapshot-after", message: "正在保存重算结果"});

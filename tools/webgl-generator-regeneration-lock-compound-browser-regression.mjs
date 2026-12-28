@@ -41,7 +41,9 @@ try {
   const report = await page.evaluate(async () => {
     const api = window.webglGeneratorApi;
     const app = window.__webglGeneratorApp;
-    const result = {world: {}, climate: {}, seafloor: {}, noop: {}, rollback: {}};
+    const result = {world: {}, climate: {}, seafloor: {}, full: {}, rollback: {}};
+    // 不把两个用例的整图序列化和下一个玩家命令挤在同一帧，观察器始终覆盖操作及比对。
+    const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const longTasks = [];
     const timeline = [];
     let longTaskObserver = null;
@@ -57,12 +59,14 @@ try {
     markTimeline("world:before-transaction-snapshot");
     const worldTxBefore = transactionSnapshot();
     markTimeline("world:after-transaction-snapshot");
+    await frame();
     markTimeline("world:before-rebuild");
     const world = unwrap(await api.oceanCurrents.rebuildWorld({
       confirm: true,
       seed: "lock-compound-world:next"
     }), "ocean world");
     markTimeline("world:after-rebuild");
+    await frame();
     if (!world.executed) throw new Error("洋流世界代表锁场景未执行");
     assertDeepEqual(snapshotReferences(worldLocks), worldBefore, "洋流世界代表锁");
     if (unlockedVariation(worldLocks) === unlockedWorldBefore) throw new Error("洋流世界未锁对象没有变化");
@@ -71,6 +75,7 @@ try {
     markTimeline("world:after-post-snapshot");
     assertSingleTransaction(worldTxBefore, worldTxAfter, "洋流世界");
     result.world = {locks: worldLocks.length, steps: world.steps?.length || 0};
+    await frame();
 
     unwrap(api.regenerationLocks.setMany(worldLocks, false), "unlock world representatives");
     await newMap("lock-compound-climate");
@@ -90,6 +95,7 @@ try {
     markTimeline("climate:before-transaction-snapshot");
     const climateTxBefore = transactionSnapshot();
     markTimeline("climate:after-transaction-snapshot");
+    await frame();
     markTimeline("climate:before-rebuild");
     const climate = unwrap(await api.climate.applyDownstreamRebuild({
       confirm: true,
@@ -97,6 +103,7 @@ try {
       seed: 205
     }), "climate downstream");
     markTimeline("climate:after-rebuild");
+    await frame();
     if (!climate.executed) throw new Error("气候下游代表锁场景未执行");
     assertDeepEqual(snapshotReferences(climateLocks), climateBefore, "气候下游代表锁");
     markTimeline("climate:before-post-snapshot");
@@ -104,6 +111,7 @@ try {
     markTimeline("climate:after-post-snapshot");
     assertSingleTransaction(climateTxBefore, climateTxAfter, "气候下游");
     result.climate = {locks: climateLocks.length, steps: climate.steps?.length || 0};
+    await frame();
 
     unwrap(api.regenerationLocks.setMany(climateLocks, false), "unlock climate representatives");
     const seafloorLocks = representativeReferences().filter(reference => [
@@ -128,6 +136,7 @@ try {
     markTimeline("seafloor:before-transaction-snapshot");
     const seafloorTxBefore = transactionSnapshot();
     markTimeline("seafloor:after-transaction-snapshot");
+    await frame();
     const inspection = unwrap(api.edit.height.inspectSeafloorReset({seed: "lock-compound-seafloor"}), "inspect seafloor");
     if (!inspection.valid) throw new Error("固定图没有可用海底重设");
     markTimeline("seafloor:before-rebuild");
@@ -138,6 +147,7 @@ try {
       worldSeed: "lock-compound-seafloor:world"
     }), "apply seafloor");
     markTimeline("seafloor:after-rebuild");
+    await frame();
     if (!seafloor.executed) throw new Error("海底复合代表锁场景未执行");
     assertDeepEqual(snapshotReferences(seafloorLocks), seafloorBefore, "海底复合代表锁");
     markTimeline("seafloor:before-post-snapshot");
@@ -145,12 +155,14 @@ try {
     markTimeline("seafloor:after-post-snapshot");
     assertSingleTransaction(seafloorTxBefore, seafloorTxAfter, "海底复合链");
     result.seafloor = {locks: seafloorLocks.length, steps: seafloor.steps?.length || 0};
+    await frame();
 
     unwrap(api.regenerationLocks.setMany(seafloorLocks, false), "unlock seafloor representatives");
     app.editHistory.clear();
     markTimeline("rollback:before-transaction-snapshot");
     const faultBefore = transactionSnapshot();
     markTimeline("rollback:after-transaction-snapshot");
+    await frame();
     const coordinator = app.workerTaskCoordinator;
     let faultInjectionCalls = 0;
     const faultCoordinator = Object.freeze({
@@ -179,6 +191,7 @@ try {
       app.workerTaskCoordinator = coordinator;
     }
     markTimeline("rollback:after-rebuild");
+    await frame();
     if (faultInjectionCalls !== 1) throw new Error(`洋流世界故障注入调用次数异常：${faultInjectionCalls}`);
     if (!fault || !String(fault.message).includes("故障注入")) throw new Error("洋流世界故障注入未稳定外抛");
     markTimeline("rollback:before-post-snapshot");
@@ -187,32 +200,50 @@ try {
     assertSameTransaction(faultBefore, faultAfter, "洋流世界故障回滚");
     result.rollback = {fault: fault.message, faultInjectionCalls};
 
+    // 保留历史固定图。第 365 项后全锁仍须重建气候等派生层，并可整图回放。
     await newMap("lock-compound-noop");
-    markTimeline("noop:new-map-ready");
-    unwrap(await api.generate.regenerate("zones", {confirm: true}), "normalize noop zones");
+    markTimeline("full:new-map-ready");
+    unwrap(await api.generate.regenerate("zones", {confirm: true}), "normalize full zones");
     const allLocks = allReferences();
-    markTimeline("noop:references-ready");
-    if (!allLocks.length) throw new Error("完整 closure 固定图没有锁对象");
+    markTimeline("full:references-ready");
+    if (new Set(allLocks.map(ref => ref.kind)).size !== 15) throw new Error("完整锁仓没有覆盖 15 类对象");
+    await frame();
     unwrap(api.regenerationLocks.setMany(allLocks, true), "lock full world closure");
-    markTimeline("noop:locks-ready");
+    markTimeline("full:locks-ready");
     app.editHistory.clear();
-    markTimeline("noop:before-transaction-snapshot");
-    const noopBefore = transactionSnapshot();
-    markTimeline("noop:after-transaction-snapshot");
-    markTimeline("noop:before-rebuild");
-    const noop = unwrap(await api.oceanCurrents.rebuildWorld({
+    await frame();
+    const owner = app.map;
+    if (owner.regenerationLocks.entries.length !== allLocks.length) throw new Error("未全部上锁");
+    const fullBefore = transactionSnapshot();
+    const temperatures = JSON.stringify(owner.grid.cells.temp);
+    const representatives = representativeReferences();
+    const preserved = snapshotReferences(representatives);
+    await frame();
+    markTimeline("full:before-rebuild");
+    const full = unwrap(await api.oceanCurrents.rebuildWorld({
       confirm: true,
       seed: "lock-compound-noop:next"
-    }), "full closure noop");
-    markTimeline("noop:after-rebuild");
-    if (noop.executed !== false || noop.reason !== "domain-fully-locked") {
-      throw new Error(`完整 closure 未返回稳定 no-op：${JSON.stringify(noop)}`);
+    }), "full closure rebuild");
+    markTimeline("full:after-rebuild");
+    if (!full.executed || full.steps?.length !== 11 || full.steps.some(step => !step.executed)
+      || full.worker?.session?.committed !== true || app.map !== owner) throw new Error("全锁未执行整链重建");
+    if (JSON.stringify(owner.grid.cells.temp) === temperatures) throw new Error("全锁错误跳过气候");
+    assertDeepEqual(snapshotReferences(representatives), preserved, "全锁代表对象");
+    await frame();
+    const fullAfter = transactionSnapshot();
+    assertSingleTransaction(fullBefore, fullAfter, "全锁整链");
+    for (const [action, expected, redo] of [["undo", fullBefore, 1], ["redo", fullAfter, 0]]) {
+      await frame();
+      markTimeline("full:" + action);
+      unwrap(await api.history[action](), action);
+      markTimeline("full:after-" + action);
+      await frame();
+      const current = transactionSnapshot();
+      if (app.map !== owner || current.map !== expected.map || current.salts !== expected.salts
+        || current.history.undo !== expected.history.undo || current.history.redo !== redo) throw new Error("全锁回放差异 " + action);
     }
-    markTimeline("noop:before-post-snapshot");
-    const noopAfter = transactionSnapshot();
-    markTimeline("noop:after-post-snapshot");
-    assertSameTransaction(noopBefore, noopAfter, "完整 closure no-op");
-    result.noop = {locks: allLocks.length, reason: noop.reason};
+    result.full = {locks: allLocks.length, steps: full.steps.length, undo: true, redo: true,
+      timings: full.timings, telemetry: full.worker.telemetry};
     await pauseLongTaskObservation();
     markTimeline("evaluation:observation-complete");
     result.longTasks = longTasks;
@@ -471,7 +502,7 @@ try {
     climate: report.climate,
     seafloor: report.seafloor,
     rollback: report.rollback,
-    noop: report.noop,
+    full: report.full,
     timeline: report.timeline,
     sessionId: report.final.session?.id || "",
     sessionStatus: report.final.session?.status || "",

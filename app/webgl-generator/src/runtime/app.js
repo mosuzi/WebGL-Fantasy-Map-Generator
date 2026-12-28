@@ -7,7 +7,7 @@ import {buildRivers, renameHydronymsByCulture} from "../generator/rivers.js";
 import {regeneratePackProvincesWithinStates, regeneratePackStatesAndProvinces} from "../generator/politics.js";
 import {finalizeSocietyReligions} from "../generator/society.js";
 import {buildZones} from "../generator/zones.js";
-import {finalizeSettlements, rebuildRelocatedPopulationPointsAsync, regenerateSettlementsWithinPolitics} from "../generator/settlements.js";
+import {finalizeSettlements, rebuildRelocatedPopulationPointsAsync, regenerateSettlementsWithinPolitics, settlementScopeContainsCity} from "../generator/settlements.js";
 import {estimateCityPopulationPotential} from "../generator/city-development.js";
 import {createNotesDomainRuntime} from "../domains/notes/runtime.ts";
 import {createMarkersPresentationRuntime} from "../domains/markers/runtime.ts";
@@ -203,7 +203,8 @@ import {createDeleteNoteCommand, createStandaloneNoteCommand} from "./note-edit-
 import {noteRenameTargetKind} from "./notes-rename-target.js";
 import {createRescueOrphanNoteCommand} from "./orphan-note-commands.js";
 import {createDeleteNotesBatchCommand, createImportNotesCommand, inspectNotesImport} from "./note-import.js";
-import {applyMarketAssignmentPreview, buildMarketAssignmentChanges, createApplyMarketAssignmentCommand, createRebuildEconomyCommand, createSetGoodDisplayCommand, createSetMarketDisplayCommand, getMarketAssignmentBrushChanges, inspectMarketAssignment, MARKET_ASSIGNMENT_PREVIEW_EFFECTS, restoreMarketAssignmentPreview} from "./economy-edit-commands.js";
+import {applyMarketAssignmentPreview, buildMarketAssignmentChanges, createApplyMarketAssignmentCommand, createRebuildEconomyCommand, createSetGoodDisplayCommand, createSetMarketDisplayCommand, getMarketAssignmentBrushChanges, inspectMarketAssignment, MARKET_ASSIGNMENT_PREVIEW_EFFECTS, restoreMarketAssignmentPreview, suspendMarketPreview} from "./economy-edit-commands.js";
+import {createMapArchiveInput} from "./map-archive-input.js";
 import {createRenameNamedObjectsFromNamebaseCommand, createRenameObjectCommand, createSetObjectNoteCommand, createSetProvinceColorCommand, createSetStateCapitalCommand} from "./object-edit-commands.js";
 import {describeObjectDetailsActions, OBJECT_DETAILS_EDIT_MODE} from "./object-details-actions.js";
 import {createApplyFeaturePatchCommand, createDeleteLakeCommand, createExcavateLakeCommand, createRenameLakesFromNamebaseCommand, createSetLakeOutletCommand, inspectFeaturePatch, inspectLakeOutletChange} from "./lake-edit-commands.js";
@@ -312,7 +313,7 @@ import {
 import {createAddZoneCommand, createDeleteZoneCommand, createSetZoneContextCommand, createSetZonePropertiesCommand, createSetZoneStyleCommand} from "./zone-edit-commands.js";
 import {resolveZoneEffectsAtCell} from "./zone-types.js";
 import {createClearRegenerationLocksCommand, createSetRegenerationLockCommand, createSetRegenerationLocksCommand} from "./regeneration-lock-commands.js";
-import {assertRegenerationLockInspection, createRegenerationLockInspection, getRegenerationLockStatus, listRegenerationLocks, lockError, normalizeRegenerationLockReference, normalizeRegenerationLockReferences, regenerationLockObjectExists} from "./regeneration-locks.js";
+import {assertRegenerationLockInspection, createRegenerationLockInspection, getRegenerationLockStatus, listRegenerationLocks, lockError, normalizeRegenerationLockReference, normalizeRegenerationLockReferences, regenerationLockFingerprint, regenerationLockObjectExists} from "./regeneration-locks.js";
 import {
   allRegenerationObjectsLocked,
   assertLockedRegenerationSnapshots,
@@ -321,7 +322,7 @@ import {
   mergeLockedRiverFeatureSnapshots,
   regenerationLockConflict
 } from "./regeneration-lock-protection.js";
-import {captureRegenerationConstraintBundle, isRegenerationConstraintDomainFullyLocked} from "./regeneration-constraint-bundle.js";
+import {captureRegenerationConstraintBundle, captureWorldLockVerifier} from "./regeneration-constraint-bundle.js";
 import {createRegenerationLockPriorityBundle, restoreExplicitLockedSocialSnapshots} from "./regeneration-lock-priority.js";
 import {normalizeRegenerationWorkingCopy} from "./regeneration-working-copy.js";
 import {installRegenerationLockUiSession} from "./regeneration-lock-ui-session.js";
@@ -1767,7 +1768,7 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
     onSyncOwnerToCell: cityId => {
       const context = {map: state.map};
       const command = createSyncCityOwnerToCellCommand(cityId);
-      executeEditCommand(state, documentRef, command, {context});
+      executeEditCommand(state, documentRef, command, {context, noopStatus: "所在区域没有可同步的归属变化。"});
       updateEditingInteractionLock(state, documentRef);
     },
     onVisualChange: (cityId, patch) => {
@@ -3985,12 +3986,12 @@ function createRuntimeActions(state, documentRef, options = {}) {
         inspectAssignment: (marketId, packCellIds) => inspectMarketAssignmentViaApi(state, marketId, packCellIds),
         assignCells: (marketId, packCellIds, editOptions = {}) => operation.run(
           "edit.economy.assignCells",
-          context => assignMarketCellsViaApi(state, documentRef, marketId, packCellIds, editOptions, context),
+          context => withCommittedMarketValues(state, () => assignMarketCellsViaApi(state, documentRef, marketId, packCellIds, editOptions, context)),
           {message: "正在更新市场与贸易"}
         ),
         rebuild: (editOptions = {}) => operation.run(
           "edit.economy.rebuild",
-          context => rebuildEconomyViaApi(state, documentRef, editOptions, context),
+          context => withCommittedMarketValues(state, () => rebuildEconomyViaApi(state, documentRef, editOptions, context)),
           {message: "正在更新市场与贸易"}
         ),
         setGoodDisplay: (goodId, patch) => setGoodDisplayViaApi(state, documentRef, goodId, patch),
@@ -6343,7 +6344,7 @@ async function exportPackGeoJsonViaWorker(state, documentRef, options = {}, rang
 
 async function exportMapArchiveViaWorker(state, documentRef, {operation = null, encoding = "webfmg-v3", resultType = "bytes", progressMessage = null} = {}) {
   assertMapAvailable(state);
-  const map = {...state.map};
+  const map = createMapArchiveInput(state);
   const units = normalizeUnitPreferences(readControlPreferences(documentRef).units);
   const archive = {
     operation: MAP_FILE_IO_WORKER_OPERATIONS.EXPORT,
@@ -8674,7 +8675,7 @@ async function applyOceanCurrentWorldRebuildViaAction(state, documentRef, option
   const map = state.map;
   const identity = snapshotOceanCurrentWorldIdentity(map);
   const seafloorPlan = options.seafloorPlan || null;
-  const constraintBundle = captureRegenerationConstraintBundle(map, {closure: ["world"]});
+  const constraintBundle = captureWorldLockVerifier(map);
   const renderLayers = [...RENDER_PREPARATION_LAYERS];
   const label = seafloorPlan ? "重设海底并重算洋流世界" : "重算洋流与世界派生";
   try {
@@ -9599,7 +9600,7 @@ export function executeHistoryCommand(state, documentRef, action, options = {}) 
     const verb = action === "undo" ? "撤销" : "重做";
     return state.runtimeOperation.run(
       `history.${action}`,
-      operation => executeEconomyWorkerHistory(state, documentRef, action, pendingCommand, operation),
+      operation => withCommittedMarketValues(state, () => executeEconomyWorkerHistory(state, documentRef, action, pendingCommand, operation)),
       {message: `正在${verb}${pendingCommand.workerHistory.label}结果`}
     );
   }
@@ -12423,7 +12424,7 @@ function heightDerivedRebuildFailureMessage(error) {
 
 function inspectMarketAssignmentViaApi(state, marketId, packCellIds) {
   assertMapAvailable(state);
-  const changes = buildMarketAssignmentChanges(state.map, marketId, packCellIds);
+  const changes = buildMarketAssignmentChanges(createMapArchiveInput(state), marketId, packCellIds);
   return {
     marketId: Number(marketId),
     packCellIds: changes.map(change => change.packCell),
@@ -13835,7 +13836,7 @@ function regenerateMapAttribute(state, kind, documentRef, options = {}) {
       case "features": result = regenerateFeatures(state, documentRef, generationOptions); break;
       case "routes": result = regenerateRoutes(state, documentRef, generationOptions); break;
       case "rivers": result = regenerateRivers(state, documentRef, generationOptions); break;
-      case "cities": result = regenerateCities(state, documentRef, generationOptions); break;
+      case "cities": result = regenerateCities(state, documentRef, generationOptions, explicitBundle); break;
       case "states": result = regenerateStates(state, documentRef, generationOptions); break;
       case "provinces": result = regenerateProvinces(state, documentRef, generationOptions); break;
       case "markers": result = regenerateMarkerResources(state, documentRef, generationOptions); break;
@@ -15671,18 +15672,6 @@ function validateRegenerationWorkerBinding(state, binding) {
   return sameRegenerationWorkerBinding(binding, createRegenerationWorkerBinding(state, operation));
 }
 
-function regenerationLockFingerprint(map) {
-  const entries = (map?.regenerationLocks?.entries || [])
-    .map(entry => `${String(entry?.kind || "")}:${String(entry?.id ?? "")}`)
-    .sort();
-  let hash = 0x811c9dc5;
-  for (const character of `${Number(map?.regenerationLocks?.version) || 0}|${entries.join("|")}`) {
-    hash ^= character.charCodeAt(0);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
-}
-
 function allCurrentRiversLocked(map) {
   const currentRivers = map?.rivers?.rivers || [];
   return currentRivers.length > 0 && allRegenerationObjectsLocked(map, OBJECT_KIND.RIVER, currentRivers);
@@ -15934,12 +15923,6 @@ function regenerationScopeLabel(map, scope) {
 
 function regenerationScopeLog(scope) {
   return scope.kind === "all" ? "all" : `${scope.kind}:${scope.id}`;
-}
-
-function settlementScopeContainsCity(map, scope, city) {
-  if (scope.kind === "state") return Number(city.state) === scope.id;
-  const packCell = Number(city.packCell);
-  return Number(city.province) === scope.id || (Number.isInteger(packCell) && Number(map?.pack?.cells?.province?.[packCell]) === scope.id);
 }
 
 function regenerationApiSummary(map) {
@@ -16397,12 +16380,12 @@ function restoreObjectValue(target, value) {
   Object.assign(target, structuredClone(value));
 }
 
-function regenerateCities(state, documentRef, scope = {kind: "all"}) {
+function regenerateCities(state, documentRef, scope = {kind: "all"}, preserved) {
   const map = state.map;
   const constraintBundle = scope.constraintBundle || null;
   const settlementScope = scope.kind === "all" ? null : {kind: scope.kind, id: scope.id};
   const targetCities = (map.settlements?.cities || []).filter(city =>
-    city && !city.removed && (!settlementScope || settlementScopeContainsCity(map, settlementScope, city))
+    city && !city.removed && settlementScopeContainsCity(map.pack, settlementScope, city)
   );
   if (targetCities.length && allRegenerationObjectsLocked(map, OBJECT_KIND.CITY, targetCities)) {
     return regenerationResult("cities", "未执行", `${regenerationScopeLabel(map, scope)}城镇已全部锁定，未推进扰动序号。`);
@@ -16413,10 +16396,7 @@ function regenerateCities(state, documentRef, scope = {kind: "all"}) {
   const routeLocks = constraintBundle
     ? {snapshots: constraintBundle.lockedRoutes}
     : captureLockedRegenerationObjects(map, OBJECT_KIND.ROUTE);
-  const scopedLockedCities = cityLocks.snapshots.filter(city =>
-    !settlementScope || settlementScopeContainsCity(map, settlementScope, city)
-  );
-  const scopedLockedIds = new Set(scopedLockedCities.map(city => Number(city.id)));
+  const scopedLockedIds = new Set(cityLocks.snapshots.map(city => Number(city.id)));
   const beforeCities = map.settlements?.cities?.filter(city => city && !city.removed).length || 0;
   const beforePorts = map.settlements?.cities?.filter(city => city?.port).length || 0;
   const beforeRoutes = map.settlements?.routes?.length || 0;
@@ -16434,6 +16414,7 @@ function regenerateCities(state, documentRef, scope = {kind: "all"}) {
       settlementRegenerationSalt: citySalt,
       routeRegenerationSalt: citySalt,
       settlementScope,
+      cityEntriesForMerge: preserved?.cityEntriesForMerge,
       lockedStates: constraintBundle?.lockedStates || [],
       lockedProvinces: constraintBundle?.lockedProvinces || [],
       lockedFeatures: constraintBundle?.lockedFeatures || [],
@@ -16442,6 +16423,7 @@ function regenerateCities(state, documentRef, scope = {kind: "all"}) {
       reassessProvincialCapitals: true,
       repairInconsistentProvincialCapitals: true
     });
+    if (settlementScope) for (const city of preserved?.lockedCities || []) scopedLockedIds.add(Number(city.id));
     landCheck = assertRegeneratedCitiesOnLand(map, settlementScope, scopedLockedIds);
     if (constraintBundle) constraintBundle.assertDomain(map, "cities-routes", "settlement-routes");
     else {
@@ -16477,7 +16459,7 @@ function regenerateCities(state, documentRef, scope = {kind: "all"}) {
 function assertRegeneratedCitiesOnLand(map, settlementScope, lockedIds) {
   const checked = (map.settlements?.cities || []).filter(city => city && !city.removed
     && !lockedIds.has(Number(city.id))
-    && (!settlementScope || settlementScopeContainsCity(map, settlementScope, city)));
+    && settlementScopeContainsCity(map.pack, settlementScope, city));
   const marine = checked.filter(city => !(Number(map.pack?.cells?.h?.[city.packCell]) >= 20));
   if (marine.length) {
     const error = new Error(`城镇重算产生了 ${marine.length} 个水域落点，已拒绝提交`);
@@ -16920,10 +16902,7 @@ function clearGeneratedCityLabelHides(map, cityIds = null) {
   } else {
     store.hidden[LABEL_TARGET_KIND.CITY] = [];
   }
-  store.metadata = {
-    custom: store.custom.length,
-    hidden: store.hidden[LABEL_TARGET_KIND.CITY].length + store.hidden[LABEL_TARGET_KIND.STATE].length
-  };
+  ensureLabelStore(map);
 }
 
 function regenerationResult(kind, status, constraint, details = null) {
@@ -20133,6 +20112,7 @@ function applySuitabilityAtEvent(state, event) {
 }
 
 function applyMarketAssignmentAtEvent(state, event) {
+  if (state.runtimeOperationSnapshot?.busy || state.workerAtomicCommitGuard) return;
   const brush = state.panels.economy?.getMarketBrush?.();
   if (!brush?.active || !state.economyEdit.activeStroke) return;
   const point = state.renderer.screenToWorld(event.clientX, event.clientY);
@@ -20185,6 +20165,22 @@ function cancelMarketAssignmentPreview(state) {
   return changes.length;
 }
 
+function redrawMarketDraft(state) {
+  updateMarketAssignmentSelection(state);
+  state.editRefreshScheduler.run(MARKET_ASSIGNMENT_PREVIEW_EFFECTS);
+  updateMarketAssignmentPreview(state);
+}
+
+async function withCommittedMarketValues(state, run) {
+  if (!state.economyEdit.originals.size) return run();
+  const resume = suspendMarketPreview(state, pendingMarketAssignmentChanges(state));
+  try {
+    return await run();
+  } finally {
+    if (resume()) redrawMarketDraft(state);
+  }
+}
+
 async function applyPendingMarketAssignment(state, documentRef) {
   const changes = pendingMarketAssignmentChanges(state);
   const preview = changes.length ? inspectMarketAssignment(state.map, changes) : null;
@@ -20194,9 +20190,8 @@ async function applyPendingMarketAssignment(state, documentRef) {
       : "当前没有可应用的市场归属变化。");
     return {executed: false, reason: "invalid-preview", preview};
   }
-  const sourceMap = state.map;
-  restoreMarketAssignmentPreview(state.map, changes);
   const command = createApplyMarketAssignmentCommand(changes);
+  const finish = suspendMarketPreview(state, changes);
   try {
     const response = await state.runtimeOperation.run(
       "edit.economy.assignCells",
@@ -20209,21 +20204,17 @@ async function applyPendingMarketAssignment(state, documentRef) {
       {message: "正在更新市场与贸易"}
     );
     if (!response.executed) {
-      applyMarketAssignmentPreview(state.map, changes);
+      if (finish()) redrawMarketDraft(state);
       return {...response, preview};
     }
-    state.economyEdit.originals = new Map();
+    if (!finish(true)) return {...response, preview};
     state.economyEdit.preview = null;
     state.renderer?.clearHeightCellSelection?.();
     completeCanvasToolMode(state, documentRef, CANVAS_TOOL_MODE.MARKET_ASSIGN, {command});
     updateEconomyPanel(state);
     return {...response, preview};
   } catch (error) {
-    if (state.map === sourceMap && state.economyEdit.originals.size) {
-      applyMarketAssignmentPreview(state.map, changes);
-      state.editRefreshScheduler.run(MARKET_ASSIGNMENT_PREVIEW_EFFECTS);
-      updateMarketAssignmentPreview(state);
-    }
+    if (finish()) redrawMarketDraft(state);
     throw error;
   }
 }

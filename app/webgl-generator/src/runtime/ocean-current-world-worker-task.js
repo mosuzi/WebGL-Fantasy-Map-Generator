@@ -3,6 +3,7 @@ import {executeRenderPreparationTask} from "../renderer/render-preparation.js";
 import {
   assertOceanCurrentWorldIdentity,
   rebuildOceanCurrentWorldStage,
+  refreshMergedWorld,
   snapshotOceanCurrentWorldIdentity
 } from "../generator/ocean-current-world.js";
 import {reconcileWarDerivedData} from "../generator/war-consistency.js";
@@ -33,14 +34,10 @@ export async function runOceanCurrentWorldWorkerTask(payload, context = {}) {
   if (!preview.valid) {
     return emptyResult(preview, context.binding, "world-input-invalid");
   }
+  const identity = snapshotOceanCurrentWorldIdentity(map);
   const lockSession = createRegenerationPostMergeSession(map, {closure: ["world"]});
   const constraintBundle = lockSession.generation;
   try {
-  if (constraintBundle.isDomainFullyLocked("world")) {
-    return emptyResult(preview, context.binding, "domain-fully-locked");
-  }
-
-  const identity = snapshotOceanCurrentWorldIdentity(map);
   const steps = [];
   checkpoint(context);
   report(context, "prepare", "正在准备洋流世界整链重算", 0.03);
@@ -66,6 +63,7 @@ export async function runOceanCurrentWorldWorkerTask(payload, context = {}) {
     const result = await rebuildOceanCurrentWorldStage(map, system, {
       seed: preview.seed,
       signal: context.signal || null,
+      worldMerge: lockSession.preserved.worldMerge,
       constraintBundle
     });
     if (!result || result.executed === false && result.reason !== "domain-fully-locked") {
@@ -78,7 +76,6 @@ export async function runOceanCurrentWorldWorkerTask(payload, context = {}) {
     checkpoint(context);
   }
 
-  assertOceanCurrentWorldIdentity(map, identity);
   syncMilitaryStateMirrors(map);
   reconcileWarDerivedData(map);
   clearGeneratedCityLabelHides(map);
@@ -86,11 +83,13 @@ export async function runOceanCurrentWorldWorkerTask(payload, context = {}) {
     "ocean-currents", "climate", "rivers", "biomes", "population", "cultures", "cities", "routes",
     "states", "provinces", "religions", "markers", "economy", "diplomacy", "military", "zones"
   ]);
-  refreshGenerationSummary(map);
   appendGenerationLog(map, `rebuild ocean current world: seed=${payload?.seed || "auto"}, seafloor=${Boolean(seafloorPlan)}`);
   constraintBundle.assertDomain(map, "world", "after");
   lockSession.commit("ocean-current-world-after");
   lockSession.close();
+  refreshMergedWorld(map, lockSession.preserved);
+  assertOceanCurrentWorldIdentity(map, identity);
+  refreshGenerationSummary(map);
   checkpoint(context);
   report(context, "replacement", "正在准备洋流世界替换结果", 0.95);
   const preparedRender = payload?.render

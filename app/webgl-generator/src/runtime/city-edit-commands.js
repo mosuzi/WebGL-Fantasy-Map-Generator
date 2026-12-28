@@ -182,7 +182,7 @@ export function createSyncCityOwnerToCellCommand(cityId, {label = "同步城市�
     apply(context) {
       snapshot ??= captureCitySnapshot(context.map, normalizedCityId);
       if (!snapshot) throw new Error(`找不到城市 #${normalizedCityId}`);
-      target ??= readCellOwner(context.map, normalizedCityId);
+      target ??= readCityCellOwner(context.map, context.map.settlements.cities[normalizedCityId]);
       if (!target) throw new Error(`城市 #${normalizedCityId} 缺少可同步的 cell 归属`);
       writeCityOwner(context.map, normalizedCityId, target);
       refreshSettlementDerivedStats(context.map);
@@ -194,7 +194,7 @@ export function createSyncCityOwnerToCellCommand(cityId, {label = "同步城市�
     },
     isNoop(context) {
       const city = context.map?.settlements?.cities?.[normalizedCityId];
-      const next = readCellOwner(context.map, normalizedCityId);
+      const next = readCityCellOwner(context.map, city);
       if (!city || !next) return true;
       const burg = findBurgForCity(context.map, city);
       return normalizeOwnerId(city.state) === next.state
@@ -567,8 +567,7 @@ function writeCityVisual(city, burg, visual) {
   if (burg) burg.visual = cloneVisual(next);
 }
 
-function readCellOwner(map, cityId) {
-  const city = map?.settlements?.cities?.[cityId];
+export function readCityCellOwner(map, city) {
   if (!city) return null;
   const burg = findBurgForCity(map, city);
   const packCell = normalizePackCell(city.packCell ?? burg?.cell);
@@ -580,6 +579,12 @@ function readCellOwner(map, cityId) {
     Number.isInteger(map?.pack?.cells?.province?.[packCell]) ? map.pack.cells.province[packCell] : map?.grid?.cells?.province?.[gridCell]
   );
   if (!Number.isInteger(packCell) && !Number.isInteger(gridCell)) return null;
+  // 旧档可能仍有已删除省份的孤立格，不能通过同步归属把该编号写回城镇。
+  if (province) {
+    const primary = map.politics?.provinces?.[province];
+    const mirror = map.pack?.provinces?.[province];
+    if ((!primary && !mirror) || primary?.removed || mirror?.removed) return null;
+  }
   return {state, province};
 }
 

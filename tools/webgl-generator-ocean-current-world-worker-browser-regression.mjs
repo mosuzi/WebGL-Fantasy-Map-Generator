@@ -6,6 +6,10 @@ import {createRequire} from "node:module";
 import {dirname, extname, join, normalize, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {waitForApiReady} from "./webgl-generator-api-browser-ready.mjs";
+import {allReferences, sampleReferences} from "./webgl-generator-world-lock-fixture.mjs";
+import {captureRegenerationConstraintBundle} from "../app/webgl-generator/src/runtime/regeneration-constraint-bundle.js";
+import {assertOceanCurrentWorldIdentity, snapshotOceanCurrentWorldIdentity} from "../app/webgl-generator/src/generator/ocean-current-world.js";
+import {OCEAN_CURRENT_WORLD_REBUILD_ORDER} from "../app/webgl-generator/src/runtime/ocean-current-world-rebuild.js";
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const sourceDir = join(rootDir, "source", "Fantasy-Map-Generator");
@@ -114,6 +118,9 @@ try {
     return !app.runtimeOperation?.getSnapshot?.().busy && app.editHistory.getStats().undo === before + 1;
   }, uiHistoryBefore);
   assert.deepEqual(dialogs, [], "可撤销的洋流整链重算不应再次弹出确认");
+  const lockedRuns = [];
+  for (const mode of ["partial", "full"]) lockedRuns.push(await verifyLockedRebuild(page, mode));
+  assert.deepEqual(dialogs, []);
 
   const targetConsoleErrors = consoleErrors.slice(consoleStart);
   const performanceSignals = targetConsoleErrors.filter(message => /^\[FMG health\] (operation-stall|main-thread-long-task|render-frame-gap|input-handler-stall)\b/.test(message));
@@ -126,11 +133,99 @@ try {
   assert.equal(report.glError, 0);
   assert.deepEqual(applicationConsoleErrors, []);
   assert.deepEqual(pageErrors, []);
-  console.log(JSON.stringify({ok: true, setup, ...report, performanceSignals, applicationConsoleErrors, pageErrors}, null, 2));
+  assert.deepEqual(lockedRuns.flatMap(run => run.longTasks.filter(task => task.duration > 200)), []);
+  console.log(JSON.stringify({ok: true, setup, ...report, lockedRuns, performanceSignals, applicationConsoleErrors, pageErrors}, null, 2));
 } finally {
   if (context) await Promise.race([context.close(), delay(5000)]);
   if (browser) await Promise.race([browser.close(), delay(5000)]);
   await new Promise(done => server.close(done));
+}
+
+async function verifyLockedRebuild(page, mode) {
+  const mapSnapshot = async () => JSON.parse(await page.evaluate(() => JSON.stringify(window.__webglGeneratorApp.map)));
+  const created = await page.evaluate(() => window.webglGeneratorApi.generate.newMap({
+    confirm: true, seed: "ocean-current-world-worker-browser", cellsTarget: 1000, heightmapTemplate: "continents"
+  }));
+  assert.ok(created.ok, JSON.stringify(created.error));
+  await waitForApiReady(page, timeoutMs);
+  const source = await mapSnapshot();
+  const locks = mode === "full" ? allReferences(source) : sampleReferences(source);
+  assert.equal(new Set(locks.map(ref => ref.kind)).size, 15);
+  const locked = await page.evaluate(refs => {
+    const response = window.webglGeneratorApi.regenerationLocks.setMany(refs, true);
+    return {ok: response.ok, error: response.error};
+  }, locks);
+  assert.ok(locked.ok, JSON.stringify(locked.error));
+  await waitForApiReady(page, timeoutMs);
+  const before = await mapSnapshot();
+  const preserved = captureRegenerationConstraintBundle(before, {closure: ["world"]});
+  assert.equal(before.regenerationLocks.entries.length, locks.length);
+  assert.equal(preserved.isDomainFullyLocked("world"), mode === "full");
+  const result = await page.evaluate(async () => {
+    const api = window.webglGeneratorApi;
+    const app = window.__webglGeneratorApp;
+    const owner = app.map;
+    const history = () => app.editHistory.getStats();
+    const start = history().undo;
+    const revision = () => app.mapRevision.getCoreSnapshot().mapRevision;
+    const initialRevision = revision();
+    const before = JSON.stringify(owner);
+    const beforeOptions = owner.options;
+    const longTasks = [];
+    const phases = [];
+    const mark = phase => phases.push({phase, start: performance.now()});
+    const observe = entries => {
+      for (const entry of entries) {
+        const phase = phases.findLast(item => item.start <= entry.startTime + 1)?.phase;
+        longTasks.push({phase, duration: entry.duration});
+      }
+    };
+    const observer = new PerformanceObserver(list => observe(list.getEntries()));
+    const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await frame();
+    observer.observe({type: "longtask"});
+    mark("rebuild");
+    const response = await api.oceanCurrents.rebuildWorld({confirm: true, seed: "different-seed"});
+    if (!response.ok) throw Error(JSON.stringify(response.error));
+    const data = response.data;
+    if (data.executed !== true || app.map !== owner || history().undo !== start + 1 || history().redo !== 0
+      || revision() !== initialRevision + 1 || data.worker?.session?.committed !== true || data.worker.session.pending) {
+      throw Error("重建没有按单历史、单修订和同一地图提交");
+    }
+    await frame();
+    mark("compare");
+    const after = JSON.stringify(owner);
+    const afterOptions = owner.options;
+    if (before === after) throw Error("洋流世界重建没有改变地图");
+    for (const [action, expected, options, undo, redo] of [
+      ["undo", before, beforeOptions, start, 1], ["redo", after, afterOptions, start + 1, 0]
+    ]) {
+      await frame();
+      mark(action);
+      const result = await api.history[action]();
+      if (!result.ok) throw Error(JSON.stringify(result.error));
+      await frame();
+      mark(action + "-compare");
+      if (app.map !== owner || owner.options !== options || JSON.stringify(owner) !== expected
+        || history().undo !== undo || history().redo !== redo) throw Error(action + " 未精确还原地图和历史");
+    }
+    await frame();
+    observe(observer.takeRecords());
+    observer.disconnect();
+    return {order: data.steps.map(step => step.system), executed: data.steps.every(step => step.executed),
+      history: [start, start + 1, start, history().undo], longTasks, gl: app.renderer.canvas.getContext("webgl2").getError()};
+  });
+  await waitForApiReady(page, timeoutMs);
+  assert.equal(result.executed, true);
+  assert.deepEqual(result.order, OCEAN_CURRENT_WORLD_REBUILD_ORDER);
+  assert.equal(result.gl, 0);
+  const after = await mapSnapshot();
+  assert.deepEqual(after.regenerationLocks, before.regenerationLocks);
+  preserved.assertDomain(after, "world", "after");
+  assertOceanCurrentWorldIdentity(after, snapshotOceanCurrentWorldIdentity(before));
+  assert.notDeepEqual(after.grid.cells.temp, before.grid.cells.temp);
+  assert.equal(after.summary.settlements.cityCount, after.settlements.cities.filter(c => c && !c.removed).length);
+  return {mode, locks: locks.length, ...result};
 }
 
 async function startStaticServer() {

@@ -146,7 +146,7 @@ export function createEditRefreshScheduler({state, documentRef, updateRuntimePan
       if (effects.derived.includes("labels") && typeof state.renderer.refreshLabels === "function") {
         const map = state.map;
         const politicalLabelsOnly = stateNameOnly || sourceEffects?.scopedNameLabels === true
-          || politicalPatch && preparePoliticalLabels(state.renderer, effects, sourceEffects);
+          || (politicalPatch || sourceEffects?.scopedProvinceLabels) && preparePoliticalLabels(state.renderer, effects, sourceEffects);
         const nextOptions = {
           ...labelRefreshOptions(effects),
           positionTarget: sourceEffects?.labelPositionTarget,
@@ -346,7 +346,7 @@ export function createEditRefreshScheduler({state, documentRef, updateRuntimePan
       }
       if (effects.derived.includes("labels") && typeof state.renderer.refreshLabels === "function") {
         const politicalLabelsOnly = stateNameOnly || sourceEffects?.scopedNameLabels === true
-          || politicalPatch && preparePoliticalLabels(state.renderer, effects, sourceEffects);
+          || (politicalPatch || sourceEffects?.scopedProvinceLabels) && preparePoliticalLabels(state.renderer, effects, sourceEffects);
         await runStep(() => {
           if (pendingLabelRefresh?.map === state.map) {
             pendingLabelRefresh = null;

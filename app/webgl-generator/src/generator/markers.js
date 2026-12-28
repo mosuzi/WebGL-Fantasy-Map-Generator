@@ -163,6 +163,8 @@ const MARKER_TYPES = [
 const MARKER_TYPE_BY_TYPE = new Map(MARKER_TYPES.map(config => [config.type, config]));
 const RESOURCE_MARKER_TYPES = Object.freeze(MARKER_TYPES.filter(config => config.category === "resource"));
 const RESOURCE_MARKER_WEIGHT = RESOURCE_MARKER_TYPES.reduce((sum, config) => sum + config.weight, 0);
+// 保留资源点之前穿插的其它标记及其随机消耗。依赖道路的标记在此分界之后生成。
+const RESOURCE_END = MARKER_TYPES.lastIndexOf(RESOURCE_MARKER_TYPES.at(-1)) + 1;
 
 export const MARKER_TYPE_OPTIONS = Object.freeze(MARKER_TYPES.map(markerTypeOption));
 export const MARKER_RESOURCE_TYPE_OPTIONS = Object.freeze(RESOURCE_MARKER_TYPES.map(markerTypeOption));
@@ -172,7 +174,7 @@ export function getMarkerTypeConfig(type) {
 }
 
 export function buildMarkers(grid, features, politics, rivers, pack = null, options = {}) {
-  if (pack?.cells?.i?.length) return buildPackMarkers(grid, pack, politics, rivers, options);
+  if (pack?.cells?.i?.length) return preparePackMarkers(grid, pack, politics, rivers, options).finish();
 
   const markers = [];
   addFallbackPeakMarkers(markers, grid, features);
@@ -182,7 +184,7 @@ export function buildMarkers(grid, features, politics, rivers, pack = null, opti
   return createMarkerResult(markers);
 }
 
-function buildPackMarkers(grid, pack, politics, rivers, options) {
+export function preparePackMarkers(grid, pack, politics, rivers, options) {
   const random = createRandom(`${options.seed}:markers`);
   const markers = [];
   const occupied = new Set();
@@ -191,7 +193,7 @@ function buildPackMarkers(grid, pack, politics, rivers, options) {
   const totalWeight = MARKER_TYPES.reduce((sum, config) => sum + config.weight, 0);
   const context = {grid, pack, politics, rivers, options};
 
-  for (const config of MARKER_TYPES) {
+  function addType(config) {
     const candidates = uniqueCells(config.candidates(context)).filter(cell =>
       isAvailableMarkerCell(pack, cell, occupied, protectedFeatureIds)
     );
@@ -202,15 +204,20 @@ function buildPackMarkers(grid, pack, politics, rivers, options) {
     });
   }
 
-  if (markers.length < target) {
-    const fallback = uniqueCells([...landCells({pack}), ...coastalWaterCells({pack}), ...deepWaterCells({pack})]).filter(cell =>
-      isAvailableMarkerCell(pack, cell, occupied, protectedFeatureIds)
-    );
-    addMarkersOfType(markers, occupied, pack, grid, random, MARKER_TYPES.at(-1), fallback, target - markers.length);
-  }
+  for (const config of MARKER_TYPES.slice(0, RESOURCE_END)) addType(config);
+  return {markers, finish};
 
-  applyMarkerResourceEconomy(pack, markers, options);
-  return createMarkerResult(markers);
+  function finish() {
+    for (const config of MARKER_TYPES.slice(RESOURCE_END)) addType(config);
+    if (markers.length < target) {
+      const fallback = uniqueCells([...landCells({pack}), ...coastalWaterCells({pack}), ...deepWaterCells({pack})]).filter(cell =>
+        isAvailableMarkerCell(pack, cell, occupied, protectedFeatureIds)
+      );
+      addMarkersOfType(markers, occupied, pack, grid, random, MARKER_TYPES.at(-1), fallback, target - markers.length);
+    }
+    applyMarkerResourceEconomy(pack, markers, options);
+    return createMarkerResult(markers);
+  }
 }
 
 export function regenerateResourceMarkers(grid, pack, politics, rivers, options = {}, existingMarkers = []) {

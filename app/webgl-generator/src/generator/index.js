@@ -1,21 +1,22 @@
 import {applyOceanCurrentClimateInfluence, buildClimate} from "./climate.js";
 import {defineBiomesAndPopulation} from "./biomes.js";
-import {buildEconomy} from "./economy.js";
+import {buildEconomy, prepareGeneratedResources} from "./economy.js";
 import {buildDiplomacy} from "./diplomacy.js";
 import {extractFeatures} from "./features.js";
 import {buildGrid} from "./grid.js";
 import {createHeightmap} from "./heightmap.js";
 import {applyMapTemplateGridEvidence} from "./map-template-mapping.js";
-import {buildMarkers} from "./markers.js";
+import {preparePackMarkers} from "./markers.js";
 import {buildMilitary} from "./military.js";
 import {normalizeOptions} from "./options.js";
 import {buildPack} from "./pack.js";
 import {applyMapTemplateHistoricalPolitics, buildPolitics} from "./politics.js";
+import {reassessGeneratedProvincialCapitals} from "./provincial-capitals.js";
 import {createStageProfile} from "./profile.js";
 import {createRandom, stableHash} from "./random.js";
 import {buildOceanCurrents} from "./ocean-currents.js";
 import {buildRivers, renameHydronymsByCulture} from "./rivers.js";
-import {buildSettlements, finalizeSettlements} from "./settlements.js";
+import {buildSettlements, finalizeSettlementOwnership, finalizeSettlementRoutes} from "./settlements.js";
 import {buildSociety, finalizeSocietyReligions} from "./society.js";
 import {buildZones} from "./zones.js";
 
@@ -74,15 +75,22 @@ export function* generateMapStages(inputOptions = {}, overrides = {}) {
   const settlements = profile.stage("settlements-initial", "生成初始城镇", () => buildSettlements(grid, features, null, rivers, random, pack, stageOptions));
   const politics = profile.stage("politics", "生成国家 / 省份 / 区域", () => buildPolitics(grid, features, society, rivers, random, stageOptions, pack));
   const historicalPreset = profile.stage("map-template-politics", "应用历史场景政治预设", () => applyMapTemplateHistoricalPolitics(grid, society, settlements, politics, pack, stageOptions));
-  profile.stage("settlements-finalize", "按政区整理城镇和路线", () => finalizeSettlements(grid, features, politics, settlements, pack, {
+  profile.stage("settlements-ownership", "按政区整理城镇", () => finalizeSettlementOwnership(grid, politics, settlements, pack, {
     ...stageOptions,
     pruneNeutralSettlements: true,
     reassessProvincialCapitals: true
   }));
+  const markerPlan = profile.stage("resource-markers", "生成资源点", () => preparePackMarkers(grid, pack, politics, rivers, generationOptions));
+  const resources = profile.stage("resource-population", "计算资源适居度", () => prepareGeneratedResources(pack, markerPlan.markers, generationOptions));
+  profile.stage("settlements-finalize", "确定省会和路线", () => {
+    const scoringPack = {...pack, cells: {...pack.cells, s: resources.columns.s}};
+    reassessGeneratedProvincialCapitals(grid, scoringPack, settlements, politics, stageOptions);
+    finalizeSettlementRoutes(grid, features, politics, settlements, pack, stageOptions);
+  });
   yield {settlements, rivers};
-  const markers = profile.stage("markers", "生成标记 / 资源点", () => buildMarkers(grid, features, politics, rivers, pack, generationOptions));
+  const markers = profile.stage("markers", "生成其余标记", () => markerPlan.finish());
   pack.markers = markers.markers;
-  const economy = profile.stage("economy", "生成商品 / 市场 / 交易 / 税收", () => buildEconomy(pack, generationOptions));
+  const economy = profile.stage("economy", "生成商品 / 市场 / 交易 / 税收", () => buildEconomy(pack, generationOptions, resources));
   profile.stage("religions-finalize", "按城镇和文化扩张宗教", () => finalizeSocietyReligions(grid, society, pack, random, settlements, generationOptions));
   const diplomacy = profile.stage("diplomacy", "生成外交关系", () => buildDiplomacy(pack, society, generationOptions));
   const military = profile.stage("military", "生成军事", () => buildMilitary(pack, generationOptions));

@@ -3,6 +3,7 @@ import {DEFAULT_MAX_CITY_LABELS} from "./display-defaults.js";
 import {areaUnitForDistanceUnit, formatArea as formatDisplayArea, formatDistance as formatDisplayDistance, normalizeUnitPreferences, precipitationUnitsToMillimeters} from "../ui/display-units.js";
 import {createCanvasPngBlob, createCompressedMapDocumentBlob, createHeightmapPngBlob, createMapDocument, createMapFeatureGeoJson, createMapGeoJson, downloadCanvasPng, downloadCompressedMapDocument, downloadHeightmapPng, downloadText, mapFileBaseName, stringifyMapDocument, validateMapDocumentForExport} from "./map-file-io.js";
 import {createMapArchiveFilename} from "./map-filename.js";
+import {createMapArchiveInput} from "./map-archive-input.js";
 import {apiCall} from "./api-result.js";
 import {NAMEBASE_BINDING_TARGETS, createLegacyNamebaseText, createNamebaseDocument, getNamebaseBindingStatus, getNamebaseSummariesForMap} from "../generator/namebase-store.js";
 import {listBiomeDescriptors} from "../generator/biome-registry.js";
@@ -1713,7 +1714,8 @@ function normalizeNamebaseApiBaseIds(baseIds) {
 }
 
 export function exportAllMapData(state, documentRef, options = {}) {
-  const map = assertApiMap(state);
+  assertApiMap(state);
+  const map = createMapArchiveInput(state);
   const saveTicket = state.saveState?.capture();
   const units = normalizeUnitPreferences(readControlPreferences(documentRef).units);
   const visualTheme = currentVisualThemeId(state, documentRef);
@@ -1774,7 +1776,8 @@ export function exportPackGeoJson(state, documentRef, options = {}) {
 }
 
 export async function exportCompressedAllMapData(state, documentRef, options = {}) {
-  const map = assertApiMap(state);
+  assertApiMap(state);
+  const map = createMapArchiveInput(state);
   const units = normalizeUnitPreferences(readControlPreferences(documentRef).units);
   const visualTheme = currentVisualThemeId(state, documentRef);
   const document = createMapDocument(map, {

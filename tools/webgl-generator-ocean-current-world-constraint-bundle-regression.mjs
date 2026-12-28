@@ -300,6 +300,13 @@ const compositeMap = generatePlaceholderMap({
 ensureWarzoneRepresentative(compositeMap);
 const compositeReferences = representativeWorldReferences(compositeMap);
 assert.equal(compositeReferences.length, 15, "10k 复合 world 未覆盖 15 类锁");
+// dd6bb03 同种子下已移除的 burg #810 引用港口 Feature #1。新版仍保留该槽，但不再随机生成这个引用。
+const historicalPort = compositeMap.pack.burgs[810];
+assert.equal(historicalPort.removed, true);
+assert.equal(historicalPort.i, 810);
+assert.equal(historicalPort.feature, 4);
+assert.equal(historicalPort.port, 0);
+historicalPort.port = 1;
 compositeMap.regenerationLocks = {version: 1, entries: compositeReferences};
 const compositeBundle = captureRegenerationConstraintBundle(compositeMap, {closure: ["world"]});
 const compositeLockedFeatureId = Number(compositeBundle.lockedFeatures[0]?.i ?? compositeBundle.lockedFeatures[0]?.id);
@@ -307,6 +314,9 @@ const lockedFeatureBurgTombstones = (compositeMap.pack.burgs || [])
   .filter(burg => burg?.removed && (Number(burg.feature) === compositeLockedFeatureId || Number(burg.port) === compositeLockedFeatureId || Number(burg.data?.feature) === compositeLockedFeatureId))
   .map(burg => ({index: Number(burg.i ?? burg.id), value: structuredClone(burg)}));
 assert.equal(lockedFeatureBurgTombstones.length, 16, "10k 复合 world 未覆盖锁定 Feature 的历史 burg 引用槽");
+assert.deepEqual(lockedFeatureBurgTombstones.map(slot => slot.index), [
+  174, 187, 277, 360, 389, 438, 583, 640, 776, 782, 810, 815, 842, 864, 883, 887
+]);
 const lockedZoneBefore = JSON.stringify(compositeBundle.lockedZones[0]);
 const lockedWarzoneId = Number(compositeBundle.lockedZones[0]?.i ?? compositeBundle.lockedZones[0]?.id);
 assert(Number.isInteger(lockedWarzoneId), "复合 world 未捕获有效战区 ID");

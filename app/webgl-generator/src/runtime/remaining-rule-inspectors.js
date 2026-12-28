@@ -2,7 +2,7 @@ import {canAssignInheritanceParent} from "../generator/inheritance.js";
 import {normalizeDiplomacyRelation} from "../generator/diplomacy.js";
 import {MILITARY_STATUSES, MILITARY_UNITS, normalizeUnitRatios} from "../generator/military.js";
 import {createNamebaseImportPreview} from "../generator/namebase-store.js";
-import {createSyncCityOwnerToCellCommand} from "./city-edit-commands.js";
+import {createSyncCityOwnerToCellCommand, readCityCellOwner} from "./city-edit-commands.js";
 import {inspectDeleteImpact} from "./delete-impact.js";
 import {createSetDiplomacyRelationCommand} from "./diplomacy-edit-commands.js";
 import {
@@ -362,15 +362,6 @@ function findBurgForCity(map, city) {
   return (map?.pack?.burgs || []).find(burg => burg && !burg.removed && Number(burg.cityId) === Number(city?.id)) || null;
 }
 
-function readCityCellOwner(map, city) {
-  const burg = findBurgForCity(map, city);
-  const packCell = integer(city.packCell ?? burg?.cell);
-  const gridCell = integer(city.cell);
-  if (packCell === null && gridCell === null) return null;
-  const state = Number(packCell !== null ? map?.pack?.cells?.state?.[packCell] : map?.grid?.cells?.state?.[gridCell]) || 0;
-  const province = Number(packCell !== null ? map?.pack?.cells?.province?.[packCell] : map?.grid?.cells?.province?.[gridCell]) || 0;
-  return {state, province};
-}
 
 function normalizeRegimentTarget(target = {}) {
   const parts = String(target?.id || "").split(":");

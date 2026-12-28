@@ -3,6 +3,7 @@ import {readObjectNote} from "./object-notes.js";
 import {resolveObject} from "./object-resolver.js";
 import {applyNestedEditCommand, revertNestedEditCommand} from "./edit-history.js";
 import {restoreMapSnapshot} from "./climate-downstream-rebuild.js";
+import {provinceDeletionTargets} from "./province-deletion.js";
 
 const PROTECTED_NEUTRAL_KINDS = new Set([OBJECT_KIND.STATE, OBJECT_KIND.PROVINCE, OBJECT_KIND.CULTURE, OBJECT_KIND.RELIGION]);
 const ALWAYS_CONFIRM_KINDS = new Set([OBJECT_KIND.PROVINCE, OBJECT_KIND.CITY, OBJECT_KIND.CULTURE, OBJECT_KIND.RELIGION, OBJECT_KIND.RIVER, OBJECT_KIND.LAKE]);
@@ -127,7 +128,8 @@ export function createDeleteBatchCommand({kind, ids, createCommand, label = `批
   }
   const baseEffects = entries[0]?.command?.effects || {render: "draw", selection: "refresh", runtimeStats: true, pickPanel: true, derived: ["object-panels", "object-index"]};
   const onlyCommand = entries.length === 1 ? entries[0].command : null;
-  const socialCommand = (kind === OBJECT_KIND.CULTURE || kind === OBJECT_KIND.RELIGION) && onlyCommand?.getReplicaRows ? onlyCommand : null;
+  const localCommand = [OBJECT_KIND.CULTURE, OBJECT_KIND.RELIGION, OBJECT_KIND.PROVINCE].includes(kind)
+    && onlyCommand?.getReplicaRows ? onlyCommand : null;
   let appliedEntries = [];
   let result = emptyBatchResult(requested, initialSkipped);
   const command = {
@@ -139,7 +141,7 @@ export function createDeleteBatchCommand({kind, ids, createCommand, label = `批
       affected: entries.map(entry => ({kind, id: entry.id}))
     },
     apply(context) {
-      const localDelete = socialCommand || (kind === OBJECT_KIND.STATE && entries.length === 1);
+      const localDelete = localCommand || (kind === OBJECT_KIND.STATE && entries.length === 1);
       const beforeMap = localDelete ? null : structuredClone(context.map);
       const optionsReference = context.map?.options;
       appliedEntries = [];
@@ -174,7 +176,8 @@ export function createDeleteBatchCommand({kind, ids, createCommand, label = `批
       if (!appliedEntries.length) throw new Error("批量删除没有可执行的对象");
       const affected = collectAppliedAffected(kind, appliedEntries);
       command.effects.affected = affected;
-      if (socialCommand) command.effects.derived = socialCommand.effects.derived;
+      if (localCommand && kind === OBJECT_KIND.PROVINCE) Object.assign(command.effects, localCommand.effects, {affected});
+      else if (localCommand) command.effects.derived = localCommand.effects.derived;
       if (baseEffects.cellAttributePatch === true) {
         command.effects.changedGridCells = [...new Set(appliedEntries.flatMap(entry => entry.command.effects?.changedGridCells || []))];
       }
@@ -194,9 +197,9 @@ export function createDeleteBatchCommand({kind, ids, createCommand, label = `批
     isNoop(context) {
       return !entries.some(entry => !entry.command.isNoop?.(context));
     },
-    ...(socialCommand && {
-      getReplicaRows: map => socialCommand.getReplicaRows(map),
-      getReplicaFields: map => socialCommand.getReplicaFields(map)
+    ...(localCommand && {
+      getReplicaRows: map => localCommand.getReplicaRows(map),
+      getReplicaFields: map => localCommand.getReplicaFields?.(map) || []
     }),
     getResult() {
       return clonePlain(result);
@@ -233,13 +236,15 @@ function inspectStateDependencies(map, ids) {
 }
 
 function inspectProvinceDependencies(map, ids) {
-  const provinces = new Set(ids);
+  const targets = provinceDeletionTargets(map, ids);
   return {
     deleteIds: ids,
     dependencies: {
-      packCells: countValues(map?.pack?.cells?.province, provinces),
-      gridCells: countValues(map?.grid?.cells?.province, provinces),
-      cities: (map?.settlements?.cities || []).filter(item => item && !item.removed && provinces.has(Number(item.province))).length,
+      packCells: targets.pack.length,
+      gridCells: targets.grid.length,
+      cities: targets.cities.length,
+      routes: targets.links.routes.size,
+      markers: targets.links.markers.size,
       notes: ids.filter(id => readObjectNote(map, {kind: OBJECT_KIND.PROVINCE, id})).length
     }
   };
@@ -352,6 +357,7 @@ function inspectLakeDependencies(map, ids) {
 }
 
 function deleteTargetExists(map, kind, id) {
+  if (kind === OBJECT_KIND.PROVINCE) return Boolean(map?.politics?.provinces?.[id] && !map.politics.provinces[id].removed);
   if (kind === OBJECT_KIND.RIVER) return (map?.rivers?.rivers || []).some(river => Number(river?.id ?? river?.i) === id);
   if (kind === OBJECT_KIND.ROUTE) return (map?.settlements?.routes || []).some(route => Number(route?.id) === id);
   if (kind === OBJECT_KIND.LAKE) return map?.pack?.features?.[id]?.type === "lake";
@@ -388,6 +394,8 @@ function dependencyLabel(key) {
     regiments: "军团",
     burgs: "城镇记录",
     routeEndpoints: "路线端点",
+    routes: "路线",
+    markers: "标记",
     references: "对象引用",
     children: "继承子级",
     notes: "备注"

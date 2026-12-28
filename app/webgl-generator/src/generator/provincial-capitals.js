@@ -118,13 +118,14 @@ export function reassessGeneratedProvincialCapitals(grid, pack, settlements, pol
 
 export function captureProvincialCapitalSnapshot(map, provinceIds) {
   const ids = new Set((provinceIds || []).map(Number));
+  const anchors = new Set([...ids].map(id => Number(provinceFromMap(map, id)?.burg)).filter(id => id > 0));
   const cityIndexes = [];
   for (const [index, city] of (map?.settlements?.cities || []).entries()) {
-    if (city && ids.has(Number(city.province))) cityIndexes.push(index);
+    if (city && (ids.has(Number(city.province)) || anchors.has(Number(city.burgId)))) cityIndexes.push(index);
   }
   const burgIndexes = [];
   for (const [index, burg] of (map?.pack?.burgs || []).entries()) {
-    if (burg && ids.has(Number(burg.province))) burgIndexes.push(index);
+    if (burg && (ids.has(Number(burg.province)) || anchors.has(Number(burg.i ?? burg.id ?? index)))) burgIndexes.push(index);
   }
   return {
     provinces: captureCollectionEntries(uniqueCollections(map?.politics?.provinces, map?.pack?.provinces), ids),
@@ -200,6 +201,11 @@ function evaluateProvince(map, province, lockKeys, request) {
   const candidates = validProvinceCandidates(map, province);
   if (!candidates.length) {
     if (request.repairInconsistentCurrent === true) {
+      if (lockKeys.has(`province:${id}`) || (currentCity && lockKeys.has(`city:${Number(currentCity.id)}`))) {
+        return evaluationBase(province, currentCity, {
+          status: "protected", code: "capital-locked", summary: "没有可用候选，保留锁定省份或省会。"
+        });
+      }
       return evaluationBase(province, currentCity, {
         status: "selected",
         code: "cleared-no-candidate",
@@ -489,15 +495,24 @@ function applyProvinceCapital(map, change) {
 
 function clearProvinceCapital(map, province, change) {
   const provinceId = Number(change.provinceId);
-  const currentBurgId = Number(change.currentBurgId || 0);
-  const currentCityId = Number(change.currentCityId || 0);
+  // 旧档的原省会可能已失去归属。仅在配对仍有效、且没有其它省份复用该编号时释放残留角色。
+  const anchor = Number(change.currentBurgId);
+  const oldCity = anchor > 0 && cityByBurg(map, anchor);
+  const oldBurg = anchor > 0 && burgFromMap(map, anchor);
+  if (oldCity && oldBurg && !oldBurg.removed && (oldBurg.cityId == null || Number(oldBurg.cityId) === Number(oldCity.id))
+    && [oldCity, oldBurg].every(item => !Number(item.province) || Number(item.province) === provinceId)
+    && ![map.politics?.provinces, map.pack?.provinces].some(list => list?.some(p =>
+      p && !p.removed && Number(p.i ?? p.id) !== provinceId && Number(p.burg) === anchor))) {
+    if (oldCity.provincial) oldCity.provincial = false;
+    if (oldBurg.provincial) oldBurg.provincial = false;
+  }
   for (const city of map?.settlements?.cities || []) {
     if (!city || city.removed) continue;
-    if (Number(city.province) === provinceId || currentCityId > 0 && Number(city.id) === currentCityId) city.provincial = false;
+    if (Number(city.province) === provinceId) city.provincial = false;
   }
   for (const burg of map?.pack?.burgs || []) {
     if (!burg || burg.removed) continue;
-    if (Number(burg.province) === provinceId || currentBurgId > 0 && Number(burg.i ?? burg.id) === currentBurgId) burg.provincial = false;
+    if (Number(burg.province) === provinceId) burg.provincial = false;
   }
   const center = Number(province.center || 0);
   const gridCenter = Number(province.gridCenter || 0);

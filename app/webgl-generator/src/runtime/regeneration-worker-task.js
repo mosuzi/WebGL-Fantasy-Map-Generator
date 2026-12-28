@@ -3,7 +3,7 @@ import {createGenerationSummary} from "../generator/index.js";
 import {regeneratePackProvincesWithinStates, regeneratePackStatesAndProvinces} from "../generator/politics.js";
 import {createRandom} from "../generator/random.js";
 import {buildRivers, renameHydronymsByCulture} from "../generator/rivers.js";
-import {finalizeSettlements, regenerateSettlementsWithinPolitics} from "../generator/settlements.js";
+import {finalizeSettlements, regenerateSettlementsWithinPolitics, settlementScopeContainsCity} from "../generator/settlements.js";
 import {finalizeSocietyReligions} from "../generator/society.js";
 import {buildZones} from "../generator/zones.js";
 import {executeRenderPreparationTask} from "../renderer/render-preparation.js";
@@ -153,7 +153,7 @@ export async function runRegenerationWorkerTask(payload, context = {}) {
       throw taskError("worker_regeneration_option_invalid", "preservePopulation 仅支持 features、routes 和 rivers 地理派生重算");
     }
     setupMs = regenerationTaskMs(regenerationTaskNow() - setupStartedAt);
-    result = regenerateMapAttribute(map, kind, {...scope, constraintBundle: generationBundle});
+    result = regenerateMapAttribute(map, kind, {...scope, constraintBundle: generationBundle}, constraintBundle);
     if (populationSnapshot) restoreClimatePopulation(map, populationSnapshot);
     constraintBundle.restore(map);
     constraintBundle.assertDomain(map, "world", "after");
@@ -303,14 +303,14 @@ function regenerationTaskMs(value) {
   return Math.round(Number(value || 0) * 10) / 10;
 }
 
-function regenerateMapAttribute(map, kind, options) {
+function regenerateMapAttribute(map, kind, options, preserved) {
   const constraintBundle = createRegenerationLockPriorityBundle(map, options?.constraintBundle);
   const protectedOptions = constraintBundle ? {...options, constraintBundle} : options;
   switch (kind) {
     case "features": return regenerateFeatures(map, protectedOptions);
     case "routes": return regenerateRoutes(map, protectedOptions);
     case "rivers": return regenerateRivers(map, protectedOptions);
-    case "cities": return regenerateCities(map, protectedOptions);
+    case "cities": return regenerateCities(map, protectedOptions, preserved);
     case "states": return regenerateStates(map, protectedOptions);
     case "provinces": return regenerateProvinces(map, protectedOptions);
     case "markers": return regenerateMarkers(map, protectedOptions);
@@ -332,7 +332,7 @@ export function regenerateMapAttributeForWorker(map, kind, options = {}) {
     normalizeRegenerationWorkingCopy(map);
     const scope = normalizeRegenerationScope(map, normalizedKind, options);
     const generationBundle = captureRegenerationConstraintBundle(map, {closure: ["world"]});
-    const result = regenerateMapAttribute(map, normalizedKind, {...options, ...scope, constraintBundle: generationBundle});
+    const result = regenerateMapAttribute(map, normalizedKind, {...options, ...scope, constraintBundle: generationBundle}, constraintBundle);
     constraintBundle.restore(map);
     constraintBundle.assertDomain(map, "world", "after");
     return result;
@@ -545,14 +545,14 @@ function regenerateRivers(map, options = {}) {
   return regenerationResult("rivers", `河流已按当前高度、降水和湖泊约束重算（扰动 #${riverSalt}）：${before} -> ${map.rivers.metadata.rivers}`, "已刷新水文通量、生物群系/人口评分、河流 mesh 和对象索引；道路及其它下游系统已标记为待派生，不会自动重算。");
 }
 
-function regenerateCities(map, options = {}) {
+function regenerateCities(map, options = {}, preserved) {
   const scope = options;
   const constraintBundle = options.constraintBundle;
   const settlementScope = scope.kind === "all" ? null : {kind: scope.kind, id: scope.id};
-  const targetCities = (map.settlements?.cities || []).filter(city => city && !city.removed && (!settlementScope || settlementScopeContainsCity(map, settlementScope, city)));
+  const targetCities = (map.settlements?.cities || []).filter(city => city && !city.removed && settlementScopeContainsCity(map.pack, settlementScope, city));
   const cityLocks = constraintBundle ? {snapshots: constraintBundle.lockedCities} : captureLockedRegenerationObjects(map, OBJECT_KIND.CITY);
   const routeLocks = constraintBundle ? {snapshots: constraintBundle.lockedRoutes} : captureLockedRegenerationObjects(map, OBJECT_KIND.ROUTE);
-  const scopedLockedIds = new Set(cityLocks.snapshots.filter(city => !settlementScope || settlementScopeContainsCity(map, settlementScope, city)).map(city => Number(city.id)));
+  const scopedLockedIds = new Set(cityLocks.snapshots.map(city => Number(city.id)));
   const beforeCities = countRows(map.settlements?.cities);
   const beforePorts = (map.settlements?.cities || []).filter(city => city?.port).length;
   const beforeRoutes = map.settlements?.routes?.length || 0;
@@ -564,6 +564,7 @@ function regenerateCities(map, options = {}) {
     settlementRegenerationSalt: citySalt,
     routeRegenerationSalt: citySalt,
     settlementScope,
+    cityEntriesForMerge: preserved?.cityEntriesForMerge,
     lockedStates: constraintBundle?.lockedStates || [],
     lockedProvinces: constraintBundle?.lockedProvinces || [],
     lockedFeatures: constraintBundle?.lockedFeatures || [],
@@ -572,6 +573,7 @@ function regenerateCities(map, options = {}) {
     reassessProvincialCapitals: true,
     repairInconsistentProvincialCapitals: true
   });
+  if (settlementScope) for (const city of preserved?.lockedCities || []) scopedLockedIds.add(Number(city.id));
   const landCheck = assertRegeneratedCitiesOnLand(map, settlementScope, scopedLockedIds);
   if (constraintBundle) constraintBundle.assertDomain(map, "cities-routes", "settlement-routes");
   else {
@@ -589,7 +591,7 @@ function regenerateCities(map, options = {}) {
 function assertRegeneratedCitiesOnLand(map, settlementScope, lockedIds) {
   const checked = (map.settlements?.cities || []).filter(city => city && !city.removed
     && !lockedIds.has(Number(city.id))
-    && (!settlementScope || settlementScopeContainsCity(map, settlementScope, city)));
+    && settlementScopeContainsCity(map.pack, settlementScope, city));
   const marine = checked.filter(city => !(Number(map.pack?.cells?.h?.[city.packCell]) >= 20));
   if (marine.length) throw taskError("city_regeneration_water_anchor", `城镇重算产生了 ${marine.length} 个水域落点，已拒绝提交`);
   return {checkedCities: checked.length, marineCities: 0};
@@ -935,19 +937,13 @@ function regenerationScopeLog(scope) {
   return scope.kind === "all" ? "all" : `${scope.kind}:${scope.id}`;
 }
 
-function settlementScopeContainsCity(map, scope, city) {
-  if (scope.kind === "state") return Number(city.state) === scope.id;
-  const packCell = Number(city.packCell);
-  return Number(city.province) === scope.id || Number.isInteger(packCell) && Number(map?.pack?.cells?.province?.[packCell]) === scope.id;
-}
-
 function clearGeneratedCityLabelHides(map, cityIds = null) {
   const store = ensureLabelStore(map);
   if (Array.isArray(cityIds)) {
     const targets = new Set(cityIds.map(Number));
     store.hidden[LABEL_TARGET_KIND.CITY] = store.hidden[LABEL_TARGET_KIND.CITY].filter(id => !targets.has(Number(id)));
   } else store.hidden[LABEL_TARGET_KIND.CITY] = [];
-  store.metadata = {custom: store.custom.length, hidden: store.hidden[LABEL_TARGET_KIND.CITY].length + store.hidden[LABEL_TARGET_KIND.STATE].length};
+  ensureLabelStore(map);
 }
 
 function militaryRegiments(map) {

@@ -1,4 +1,5 @@
 import {findProvincePoleCell} from "./state-edit-commands.js";
+import {planProvinceDeletion, writeProvinceDeletion} from "./province-deletion.js";
 import {packCellsByGrid} from "./grid-pack-index.js";
 import {createChineseNameGenerator} from "../generator/names.js";
 import {provinceFormForState} from "../generator/province-naming.js";
@@ -189,32 +190,48 @@ export function inspectProvinceCreation(map, gridCell) {
   return creationInspection(true, "ok", "可以在目标 cell 创建省份。", {gridCell: targetGridCell, packCell, stateId});
 }
 
-export function createDeleteProvinceCommand(provinceId, {label = "删除省份"} = {}) {
-  const normalizedProvinceId = normalizeProvinceId(provinceId);
-  let snapshot = null;
-  let result = null;
+export function createDeleteProvinceCommand(provinceId, {label = "删除省份", faultInjector = null} = {}) {
+  const id = normalizeProvinceId(provinceId);
+  let plan = null;
   return {
-    label: `${label} #${normalizedProvinceId}`,
+    label: `${label} #${id}`,
     domain: "province",
-    effects: {
-      ...PROVINCE_COLLECTION_EFFECTS,
-      affected: objectAffected("province", normalizedProvinceId)
+    effects: {...PROVINCE_COLLECTION_EFFECTS, affected: objectAffected("province", id)},
+    apply({map}) {
+      if (!id || !getProvince(map, id) || getProvince(map, id).removed) throw new Error(`找不到省份 #${id}`);
+      plan ??= planProvinceDeletion(map, id);
+      const cityIds = plan.cities.map(index => map.settlements.cities[index].id);
+      // 原地修改城镇，拾取索引仍引用同一行。无 Grid 领土时仅移除标签和更新相关城镇。
+      Object.assign(this.effects, {
+        cellAttributePatch: true,
+        changedGridCells: plan.grid,
+        brushProvinceIds: [id],
+        scopedProvinceLabels: true,
+        brushCityIds: cityIds,
+        deferLabels: "after-paint",
+        derived: ["province-statistics", "state-statistics", "object-panels", "labels", "political-selection",
+          ...(plan.grid.length ? ["province-cells", "cell-colors", "political-boundaries"] : []),
+          ...(cityIds.length ? ["city-provinces", "point-layers"] : [])]
+      });
+      try {
+        writeProvinceDeletion(map, plan, false);
+        faultInjector?.({stage: "after-delete", map});
+      } catch (error) {
+        writeProvinceDeletion(map, plan, true);
+        throw error;
+      }
     },
-    apply(context) {
-      snapshot ??= captureProvinceCollectionSnapshot(context.map);
-      result = deleteProvince(context.map, normalizedProvinceId);
+    revert({map}) {
+      if (!plan) throw new Error("缺少可撤销的省份删除快照");
+      writeProvinceDeletion(map, plan, true);
     },
-    revert(context) {
-      if (!snapshot) throw new Error("缺少可撤销的省份删除快照");
-      restoreProvinceCollectionSnapshot(context.map, snapshot);
+    isNoop({map}) {
+      const province = getProvince(map, id);
+      return !id || !province || province.removed;
     },
-    isNoop(context) {
-      const province = getProvince(context.map, normalizedProvinceId);
-      return normalizedProvinceId <= 0 || !province || province.removed;
-    },
-    getResult() {
-      return result;
-    }
+    getReplicaRows: () => plan.rows,
+    getReplicaFields: () => plan.fields,
+    getResult: () => plan && {provinceId: id, cells: plan.grid.length}
   };
 }
 
@@ -279,33 +296,6 @@ function addProvinceAtGridCell(map, gridCell) {
   return {provinceId, stateId, cells: changes.length};
 }
 
-function deleteProvince(map, provinceId) {
-  const province = getProvince(map, provinceId);
-  if (!province || province.removed) throw new Error(`找不到省份 #${provinceId}`);
-  const changes = [];
-  for (const gridCell of map?.grid?.cells?.i || []) {
-    if (normalizeProvinceId(map.grid.cells.province?.[gridCell]) !== provinceId) continue;
-    changes.push({gridCell, before: provinceId, after: 0});
-  }
-  applyProvinceChanges(map, changes, "after");
-  repairProvinceDerivatives(map, changes);
-  syncBurgProvincesForChanges(map, changes);
-  for (const city of map?.settlements?.cities || []) {
-    if (!city || normalizeProvinceId(city.province) !== provinceId) continue;
-    city.province = 0;
-    city.provincial = false;
-  }
-  for (const burg of map?.pack?.burgs || []) {
-    if (!burg || normalizeProvinceId(burg.province) !== provinceId) continue;
-    burg.province = 0;
-  }
-  markProvinceRemoved(map, provinceId);
-  detachProvinceFromStates(map, provinceId);
-  refreshStateProvinceLists(map);
-  refreshPoliticsMetadata(map);
-  delete map.__provinceEditorPackCellsByGrid;
-  return {provinceId, cells: changes.length};
-}
 
 function normalizeChanges(changes) {
   const byCell = new Map();
@@ -636,14 +626,6 @@ function attachProvinceToState(map, stateId, provinceId) {
   }
 }
 
-function detachProvinceFromStates(map, provinceId) {
-  for (const states of [map?.politics?.states, map?.pack?.states]) {
-    for (const state of states || []) {
-      if (!state || !Array.isArray(state.provinces)) continue;
-      state.provinces = state.provinces.filter(id => normalizeProvinceId(id) !== provinceId);
-    }
-  }
-}
 
 function refreshStateProvinceLists(map) {
   const provinces = map?.politics?.provinces || map?.pack?.provinces || [];
@@ -657,16 +639,6 @@ function refreshStateProvinceLists(map) {
   }
 }
 
-function markProvinceRemoved(map, provinceId) {
-  for (const province of [map?.politics?.provinces?.[provinceId], map?.pack?.provinces?.[provinceId]]) {
-    if (!province) continue;
-    province.removed = true;
-    province.cells = 0;
-    province.area = 0;
-    province.neighbors = [];
-    province.pole = null;
-  }
-}
 
 function syncBurgProvincesForChanges(map, changes) {
   const changedPackCells = new Set(uniquePackCellsForChanges(map, changes));

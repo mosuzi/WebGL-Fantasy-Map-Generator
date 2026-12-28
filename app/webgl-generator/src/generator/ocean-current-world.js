@@ -42,7 +42,7 @@ const WORLD_STAGE_DOMAINS = Object.freeze({
   "military-zones": Object.freeze(["military", "zone"])
 });
 
-export async function rebuildOceanCurrentWorldStage(map, system, {seed, signal, constraintBundle = null} = {}) {
+export async function rebuildOceanCurrentWorldStage(map, system, {seed, signal, constraintBundle = null, worldMerge} = {}) {
   throwIfCancelled(signal);
   const options = {...map.options, seed: String(seed || map.options?.seed || map.metadata?.seed || "map"), namebases: map.namebases};
   const stageConstraints = oceanCurrentWorldStageConstraints(system, constraintBundle);
@@ -121,6 +121,7 @@ export async function rebuildOceanCurrentWorldStage(map, system, {seed, signal, 
         lockedRoutes,
         lockedFeatures: constraintBundle?.lockedFeatures || [],
         settlementRegenerationSalt: `${options.seed}:world-cities`,
+        worldSettlementSlots: worldMerge?.settlementSlots,
         routeRegenerationSalt: `${options.seed}:world-routes`,
         reassessProvincialCapitals: true,
         repairInconsistentProvincialCapitals: true
@@ -230,6 +231,7 @@ export async function rebuildOceanCurrentWorldStage(map, system, {seed, signal, 
       map.economy = buildEconomy(map.pack, {
         ...options,
         ...stageConstraints,
+        worldMarketIds: worldMerge?.marketIds,
         lockedMarkets: collectEconomicSupportMarkets(map, stageConstraints.lockedMarkets, stageConstraints.lockedDeals),
         lockedStates: constraintBundle?.lockedStates || [],
         lockedProvinces,
@@ -334,6 +336,72 @@ export function assertOceanCurrentWorldIdentity(map, before) {
       if (!next || next.name !== identity.name || next.fullName !== identity.fullName) throw new Error(`${key} #${id} 的稳定身份或名称在世界重算中丢失`);
     }
   }
+}
+
+// 隐藏锁时各阶段的计数只覆盖新生成结果。提交摘要和城镇归属以并回后的地图为准。
+export function refreshMergedWorld(map, preserved) {
+  if (!preserved.selectedKinds.some(kind => preserved.ids(kind).length)) return;
+  const {pack, settlements, politics} = map;
+  const active = rows => (rows || []).filter(row => row && !row.removed);
+  const cities = active(settlements.cities);
+  const lockedCities = new Set(preserved.lockedCities.map(city => Number(city.id)));
+  const lockedMarkets = new Set(preserved.lockedMarkets.map(market => Number(market.i ?? market.id)));
+  const lockedStates = new Set(preserved.lockedStates.map(state => Number(state.i)));
+  const lockedProvinces = new Set(preserved.lockedProvinces.map(province => Number(province.i)));
+  // 并回领土或锁城后，临时首府可能已经归属另一行政区。仅清掉失效的未锁指针。
+  for (const state of active(pack.states)) {
+    if (state.capital && !lockedStates.has(state.i) && pack.cells.state[pack.burgs[state.capital]?.cell] !== state.i) {
+      state.capital = 0;
+      state.capitalName = "";
+    }
+  }
+  for (const province of active(pack.provinces)) {
+    if (province.burg && !lockedProvinces.has(province.i) && pack.cells.province[pack.burgs[province.burg]?.cell] !== province.i) {
+      province.burg = 0;
+    }
+  }
+  for (const city of cities) {
+    if (lockedCities.has(Number(city.id))) continue;
+    const burg = pack.burgs[city.burgId];
+    if (!burg || burg.removed || burg.cityId !== city.id) continue;
+    city.state = burg.state = pack.cells.state[city.packCell];
+    city.province = burg.province = pack.cells.province[city.packCell];
+    const market = pack.cells.market[city.packCell];
+    if (lockedMarkets.has(market)) {
+      burg.market = market;
+      if (Object.hasOwn(city, "market")) city.market = market;
+    }
+    const capital = pack.states[city.state]?.capital === city.burgId;
+    const provincial = pack.provinces[city.province]?.burg === city.burgId;
+    if (Boolean(city.capital) !== capital) city.capital = capital;
+    if (Boolean(burg.capital) !== capital) burg.capital = Number(capital);
+    if (Boolean(city.provincial) !== provincial) city.provincial = provincial;
+    if (Boolean(burg.provincial) !== provincial) burg.provincial = Number(provincial);
+  }
+  syncSocietyCollections(map);
+  politics.metadata.states = activeCount(politics.states);
+  politics.metadata.provinces = activeCount(politics.provinces);
+  Object.assign(settlements.metadata, {
+    cities: cities.length,
+    ports: cities.filter(city => city.port).length,
+    capitals: cities.filter(city => city.capital).length,
+    packBurgs: activeCount(pack.burgs),
+    routes: active(settlements.routes).length
+  });
+  const currents = active(map.oceanCurrents.currents);
+  const segments = currents.reduce((sum, current) => sum + (current.path?.segments?.length || 0), 0);
+  Object.assign(map.oceanCurrents.metadata, {
+    count: currents.length, pathSegments: segments, controlPoints: segments * 4,
+    basins: new Set(currents.map(current => current.basinFeatureId)).size
+  });
+  map.rivers.metadata.rivers = active(map.rivers.rivers).length;
+  map.markers.metadata.markers = active(map.markers.markers).length;
+  map.economy.metadata.markets = active(pack.markets).length;
+  map.economy.metadata.assignedMarketCells = pack.cells.market.reduce((sum, id) => sum + Number(id > 0), 0);
+  map.economy.metadata.burgsWithMarket = active(pack.burgs).filter(burg => burg.market > 0).length;
+  map.economy.metadata.deals = active(pack.deals).length;
+  map.military.metadata.regiments = active(pack.states).reduce((sum, state) => sum + active(state.military).length, 0);
+  map.zones.metadata.zones = active(map.zones.zones).length;
 }
 
 function rebuildMarkersPreservingManual(map, options, lockedMarkers = []) {

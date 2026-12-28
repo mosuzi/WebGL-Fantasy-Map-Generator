@@ -315,6 +315,25 @@ for (const cellsTarget of [10000, 50000, 100000]) {
   assert.deepEqual(failures, [], `${cellsTarget} cells 生成存在省会缺失、重复或镜像不一致`);
   const preview = inspectProvincialCapitalReassessment(map, {all: true});
   assert.equal(preview.changes.length, 0, `${cellsTarget} cells 生成后仍可静默迁都`);
+  assert.deepEqual(preview.rejected, [], `${cellsTarget} cells 生成后有省份无法重评`);
+  for (const route of map.settlements.routes) {
+    const from = map.settlements.cities[route.from];
+    const to = map.settlements.cities[route.to];
+    const priority = from?.capital || to?.capital ? "national" : from?.provincial || to?.provincial ? "provincial" : "ordinary";
+    for (const mirror of [route, map.pack.routes[route.id]]) {
+      assert.equal(mirror.fromProvincial, Boolean(from?.provincial));
+      assert.equal(mirror.toProvincial, Boolean(to?.provincial));
+      assert.equal(mirror.administrativePriority, priority);
+    }
+  }
+  if (cellsTarget === 50000) {
+    // 资源点加成使 #154 的适居度从 20 升至 30，超过原先胜出的 #853。
+    assertProvinceCapital(map, 181, 154);
+    assert.equal(map.pack.cells.s[map.settlements.cities[154].packCell], 30, "资源加成应只结算一次");
+    assert.equal(map.settlements.cities[853].provincial, false);
+    assert.equal(map.pack.burgs[map.settlements.cities[853].burgId].provincial, false);
+    assert(map.settlements.routes.some(route => route.from === 154 || route.to === 154), "路网未连接最终选出的省会");
+  }
   generationMatrix.push({
     cellsTarget,
     provinces: map.politics.provinces.filter(Boolean).length,

@@ -40,11 +40,19 @@ export function buildSettlements(grid, features, politics, rivers, random, pack,
 }
 
 export function finalizeSettlements(grid, features, politics, settlements, pack, options = {}) {
+  finalizeSettlementOwnership(grid, politics, settlements, pack, options);
+  if (pack?.cells && options.reassessProvincialCapitals === true) {
+    reassessGeneratedProvincialCapitals(grid, pack, settlements, politics, options);
+  }
+  return finalizeSettlementRoutes(grid, features, politics, settlements, pack, options);
+}
+
+export function finalizeSettlementOwnership(grid, politics, settlements, pack, options) {
   if (pack?.cells) reconcileSettlementCellIdentity({grid, pack, settlements});
   const protectedCityIds = snapshotIds(options.lockedCities || options.preservedCities);
   for (const city of settlements.cities) {
     if (!city || city.removed) continue;
-    if (protectedCityIds.has(Number(city.id))) continue;
+    if (protectedCityIds.has(Number(city.id)) || !settlementScopeContainsCity(pack, options.settlementScope, city)) continue;
     if (pack?.cells && Number.isInteger(city.packCell) && city.packCell >= 0) {
       city.state = pack.cells.state?.[city.packCell] ?? city.state;
       city.province = pack.cells.province?.[city.packCell] ?? city.province;
@@ -67,10 +75,10 @@ export function finalizeSettlements(grid, features, politics, settlements, pack,
   if (pack?.cells) {
     reconcileSettlementCellIdentity({grid, pack, settlements});
     syncPoliticalSettlementStats(pack, politics, settlements.cities, options);
-    if (options.reassessProvincialCapitals === true) {
-      reassessGeneratedProvincialCapitals(grid, pack, settlements, politics, options);
-    }
   } else mirrorCitiesToGrid(grid, settlements.cities);
+}
+
+export function finalizeSettlementRoutes(grid, features, politics, settlements, pack, options) {
   const routes = buildRoutes(grid, features, politics, settlements.cities, pack, options);
   refreshProvincialCapitalRoutePriorities(settlements.cities, routes, pack, {
     lockedRoutes: options.lockedRoutes
@@ -382,6 +390,7 @@ export function regenerateSettlementsWithinPolitics(grid, features, politics, se
     ? rebuildPackSettlementsInScope(grid, politics, pack, random, options, settlements)
     : rebuildPackSettlementsFromEmpty(grid, politics, pack, random, options, settlements);
   settlements.cities = result.cities;
+  if (result.mergedCities?.length) options = {...options, lockedCities: result.mergedCities};
   mirrorCitiesToGrid(grid, settlements.cities);
   syncPoliticalSettlementStats(pack, politics, settlements.cities, options);
   return finalizeSettlements(grid, features, politics, settlements, pack, options);
@@ -668,6 +677,10 @@ export function deriveRelocatedSettlement(pack, city, burg) {
   return {type: city.type, group: city.group, resources};
 }
 
+export function routeAdministrativePriority(from, to, fromProvincial, toProvincial) {
+  return from?.capital || to?.capital ? "national" : fromProvincial || toProvincial ? "provincial" : "ordinary";
+}
+
 export function refreshProvincialCapitalRoutePriorities(cities, routes, pack = null, options = {}) {
   const byId = new Map((cities || []).filter(Boolean).map(city => [Number(city.id), city]));
   const lockedRouteIds = snapshotIds(options.lockedRoutes);
@@ -677,11 +690,7 @@ export function refreshProvincialCapitalRoutePriorities(cities, routes, pack = n
     const to = byId.get(Number(route.to));
     route.fromProvincial = Boolean(from?.provincial);
     route.toProvincial = Boolean(to?.provincial);
-    route.administrativePriority = from?.capital || to?.capital
-      ? "national"
-      : from?.provincial || to?.provincial
-        ? "provincial"
-        : "ordinary";
+    route.administrativePriority = routeAdministrativePriority(from, to, route.fromProvincial, route.toProvincial);
   };
   for (const route of routes || []) apply(route);
   if (pack?.routes !== routes) {
@@ -845,6 +854,12 @@ function rebuildPackSettlementsInScope(grid, politics, pack, random, options, se
   return rebuildPackSettlementsWithoutImplicitAnchors(grid, politics, pack, random, options, settlements, scope);
 }
 
+export function settlementScopeContainsCity(pack, scope, city) {
+  if (!scope) return true;
+  const key = scope.kind === "state" ? "state" : "province";
+  return Number(city[key]) === Number(scope.id) || Number(pack?.cells?.[key]?.[city.packCell]) === Number(scope.id);
+}
+
 function rebuildPackSettlementsWithoutImplicitAnchors(grid, politics, pack, random, options, settlements, scope) {
   const {cells} = pack;
   const nameGenerator = createChineseNameGenerator(options.seed, {namebases: options.namebases});
@@ -854,12 +869,7 @@ function rebuildPackSettlementsWithoutImplicitAnchors(grid, politics, pack, rand
       ? Number(cells.state?.[cell]) === scope.id
       : Number(cells.province?.[cell]) === scope.id;
   };
-  const cityInScope = city => {
-    if (!scope) return true;
-    const packCell = Number(city?.packCell);
-    if (Number.isInteger(packCell) && packCell >= 0 && packCell < cells.i.length && cellInScope(packCell)) return true;
-    return scope.kind === "state" ? Number(city?.state) === scope.id : Number(city?.province) === scope.id;
-  };
+  const cityInScope = city => settlementScopeContainsCity(pack, scope, city);
   const allPopulated = cells.i.filter(cell => isPopulatedPackCell(cells, cell));
   const populated = scope ? allPopulated.filter(cellInScope) : allPopulated;
   const previousBurgs = pack.burgs || [];
@@ -914,17 +924,18 @@ function rebuildPackSettlementsWithoutImplicitAnchors(grid, politics, pack, rand
   const targetProvinceIds = scope
     ? provinceIdsForSettlementScope(scope, politics)
     : new Set((politics?.provinces || []).filter(province => province?.i && !province.removed).map(province => Number(province.i)));
+  const claimGrid = reserveProvinceGrids(grid, cells, targetProvinceIds, protectedProvinceIds, occupiedGrid, cities, cellInScope);
   for (const state of politics?.states || []) {
     const stateId = Number(state?.i ?? state?.id);
     if (!stateId || state?.removed || !targetStateIds.has(stateId)) continue;
     if (protectedStateIds.has(stateId)) continue;
     const retainedCapital = cities.find(city => city && !city.removed && Number(city.state) === stateId && city.capital);
     if (retainedCapital) {
-      synchronizeStateCapital(politics, pack, retainedCapital);
+      if (cityInScope(retainedCapital)) synchronizeStateCapital(politics, pack, retainedCapital);
       continue;
     }
     const stateCells = cells.i.filter(cell => cellInScope(cell) && Number(cells.state?.[cell]) === stateId);
-    const packCell = selectRegeneratedAdministrativeCell(pack, stateCells, occupied, occupiedGrid, random);
+    const packCell = selectRegeneratedAdministrativeCell(pack, stateCells, occupied, occupiedGrid, random, claimGrid);
     const city = addPackCity({
       grid, pack, cities, burgs, occupied, occupiedGrid, spacingIndex, packCell, random, nameGenerator,
       flags: {capital: true, required: true, state: stateId, cityId: allocateCityId(), burgId: allocateBurgId()}
@@ -954,7 +965,7 @@ function rebuildPackSettlementsWithoutImplicitAnchors(grid, politics, pack, rand
       synchronizeProvinceCapital(politics, pack, stateCapital);
       continue;
     }
-    const packCell = selectRegeneratedAdministrativeCell(pack, cells.i.filter(cell => cellInScope(cell) && Number(cells.province?.[cell]) === provinceId), occupied, occupiedGrid, random);
+    const packCell = selectRegeneratedAdministrativeCell(pack, cells.i.filter(cell => cellInScope(cell) && Number(cells.province?.[cell]) === provinceId), occupied, occupiedGrid, random, claimGrid);
     const city = addPackCity({
       grid, pack, cities, burgs, occupied, occupiedGrid, spacingIndex, packCell, random, nameGenerator,
       flags: {provincial: true, required: true, state: Number(province.state), province: provinceId, cityId: allocateCityId(), burgId: allocateBurgId()}
@@ -984,6 +995,11 @@ function rebuildPackSettlementsWithoutImplicitAnchors(grid, politics, pack, rand
     allocateBurgId,
     excludedPackCells: protectedSettlementCells
   }));
+  // 锁在选址和数量计算期间不可见。道路、统计和格索引必须使用合并后的身份。
+  const slots = scope ? {entries: options.cityEntriesForMerge?.()} : options.worldSettlementSlots?.();
+  const mergedCities = slots?.entries?.length || slots?.anchors?.size ? mergeGeneratedCities({
+    ...slots, generated, politics, pack, cities, burgs, cityIds, burgIds, allocateCityId, allocateBurgId, deferRestore: !scope
+  }) : [];
   pack.burgs = burgs;
   const generatedBurgs = generated.map(city => burgs[city.burgId]).filter(Boolean);
   shiftPortsAndRiverBurgs(grid, pack, cities, generatedBurgs, nameGenerator, options);
@@ -991,7 +1007,101 @@ function rebuildPackSettlementsWithoutImplicitAnchors(grid, politics, pack, rand
   specifyBurgs(pack, generated, burgs, nameGenerator, options);
   fillIdentityArrayHoles(cities);
   fillIdentityArrayHoles(burgs);
-  return {cities};
+  return {cities, mergedCities};
+}
+
+function mergeGeneratedCities({entries, anchors, generated, politics, pack, cities, burgs, cityIds, burgIds, allocateCityId, allocateBurgId, deferRestore}) {
+  const lockedIds = new Set(), lockedBurgs = new Set(), grids = new Set();
+  const capitals = new Set(), seats = new Set(), valid = [];
+  for (const entry of entries) {
+    const {snapshot: city, related} = entry;
+    cityIds.add(Number(city.id));
+    burgIds.add(Number(city.burgId));
+    lockedIds.add(Number(city.id));
+    lockedBurgs.add(Number(city.burgId));
+    // 损坏的旧锁仍由事务原样并回，不让它参与索引构建或阻塞重生成。
+    const burg = related?.packBurg;
+    if (!burg || burg.removed || !(Number(city.burgId) > 0) || Number(burg.i ?? burg.id) !== Number(city.burgId)
+      || Number(burg.cell) !== Number(city.packCell)
+      || Number(pack.cells.g[city.packCell]) !== Number(city.cell)
+      || !Number.isFinite(Number(city.x)) || !Number.isFinite(Number(city.y))) continue;
+    valid.push(entry);
+    grids.add(Number(city.cell));
+    if (related.stateAnchor) capitals.add(Number(city.state));
+    if (related.provinceAnchor) seats.add(Number(city.province));
+  }
+
+  // 锁定首府指针不能误指向异地新城。生成结束后只让同格新城使用该编号，不保留旧城本体。
+  const seatsByCell = new Map();
+  for (const [id, cell] of anchors || []) {
+    if (lockedBurgs.has(id) || !Number.isInteger(id)) continue;
+    lockedBurgs.add(id);
+    burgIds.add(id);
+    if (id < burgs.length) seatsByCell.set(cell, id);
+  }
+  const displacedStates = new Set();
+  let count = 0;
+  for (const city of generated) {
+    const burg = burgs[city.burgId];
+    const occupied = grids.has(city.cell);
+    if (occupied || lockedIds.has(city.id)) cities[city.id] = null;
+    if (occupied || lockedBurgs.has(city.burgId)) burgs[city.burgId] = null;
+    if (occupied) {
+      pack.cells.burg[city.packCell] = 0;
+      if (city.capital && !capitals.has(city.state)) displacedStates.add(city.state);
+      // 临时省会落点被锁城取回。原编号可能马上属于另一个锁城，不能据此判定现任省会受保护。
+      if (city.provincial && !seats.has(city.province)) {
+        for (const provinces of [politics.provinces, pack.provinces]) {
+          const province = provinces?.[city.province];
+          if (province?.burg === city.burgId) province.burg = 0;
+        }
+      }
+      continue;
+    }
+    // city 与 burg 各自独立分配，不能假定两种编号在合并时碰撞同一行。
+    if (lockedIds.has(city.id)) city.id = burg.cityId = allocateCityId();
+    if (lockedBurgs.has(city.burgId)) city.burgId = burg.i = burg.id = allocateBurgId();
+    cities[city.id] = city;
+    burgs[city.burgId] = burg;
+    pack.cells.burg[city.packCell] = city.burgId;
+    if (city.capital && capitals.has(city.state)) {
+      city.capital = false;
+      burg.capital = 0;
+    }
+    if (city.provincial && seats.has(city.province)) {
+      city.provincial = false;
+      burg.provincial = 0;
+    }
+    if (city.capital) synchronizeStateCapital(politics, pack, city);
+    if (city.provincial) synchronizeProvinceCapital(politics, pack, city);
+    generated[count++] = city;
+  }
+  generated.length = count;
+  if (seatsByCell.size) for (const city of generated) {
+    const id = seatsByCell.get(city.packCell);
+    if (!id || burgs[id]) continue;
+    const burg = burgs[city.burgId];
+    burgs[city.burgId] = null;
+    burgs[id] = burg;
+    city.burgId = burg.i = burg.id = pack.cells.burg[city.packCell] = id;
+    if (city.capital) synchronizeStateCapital(politics, pack, city);
+    if (city.provincial) synchronizeProvinceCapital(politics, pack, city);
+  }
+  for (const stateId of displacedStates) {
+    const candidate = generated.find(city => city.state === stateId);
+    if (candidate) synchronizeStateCapital(politics, pack, candidate);
+    else clearStateCapital(politics, pack, stateId);
+  }
+  // 整链重建只在此处让出冲突槽位，待所有阶段完成后再统一并回锁对象。
+  if (deferRestore) return [];
+  return valid.map(({snapshot, related}) => {
+    const city = cities[snapshot.id] = structuredClone(snapshot);
+    burgs[city.burgId] = structuredClone(related.packBurg);
+    pack.cells.burg[city.packCell] = city.burgId;
+    if (related.stateAnchor) synchronizeStateCapital(politics, pack, city);
+    if (related.provinceAnchor) synchronizeProvinceCapital(politics, pack, city);
+    return city;
+  });
 }
 
 function preserveLockedFeatureReferenceTombstones({previousCities, previousBurgs, lockedFeatures, cities, burgs, cityIds, burgIds}) {
@@ -1043,21 +1153,61 @@ function seedRetainedCities(grid, cells, cities, burgs, occupied, occupiedGrid, 
 
 function stateIdsForSettlementScope(scope, politics) {
   if (!scope) return new Set((politics?.states || []).filter(state => state?.i && !state.removed).map(state => Number(state.i)));
-  if (scope.kind === "state") return new Set([scope.id]);
+  if (scope.kind === "state") return new Set([Number(scope.id)]);
   const province = politics?.provinces?.[scope.id];
   return new Set(Number(province?.state) > 0 ? [Number(province.state)] : []);
 }
 
-function selectRegeneratedAdministrativeCell(pack, candidates, occupied, occupiedGrid, random) {
+// 多省可以共用多个 Grid。为待选省会维护互异落点，按原评分试选时只挪动预留位，
+// 不挪动已落地的城镇。只有找到完整的替代路径后才更新匹配。
+function reserveProvinceGrids(grid, cells, targetProvinceIds, protectedProvinceIds, occupiedGrid, cities, cellInScope) {
+  const retained = new Set(cities.filter(city => city?.provincial && !city.removed).map(city => Number(city.province)));
+  const sites = new Map();
+  for (const cell of cells.i) {
+    const id = cells.province?.[cell];
+    const site = cells.g[cell];
+    if (!targetProvinceIds.has(id) || protectedProvinceIds.has(id) || retained.has(id) || !cellInScope(cell)
+      || cells.h[cell] < 20 || grid.cells.h[site] < 20 || occupiedGrid.has(site)) continue;
+    if (!sites.has(id)) sites.set(id, new Set());
+    sites.get(id).add(site);
+  }
+  const owner = new Map(), reserved = new Map();
+  function place(id, visited, released) {
+    for (const site of sites.get(id)) {
+      if (occupiedGrid.has(site) || visited.has(site)) continue;
+      visited.add(site);
+      const other = owner.get(site);
+      if (other && other !== released && !place(other, visited, released)) continue;
+      owner.set(site, id);
+      reserved.set(id, site);
+      return true;
+    }
+    return false;
+  }
+  for (const id of sites.keys()) place(id, new Set());
+  return cell => {
+    const site = cells.g[cell], id = cells.province[cell];
+    const other = owner.get(site);
+    if (other && other !== id && !place(other, new Set([site]), id)) return false;
+    const previous = reserved.get(id);
+    if (owner.get(previous) === id) owner.delete(previous);
+    reserved.delete(id);
+    owner.delete(site);
+    return true;
+  };
+}
+
+function selectRegeneratedAdministrativeCell(pack, candidates, occupied, occupiedGrid, random, claimGrid) {
   const available = candidates.filter(cell => pack.cells.h?.[cell] >= 20
     && !occupied.has(cell)
     && !pack.cells.burg?.[cell]
     && !occupiedGrid.has(Number(pack.cells.g?.[cell])));
   const preferred = available.filter(cell => isPopulatedPackCell(pack.cells, cell));
   const pool = preferred.length ? preferred : available;
-  return [...pool]
+  const ranked = [...pool]
     .map(cell => ({cell, score: (citySiteScore(pack, cell) + 1) * random.range(0.55, 1.45)}))
-    .sort((left, right) => right.score - left.score || left.cell - right.cell)[0]?.cell ?? -1;
+    .sort((left, right) => right.score - left.score || left.cell - right.cell);
+  return ranked.find(item => claimGrid(item.cell))?.cell ?? available.find(claimGrid) ?? ranked[0]?.cell ?? -1;
 }
 
 function synchronizeStateCapital(politics, pack, city) {
@@ -2397,7 +2547,8 @@ function tracePackPath(pack, start, end, water, connections, variation = null, s
 
 function canReachWaterRouteExit(pack, current, exit, riverEdges) {
   if (riverEdges?.get(current)?.has(exit)) return true;
-  if (pack.cells.h[current] >= 20) return false;
+  // 可航河格也可能有邻接港湾，不能借终点豁免接入一条不存在的河流边。
+  if (pack.cells.h[current] >= 20 || isNavigableRiverCell(pack.cells, exit)) return false;
   const haven = pack.cells.haven?.[exit];
   return Boolean(haven) && current === haven;
 }
@@ -2414,14 +2565,7 @@ function packRouteStepCost(pack, current, next, water, connections, variation, e
       if (!riverEdges?.get(current)?.has(next)) return Infinity;
       return distanceCost * RIVER_ROUTE_TYPE_MODIFIER * connected * variationFactor;
     }
-    if (pack.cells.h[current] >= 20) {
-      if (pack.cells.r?.[current]) {
-        if (!riverEdges?.get(current)?.has(next)) return Infinity;
-      } else {
-        const haven = pack.cells.haven?.[current];
-        if (!haven || haven !== next) return Infinity;
-      }
-    }
+    if (pack.cells.h[current] >= 20 && !canReachWaterRouteExit(pack, next, current, riverEdges)) return Infinity;
     if ((pack.cells.temp?.[next] || 0) < MIN_PASSABLE_SEA_TEMP) return Infinity;
     const typeModifier = pack.cells.t[next] === -1 ? 1 : pack.cells.t[next] === -2 ? 1.8 : pack.cells.t[next] === -3 ? 4 : pack.cells.t[next] === -4 ? 6 : 8;
     return distanceCost * typeModifier * connected * variationFactor;
@@ -3112,6 +3256,18 @@ function mirrorGridBurgsToPack(pack, cities) {
 function syncPoliticalSettlementStats(pack, politics, cities, options = {}) {
   const protectedStateIds = snapshotIds(options.lockedStates);
   const protectedProvinceIds = snapshotIds(options.lockedProvinces);
+  if (options.settlementScope) {
+    const states = stateIdsForSettlementScope(options.settlementScope, politics);
+    const provinces = provinceIdsForSettlementScope(options.settlementScope, politics);
+    for (const state of politics.states || []) {
+      const id = Number(state?.i ?? state?.id);
+      if (!states.has(id)) protectedStateIds.add(id);
+    }
+    for (const province of politics.provinces || []) {
+      const id = Number(province?.i ?? province?.id);
+      if (!provinces.has(id)) protectedProvinceIds.add(id);
+    }
+  }
   for (const states of new Set([politics?.states, pack?.states].filter(Boolean))) {
     syncStateSettlementStats(pack, states, protectedStateIds);
   }
@@ -3126,7 +3282,7 @@ function synchronizeSettlementPoliticalOwnership(pack, cities, options = {}) {
   const protectedProvinceIds = snapshotIds(options.lockedProvinces);
   for (const city of cities) {
     if (!city || city.removed) continue;
-    if (protectedCityIds.has(Number(city.id))) continue;
+    if (protectedCityIds.has(Number(city.id)) || !settlementScopeContainsCity(pack, options.settlementScope, city)) continue;
     const burg = pack.burgs?.[city.burgId];
     if (!burg) continue;
     const nextProvince = pack.cells.province?.[city.packCell] ?? city.province;
