@@ -211,7 +211,7 @@ export function refreshSuitabilityDerived(map, {markStale = true, preservePopula
   map.climate ||= {};
   map.climate.metadata = {...(map.climate.metadata || {}), ...summary, manualSuitabilityCells: summary.manualCells};
   if (map.settlements?.metadata) map.settlements.metadata.populationCells = countPositive(map.grid.cells.pop);
-  refreshRuralPopulationStores(map);
+  refreshRuralPopulationStores(map, preservePopulation ? map.regenerationLocks?.entries : undefined);
   if (markStale) markSuitabilityStale(map);
   return summary;
 }
@@ -331,7 +331,7 @@ export function refreshSuitabilityGridCell(map, gridCell) {
   map.grid.cells.pop[gridCell] = round(population, 3);
 }
 
-function refreshRuralPopulationStores(map) {
+function refreshRuralPopulationStores(map, locks = []) {
   const configs = [
     {field: "state", stores: [map.politics?.states, map.pack?.states]},
     {field: "province", stores: [map.politics?.provinces, map.pack?.provinces]},
@@ -339,14 +339,22 @@ function refreshRuralPopulationStores(map) {
     {field: "religion", stores: [map.society?.religions, map.pack?.religions]}
   ];
   for (const config of configs) {
+    // 存档中的锁定对象保留已有统计。旧档缺失值仍从格子补全，显式编辑另走更新流程。
+    const locked = locks.filter(ref => ref?.kind === config.field).map(ref => Number(ref.id));
     for (const store of uniqueArrays(config.stores)) {
-      for (const item of store) if (item && !item.removed && Number(item.i ?? item.id) >= 0) item.rural = 0;
+      const preserved = new Set(locked.filter(id => Number.isFinite(store[id]?.rural)));
+      for (const item of store) {
+        if (item && !item.removed && Number(item.i ?? item.id) >= 0 && !preserved.has(Number(item.i ?? item.id))) item.rural = 0;
+      }
       for (const cell of map.pack.cells.i || []) {
         const id = Number(map.pack.cells[config.field]?.[cell]) || 0;
+        if (preserved.has(id)) continue;
         const item = store[id];
         if (item && !item.removed) item.rural = (Number(item.rural) || 0) + (Number(map.pack.cells.pop?.[cell]) || 0);
       }
-      for (const item of store) if (item && !item.removed && Number(item.i ?? item.id) >= 0) item.rural = round(Number(item.rural) || 0, 2);
+      for (const item of store) {
+        if (item && !item.removed && Number(item.i ?? item.id) >= 0 && !preserved.has(Number(item.i ?? item.id))) item.rural = round(Number(item.rural) || 0, 2);
+      }
     }
   }
 }

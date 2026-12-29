@@ -2,6 +2,7 @@ import {cloneMapSnapshotInChunks, restoreMapSnapshot} from "./climate-downstream
 import {systemAffected} from "./edit-command-effects.js";
 import {createRegenerationPostMergeSession} from "./regeneration-constraint-bundle.js";
 import {refreshMergedWorld} from "../generator/ocean-current-world.js";
+import {inspectWorldMergeConflicts} from "./world-merge-diagnostics.js";
 
 export const OCEAN_CURRENT_WORLD_REBUILD_ORDER = Object.freeze([
   "ocean-currents",
@@ -128,6 +129,7 @@ export async function executeOceanCurrentWorldRebuild({
       preview,
       seed: preview.seed,
       executionOrder: [...OCEAN_CURRENT_WORLD_REBUILD_ORDER],
+      mergeDiagnostics: inspectWorldMergeConflicts(map),
       steps,
       command,
       timings: summarizeTimings(chunks, now() - startedAt)

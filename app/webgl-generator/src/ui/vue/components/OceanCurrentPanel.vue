@@ -11,6 +11,22 @@
   </div>
 
   <p v-if="worldRebuildBusy" class="ocean-current-world-status" role="status">{{ worldRebuildMessage }}</p>
+  <details v-else-if="conflictSummary" class="ocean-current-world-conflicts">
+    <summary>{{ conflictSummary }}</summary>
+    <p v-if="diagnostics.cityConflicts.length">归属冲突可能影响省会重评。可在城市管理中选择“同步归属”，首府需先处理行政身份。</p>
+    <p v-if="diagnostics.marketConflicts.length">市场中心缺失、重复或归属不符。请核对原址，确认是否解除市场锁后重算经济。</p>
+    <UiFilterInput :model-value="conflictQuery" placeholder="筛选城市、政区或市场" @update:model-value="conflictQuery = $event; conflictPage = 0" />
+    <p v-if="!conflicts.length">没有匹配的对象</p>
+    <div v-for="issue in conflictRows" :key="issue.kind + issue.id" class="list-filter-toolbar">
+      <span>{{ issue.label }}</span>
+      <UiButton variant="secondary" @click="callbacks.onReviewConflict({kind: issue.kind, id: issue.id})">定位查看</UiButton>
+    </div>
+    <div v-if="pageCount > 1" class="list-toolbar-actions">
+      <UiButton variant="secondary" :disabled="page === 0" @click="conflictPage = page - 1">上一页</UiButton>
+      <span>{{ page + 1 }} / {{ pageCount }}</span>
+      <UiButton variant="secondary" :disabled="page + 1 >= pageCount" @click="conflictPage = page + 1">下一页</UiButton>
+    </div>
+  </details>
 
   <UiRegenerationLockActions v-bind="regenerationLocks.actionProps" v-on="regenerationLocks.actionListeners" />
   <UiObjectTable
@@ -37,6 +53,7 @@
 
 <script setup>
 import {formatListCount} from "../../display-units.js";
+import {inspectWorldMergeConflicts, worldConflictSummary} from "../../../runtime/world-merge-diagnostics.js";
 import {RefreshLeft} from "@element-plus/icons-vue";
 import {computed, ref} from "vue";
 import UiButton from "./base/UiButton.vue";
@@ -55,6 +72,31 @@ const props = defineProps({
 });
 
 const selectedRowIds = ref([]);
+const conflictQuery = ref("");
+const conflictPage = ref(0);
+const diagnostics = computed(() => {
+  props.state.version;
+  return inspectWorldMergeConflicts(props.state.open ? props.state.map : null);
+});
+const conflictSummary = computed(() => worldConflictSummary(diagnostics.value));
+const conflicts = computed(() => {
+  const map = props.state.map;
+  const {cityConflicts, marketConflicts} = diagnostics.value;
+  const owner = (state, province) => [map.pack.states[state]?.name, map.pack.provinces[province]?.name].filter(Boolean).join(" · ") || "未划分";
+  const query = conflictQuery.value.trim().toLowerCase();
+  return [
+    ...marketConflicts.map(({id}) => ({kind: "economy-market", id, label: (map.pack.markets[id]?.name || "市场") + " · 中心待核对"})),
+    ...cityConflicts.map(c => ({
+      kind: "city", id: c.id,
+      label: (map.settlements.cities[c.id].name || "城市") + (c.roleConflict ? "（首府）" : "")
+        + " · 原属" + owner(c.state, c.province) + "，现位于" + owner(c.cellState, c.cellProvince)
+    }))
+  ].filter(item => item.label.toLowerCase().includes(query));
+});
+const pageSize = 4;
+const pageCount = computed(() => Math.ceil(conflicts.value.length / pageSize));
+const page = computed(() => Math.max(0, Math.min(conflictPage.value, pageCount.value - 1)));
+const conflictRows = computed(() => conflicts.value.slice(page.value * pageSize, (page.value + 1) * pageSize));
 const worldRebuildBusy = computed(() => props.state.worldRebuild?.busy && props.state.worldRebuild?.current?.name === "oceanCurrents.rebuildWorld");
 const worldRebuildMessage = computed(() => props.state.worldRebuild?.current?.message || "正在重算洋流与世界");
 const columns = Object.freeze([

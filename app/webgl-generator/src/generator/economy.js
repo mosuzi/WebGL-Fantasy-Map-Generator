@@ -173,11 +173,15 @@ export function buildEconomy(pack, options = {}, prepared = null) {
   syncPoliticalPopulationStats(pack, {protectedStateIds, protectedProvinceIds});
   pack.markets = createMarkets(pack, aliveBurgs, goods, random, {...options, economyLocks: locks});
   pack.cells.market = assignMarketsToCells(pack, pack.markets, locks);
-  const reserved = options.worldMarketIds?.();
-  if (reserved?.length) reindexGeneratedMarkets(pack, reserved);
+  const reserved = options.worldMarketSlots?.();
+  if (reserved) reindexGeneratedMarkets(pack, reserved, aliveBurgs);
   validateLockedMarketDependencies(pack, locks);
   const resourceTrade = applyResourceSupplyToMarkets(pack, pack.markets, locks.marketIds);
   assignMarketsToBurgs(pack, aliveBurgs, pack.markets, {lockedMarketIds: locks.marketIds, protectedBurgIds});
+  if (reserved) {
+    // 并回前还没有真实的交易对端。不能以临时市场名义给将归还的城镇分配交易。
+    for (const burg of aliveBurgs) if (reserved.cells.has(burg.cell) || reserved.centers.has(burg.i)) burg.market = 0;
+  }
   const demand = applyMarketDemandDiagnostics(pack, pack.markets, goods, locks.marketIds);
   initializeTaxRates(states, random, protectedStateIds);
   const deals = createProductionAndDeals(pack, aliveBurgs, goods, rawGoods, manufacturedGoods, states, random, {
@@ -631,6 +635,23 @@ function getResourceValue(pack, cell) {
   return good ? Number(pack.goods?.[good]?.value || 0) : 0;
 }
 
+export function refreshMergedPoliticalEconomy(map, protectedStateIds, protectedProvinceIds) {
+  const {pack} = map;
+  // 锁城可能仍保留原行政归属。计算人口、税收和国力只看最终领土，不回写这些城镇。
+  const burgs = pack.burgs.map(burg => {
+    if (!burg?.i || burg.removed) return burg;
+    const state = pack.cells.state[burg.cell], province = pack.cells.province[burg.cell];
+    return burg.state === state && burg.province === province ? burg : {...burg, state, province};
+  });
+  const view = {...pack, burgs};
+  // 有锁国时，领土统计已同时更新了国家人口。
+  if (!protectedStateIds.size) syncGroupPopulationStats(view, pack.states, "state", protectedStateIds);
+  syncGroupPopulationStats(view, pack.provinces, "province", protectedProvinceIds);
+  const states = pack.states.filter(state => state?.i && !state.removed);
+  collectStateTreasuries(states, pack.deals.filter(deal => deal && !deal.removed), pack.markets, view, protectedStateIds);
+  map.economy.metadata.markerEconomy = refreshPoliticalEconomicPower(view, {protectedStateIds, protectedProvinceIds});
+}
+
 function syncPoliticalPopulationStats(pack, {protectedStateIds = new Set(), protectedProvinceIds = new Set()} = {}) {
   syncGroupPopulationStats(pack, pack.states || [], "state", protectedStateIds);
   syncGroupPopulationStats(pack, pack.provinces || [], "province", protectedProvinceIds);
@@ -858,8 +879,27 @@ function createMarkets(pack, aliveBurgs, goods, random, options = {}) {
 }
 
 // 选址和分格不看锁。生成交易前再让出被锁的编号，避免并回时把新市场的格也划入旧市场。
-function reindexGeneratedMarkets(pack, reserved) {
-  const ids = new Set(reserved.map(Number));
+function reindexGeneratedMarkets(pack, {ids, centers, cells}, burgs) {
+  const owners = pack.cells.market;
+  const used = new Set(centers);
+  const conflicts = [];
+  for (const market of pack.markets) {
+    if (!market) continue;
+    if (cells.has(market.cell) || used.has(market.centerBurgId)) conflicts.push(market);
+    else used.add(market.centerBurgId);
+  }
+  // 已生成的中心遇到锁时，优先使用本市场内空闲的城镇。没有可用端点就撤去该新市场。
+  const available = burg => !used.has(burg.i) && !cells.has(burg.cell);
+  for (const market of conflicts) {
+    const burg = burgs.find(b => owners[b.cell] === market.i && available(b)) || burgs.find(available);
+    if (!burg) {
+      pack.markets[market.i] = null;
+      continue;
+    }
+    used.add(burg.i);
+    owners[burg.cell] = market.i;
+    Object.assign(market, {centerBurgId: burg.i, name: burg.name + "市", cell: burg.cell, state: burg.state, x: burg.x, y: burg.y});
+  }
   const moved = new Map();
   for (const id of ids) {
     const market = pack.markets[id];
@@ -870,9 +910,10 @@ function reindexGeneratedMarkets(pack, reserved) {
     pack.markets[next] = market;
     market.i = market.id = next;
   }
-  if (!moved.size) return;
-  const owners = pack.cells.market;
-  for (let i = 0; i < owners.length; i++) owners[i] = moved.get(owners[i]) ?? owners[i];
+  for (let i = 0; i < owners.length; i++) {
+    const id = moved.get(owners[i]) ?? owners[i];
+    owners[i] = !cells.has(i) && pack.markets[id] ? id : 0;
+  }
 }
 
 function nextAvailableMarketId(markets, reservedIds) {
@@ -1445,6 +1486,10 @@ function createProductionAndDeals(pack, aliveBurgs, goods, rawGoods, manufacture
       });
     }
 
+    if (!localMarket) {
+      Object.assign(burg, burgOutput(burg, dealProductWeight, development));
+      continue;
+    }
     for (let index = 0; index < marketToBurgDeals; index++) {
       const selectedGood = selectMarketDealGood(localMarket, dealGoods, burg.i, index, dealGoods[(burg.i * 13 + index * 7) % dealGoods.length], supplyRankings);
       const deal = addDeal({

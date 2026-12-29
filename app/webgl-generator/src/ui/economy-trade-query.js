@@ -1,4 +1,14 @@
 import {goodDisplayName, normalizeMarketDisplayProperties} from "../generator/economy-display-properties.js";
+import {cityForBurg} from "../generator/market-center.js";
+
+export function marketLocateObject(map, market) {
+  if (!market || market.removed) return null;
+  const {pack, settlements} = map;
+  const city = cityForBurg(pack, settlements?.cities, market.centerBurgId, market.cell);
+  if (city) return {kind: "city", id: city.id};
+  if (!Number.isInteger(market.cell) || market.cell < 0 || market.cell >= pack.cells.i.length) return null;
+  return {kind: "economy-market", id: market.i ?? market.id};
+}
 
 export const EMPTY_TRADE_QUERY = Object.freeze({stateId: "", provinceId: "", marketId: "", goodId: "", seller: "", buyer: ""});
 
@@ -20,7 +30,7 @@ export function hasStructuredTradeQuery(query = {}) {
 export function queryTradeDeals(pack = {}, options = {}) {
   const query = normalizeTradeQuery(options.query);
   const textTokens = normalizeText(options.text).split(/\s+/).filter(Boolean);
-  const context = createTradeQueryContext(pack);
+  const context = createTradeQueryContext(pack, options.cities);
   const matches = [];
   for (const deal of (pack.deals || [])) {
     if (!Number.isInteger(deal?.i)) continue;
@@ -54,9 +64,10 @@ export function buildTradeQueryOptions(pack = {}) {
   };
 }
 
-function createTradeQueryContext(pack) {
+function createTradeQueryContext(pack, cities) {
   return {
     pack,
+    cities,
     goodsById: new Map((pack.goods || []).filter(Boolean).map(item => [Number(item.i ?? item.id), item])),
     marketsById: new Map((pack.markets || []).filter(Boolean).map(item => [Number(item.i ?? item.id), item]))
   };
@@ -77,6 +88,7 @@ function partyContext(context, type, rawId) {
   if (type === "market") {
     const market = marketsById.get(id);
     const burg = pack.burgs?.[market?.centerBurgId];
+    const cityId = cityForBurg(pack, context.cities, market?.centerBurgId, market?.cell)?.id ?? null;
     const stateId = Number(market?.state || burg?.state || 0);
     const provinceId = provinceForBurg(pack, burg);
     return {
@@ -90,11 +102,11 @@ function partyContext(context, type, rawId) {
       provinceName: provinceName(pack, provinceId),
       marketId: market ? id : 0,
       marketName: market ? normalizeMarketDisplayProperties(market).name : "",
-      marketCenterCityId: Number(market?.centerBurgId || 0),
+      marketCenterCityId: cityId,
       x: market?.x ?? burg?.x,
       y: market?.y ?? burg?.y,
       valid: Boolean(market),
-      cityId: Number(market?.centerBurgId || 0)
+      cityId
     };
   }
   const burg = pack.burgs?.[id];
@@ -113,11 +125,11 @@ function partyContext(context, type, rawId) {
     provinceName: provinceName(pack, provinceId),
     marketId,
     marketName: market ? normalizeMarketDisplayProperties(market).name : "",
-    marketCenterCityId: Number(market?.centerBurgId || 0),
+    marketCenterCityId: cityForBurg(pack, context.cities, market?.centerBurgId, market?.cell)?.id ?? null,
     x: burg?.x,
     y: burg?.y,
     valid: Boolean(burg),
-    cityId: burg ? id : 0
+    cityId: cityForBurg(pack, context.cities, id)?.id ?? null
   };
 }
 

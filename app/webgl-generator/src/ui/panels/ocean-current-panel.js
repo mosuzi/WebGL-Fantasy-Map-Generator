@@ -33,6 +33,7 @@ export function createOceanCurrentPanel(documentRef, manager, callbacks = {}) {
     onRename: (id, name) => callbacks.onRename?.(id, name),
     onRegenerate: () => callbacks.onRegenerate?.(),
     onWorldRebuild: () => callbacks.onWorldRebuild?.(),
+    onReviewConflict: ref => callbacks.onReviewConflict?.(ref),
     onCancelWorldRebuild: () => callbacks.onCancelWorldRebuild?.(),
     onHover: row => callbacks.onHover?.({kind: "ocean-current", id: row.id}),
     onUndo: () => callbacks.onUndo?.(),

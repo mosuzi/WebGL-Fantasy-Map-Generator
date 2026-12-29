@@ -323,6 +323,7 @@ import {
   regenerationLockConflict
 } from "./regeneration-lock-protection.js";
 import {captureRegenerationConstraintBundle, captureWorldLockVerifier} from "./regeneration-constraint-bundle.js";
+import {worldConflictSummary} from "./world-merge-diagnostics.js";
 import {createRegenerationLockPriorityBundle, restoreExplicitLockedSocialSnapshots} from "./regeneration-lock-priority.js";
 import {normalizeRegenerationWorkingCopy} from "./regeneration-working-copy.js";
 import {installRegenerationLockUiSession} from "./regeneration-lock-ui-session.js";
@@ -1768,7 +1769,8 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
     onSyncOwnerToCell: cityId => {
       const context = {map: state.map};
       const command = createSyncCityOwnerToCellCommand(cityId);
-      executeEditCommand(state, documentRef, command, {context, noopStatus: "所在区域没有可同步的归属变化。"});
+      const result = executeEditCommand(state, documentRef, command, {context, noopStatus: "所在区域没有可同步的归属变化。", throwOnError: false});
+      if (result.error) setFileOperationStatus(documentRef, result.error.message);
       updateEditingInteractionLock(state, documentRef);
     },
     onVisualChange: (cityId, patch) => {
@@ -2594,6 +2596,14 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
     onRename: (currentId, name) => runtimeActions.oceanCurrents.rename(currentId, name),
     onRegenerate: () => invokeRuntimeRegenerationFromUi(state, documentRef, () => runtimeActions.oceanCurrents.regenerate()),
     onWorldRebuild: () => runtimeActions.oceanCurrents.rebuildWorld({confirm: true}),
+    onReviewConflict: ref => {
+      const object = resolveObject(state.map, ref);
+      if (!object || !locateAndSelectObject("ocean-current-panel", object)) return;
+      const panel = ref.kind === OBJECT_KIND.CITY ? cityPanel : economyPanel;
+      panel.open(state.map, state.selection, state.editHistory.getStats());
+      if (ref.kind === OBJECT_KIND.CITY) cityPanel.setSelectedCityId(object.id);
+      else economyPanel.setSelectedMarketId(object.id);
+    },
     onCancelWorldRebuild: () => runtimeActions.oceanCurrents.cancelWorldRebuild(),
     onHover: previewListObject,
     onHighlight: ids => state.renderer.setOceanCurrentHighlights(ids),
@@ -8679,7 +8689,7 @@ async function applyOceanCurrentWorldRebuildViaAction(state, documentRef, option
   const renderLayers = [...RENDER_PREPARATION_LAYERS];
   const label = seafloorPlan ? "重设海底并重算洋流世界" : "重算洋流与世界派生";
   try {
-    return await executeWorkerMapMutation(state, documentRef, {
+    const result = await executeWorkerMapMutation(state, documentRef, {
       task: OCEAN_CURRENT_WORLD_WORKER_TASK,
       targetKind: "ocean-current-world",
       userLabel: "洋流与世界内容",
@@ -8717,11 +8727,15 @@ async function applyOceanCurrentWorldRebuildViaAction(state, documentRef, option
         assertOceanCurrentWorldIdentity(state.map, identity);
         constraintBundle.assertDomain(state.map, "world", "after");
       },
-      afterUiRefresh: () => {
-        updateOceanCurrentPanel(state);
-        setFileOperationStatus(documentRef, seafloorPlan ? "已重设海底并完成整链世界重算。" : "已完成洋流、气候与整链世界重算。");
-      }
+      afterUiRefresh: () => updateOceanCurrentPanel(state)
     }, operationContext);
+    if (result.executed) {
+      const message = seafloorPlan ? "已重设海底并完成整链世界重算。" : "已完成洋流、气候与整链世界重算。";
+      const warning = worldConflictSummary(result.mergeDiagnostics);
+      setFileOperationStatus(documentRef, message + warning);
+      if (warning) showMapToast(documentRef, warning + "请在洋流管理中查看。", 6000);
+    }
+    return result;
   } catch (error) {
     setFileOperationStatus(documentRef, "洋流与世界重算失败，当前地图未应用本次更改。");
     throw error;
@@ -11686,6 +11700,7 @@ function syncCityOwnerViaApi(state, documentRef, cityId, options = {}) {
     status: `已同步城市 #${id} 归属。`,
     throwOnError: false
   });
+  if (result.error?.code) throw result.error;
   updateRuntimePanel(documentRef, state);
   updateEditingInteractionLock(state, documentRef);
   return editApiResult(state, result);

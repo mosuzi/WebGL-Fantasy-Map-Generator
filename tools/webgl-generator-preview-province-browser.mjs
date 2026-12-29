@@ -393,17 +393,28 @@ async function checkPack(page) {
   await sync.waitFor();
   assert.deepEqual(await snapshot(), {pack: [0,0,0,0,0], city: [0,false], burg: [0,false], neighbors: []});
   assert.ok(await sync.isDisabled());
-  // 额外构造已遭旧版本污染的副本，保留省会标志差异，验证二级弹框和 API 都不能写回已删编号。
+  // 在合法落点打开二级操作，随后模拟旧档污染。即使弹框尚未刷新，执行也不能写回已删编号。
+  await page.evaluate(() => {
+    const a = window.__webglGeneratorApp;
+    a.map.pack.cells.province[1238] = 138;
+    a.panels.city.update(a.map, a.selection, a.editHistory.getStats());
+  });
+  await sync.click();
+  const applyOwner = page.getByRole("button", {name: "按所在区域更新归属", exact: true});
+  await applyOwner.waitFor();
   const depth = await page.evaluate(() => {
     const a = window.__webglGeneratorApp;
     a.map.pack.cells.province[1238] = 132;
     a.map.pack.burgs[210].provincial = true;
-    a.panels.city.update(a.map, a.selection, a.editHistory.getStats());
     return a.editHistory.getStats().undo;
   });
   const stale = await snapshot();
-  await sync.click();
-  await page.getByRole("button", {name: "按所在区域更新归属", exact: true}).click();
+  await applyOwner.click();
+  await page.evaluate(() => {
+    const a = window.__webglGeneratorApp;
+    a.panels.city.update(a.map, a.selection, a.editHistory.getStats());
+  });
+  assert.ok(await sync.isDisabled());
   assert.deepEqual(await snapshot(), stale);
   const api = await page.evaluate(() => {
     const result = window.webglGeneratorApi.edit.cities.syncOwner(206, {confirm: true});

@@ -17,6 +17,7 @@ import {
 import {createRegenerationPostMergeSession} from "./regeneration-constraint-bundle.js";
 import {createResetSeafloorCommand} from "./seafloor-reset.js";
 import {collectWorkerTransferables} from "./worker-snapshot.js";
+import {inspectWorldMergeConflicts} from "./world-merge-diagnostics.js";
 
 export const OCEAN_CURRENT_WORLD_WORKER_TASK = "ocean-current-world.compute";
 
@@ -88,6 +89,7 @@ export async function runOceanCurrentWorldWorkerTask(payload, context = {}) {
   lockSession.commit("ocean-current-world-after");
   lockSession.close();
   refreshMergedWorld(map, lockSession.preserved);
+  const mergeDiagnostics = inspectWorldMergeConflicts(map);
   assertOceanCurrentWorldIdentity(map, identity);
   refreshGenerationSummary(map);
   checkpoint(context);
@@ -115,6 +117,7 @@ export async function runOceanCurrentWorldWorkerTask(payload, context = {}) {
         reason: step.result?.reason || ""
       })),
       staleSystems: [...(map.metadata?.derivedStale?.systems || [])],
+      mergeDiagnostics,
       checksum: map.metadata?.checksum || map.summary?.checksum || "",
       timings: summarizeTimings(timingChunks, currentTime() - startedAt),
       command: {

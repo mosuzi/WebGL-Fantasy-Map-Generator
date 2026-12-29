@@ -7,6 +7,7 @@ import {assertOceanCurrentWorldIdentity, snapshotOceanCurrentWorldIdentity} from
 import {runOceanCurrentWorldWorkerTask} from "../app/webgl-generator/src/runtime/ocean-current-world-worker-task.js";
 import {OCEAN_CURRENT_WORLD_REBUILD_ORDER} from "../app/webgl-generator/src/runtime/ocean-current-world-rebuild.js";
 import {active, allReferences, sampleReferences} from "./webgl-generator-world-lock-fixture.mjs";
+import {verifyWorldMerge} from "./webgl-generator-world-merge-regression.mjs";
 import {
   captureRegenerationConstraintBundle,
   captureWorldLockVerifier,
@@ -169,6 +170,7 @@ for (const [mode, entries] of [
   ["full", allReferences(world)]
 ]) runs.push(await verifyWorld(world, mode, entries));
 runs.push(await verifyWorld(fastWorldMap, "full", fastWorldReferences));
+const merged = await verifyWorldMerge(world);
 
 async function verifyWorld(source, mode, entries) {
   const input = structuredClone(source);
@@ -291,6 +293,7 @@ console.log(JSON.stringify({
   immutable: true,
   exactSlices: ["states-provinces", "economy"],
   compositeFullLock: true,
+  merged,
   runs,
   fastWorld: {locks: fastWorldReferences.length, durationMs: Number(fastWorldMs.toFixed(1)), partialRejected: true},
   conflict: "regeneration_lock_conflict"

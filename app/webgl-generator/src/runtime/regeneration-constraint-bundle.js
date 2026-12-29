@@ -157,9 +157,23 @@ export function captureRegenerationConstraintBundle(map, {domains = null, closur
       return captures.get(OBJECT_KIND.CITY)?.entries || EMPTY_ARRAY;
     },
     worldMerge: {
-      marketIds: () => idsFor(OBJECT_KIND.ECONOMY_MARKET),
+      marketSlots() {
+        const markets = captures.get(OBJECT_KIND.ECONOMY_MARKET)?.entries;
+        if (!markets?.length) return null;
+        const ids = new Set(), centers = new Set(), cells = new Set();
+        for (const {reference, snapshot, related} of markets) {
+          ids.add(Number(reference.id));
+          centers.add(Number(snapshot.centerBurgId));
+          for (const cell of related.ownedCells) cells.add(cell);
+        }
+        return {ids, centers, cells};
+      },
       settlementSlots() {
         const anchors = new Map();
+        // 仅在选址结束后让出中心编号。同格没有新城时保留空槽，不把旧市场挂到异地。
+        for (const market of snapshotFor(OBJECT_KIND.ECONOMY_MARKET)) {
+          if (market.centerBurgId > 0) anchors.set(Number(market.centerBurgId), Number(market.cell));
+        }
         for (const state of snapshotFor(OBJECT_KIND.STATE)) if (state.capital > 0) anchors.set(Number(state.capital), Number(state.center));
         for (const province of snapshotFor(OBJECT_KIND.PROVINCE)) if (province.burg > 0) anchors.set(Number(province.burg), Number(province.center));
         return {entries: bundle.cityEntriesForMerge(), anchors};

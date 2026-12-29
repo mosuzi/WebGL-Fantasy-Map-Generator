@@ -260,7 +260,7 @@ import {useVisibleRowSelection} from "../composables/use-visible-row-selection.j
 import {useRegenerationLockSelection} from "../composables/use-regeneration-lock-selection.js";
 import {BRUSH_RADIUS_ID, readBrushRadiusContract} from "../../../runtime/brush-radius-contract.js";
 import {goodDisplayName, normalizeGoodDisplayProperties, normalizeMarketDisplayProperties} from "../../../generator/economy-display-properties.js";
-import {buildTradeQueryOptions, EMPTY_TRADE_QUERY, queryTradeDeals} from "../../economy-trade-query.js";
+import {buildTradeQueryOptions, EMPTY_TRADE_QUERY, marketLocateObject, queryTradeDeals} from "../../economy-trade-query.js";
 import TradePathDiagnostic from "./TradePathDiagnostic.vue";
 
 const brushRadius = readBrushRadiusContract(BRUSH_RADIUS_ID.ECONOMY_MARKET);
@@ -831,14 +831,15 @@ function buildEconomyMetrics(map, {includeDiagnostics = false, dealRowLimit = In
       tradeValue: round(dealStats.value),
       visibleLabel: display.visible ? "显示" : "隐藏",
       searchText: "",
-      locateObject: cityLocateObject(bestMarket?.centerBurgId)
+      locateObject: marketLocateObject(map, bestMarket)
     };
   }).map(withSearchText);
 
   const marketRows = markets.map(market => {
     const display = normalizeMarketDisplayProperties(market);
     const state = pack.states?.[market.state];
-    const city = pack.burgs?.[market.centerBurgId];
+    const locateObject = marketLocateObject(map, market);
+    const city = locateObject?.kind === "city" ? map.settlements.cities[locateObject.id] : null;
     const dealStats = marketDeals.get(market.i) || {count: 0, value: 0};
     const coverage = marketCoverage.byMarket.get(market.i) || emptyMarketCoverage();
     return withSearchText({
@@ -867,12 +868,12 @@ function buildEconomyMetrics(map, {includeDiagnostics = false, dealRowLimit = In
       resourceSupply: marketResourceSupply.get(market.i) || 0,
       deals: dealStats.count,
       tradeValue: round(dealStats.value),
-      locateObject: cityLocateObject(market.centerBurgId)
+      locateObject
     });
   });
 
   const invalidDealSamples = [];
-  const dealQueryResult = queryTradeDeals(pack, {query: dealQuery, text: dealText, limit: dealRowLimit, selectedDealId, sortKey: dealSortKey, sortDir: dealSortDir});
+  const dealQueryResult = queryTradeDeals(pack, {cities: map?.settlements?.cities, query: dealQuery, text: dealText, limit: dealRowLimit, selectedDealId, sortKey: dealSortKey, sortDir: dealSortDir});
   const dealRows = dealQueryResult.entries.map(({deal, seller, buyer, good}) => {
     const fallbackDistance = partyDistance(seller, buyer);
     const distance = Number.isFinite(deal.distance) ? Number(deal.distance) : fallbackDistance;
@@ -1261,8 +1262,7 @@ function partyDistance(a, b) {
 }
 
 function cityLocateObject(cityId) {
-  const id = Number(cityId || 0);
-  return id > 0 ? {kind: "city", id} : null;
+  return Number.isInteger(cityId) && cityId >= 0 ? {kind: "city", id: cityId} : null;
 }
 
 function buildDealLocateTargets(deal) {

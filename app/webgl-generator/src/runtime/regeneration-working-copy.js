@@ -1,4 +1,5 @@
 import {discardInvalidSettlementCellObjects} from "./settlement-cell-index.js";
+import {syncStateProvinceLists} from "../generator/state-provinces.js";
 
 export function normalizeRegenerationWorkingCopy(map) {
   if (!map || typeof map !== "object") return map;
@@ -31,21 +32,8 @@ function normalizePoliticalMirrors(map) {
     if (!state || state.removed) continue;
     if (!Array.isArray(state.military)) state.military = [];
   }
-  const provincesByState = new Map();
-  for (const province of provinces) {
-    if (!province || province.removed) continue;
-    const stateId = Number(province.state);
-    const provinceId = Number(province.i ?? province.id);
-    if (!Number.isInteger(stateId) || stateId <= 0 || !Number.isInteger(provinceId) || provinceId <= 0) continue;
-    if (!provincesByState.has(stateId)) provincesByState.set(stateId, []);
-    provincesByState.get(stateId).push(provinceId);
-  }
-  for (const state of states) {
-    if (!state || state.removed) continue;
-    const stateId = Number(state.i ?? state.id);
-    const actual = (provincesByState.get(stateId) || []).sort((left, right) => left - right);
-    if (!sameNumericList(state.provinces, actual)) state.provinces = actual;
-  }
+  const lockedStates = new Set((map.regenerationLocks?.entries || []).filter(ref => ref?.kind === "state").map(ref => Number(ref.id)));
+  syncStateProvinceLists(states, provinces, lockedStates);
   map.pack.states = map.politics.states = states;
   map.pack.provinces = map.politics.provinces = provinces;
 }
@@ -88,11 +76,14 @@ function normalizeEconomyCenters(map) {
   if (!markets.length || !burgs.length) return;
   const byCell = new Map(burgs.map(burg => [Number(burg.cell), burg]));
   const byMarket = new Map(burgs.filter(burg => Number(burg.market) > 0).map(burg => [Number(burg.market), burg]));
+  // 重算后原址可能已无城。读档不能把显式锁的中心迁到任意同国城镇。
+  const locked = new Set((map.regenerationLocks?.entries || []).filter(ref => ref?.kind === "economy-market").map(ref => Number(ref.id)));
   for (const market of markets) {
     if (!market || market.removed) continue;
     const current = map.pack.burgs?.[Number(market.centerBurgId)];
     if (current?.i && !current.removed) continue;
     const marketId = Number(market.i ?? market.id);
+    if (locked.has(marketId)) continue;
     const replacement = byCell.get(Number(market.cell))
       || byMarket.get(marketId)
       || burgs.find(burg => Number(burg.state) === Number(market.state))
@@ -124,9 +115,4 @@ function canonicalRows(primary, fallback) {
   if (Array.isArray(primary)) return primary;
   if (Array.isArray(fallback)) return fallback;
   return [];
-}
-
-function sameNumericList(left, right) {
-  if (!Array.isArray(left) || left.length !== right.length) return false;
-  return left.every((value, index) => Number(value) === right[index]);
 }

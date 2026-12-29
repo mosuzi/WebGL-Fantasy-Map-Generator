@@ -226,7 +226,7 @@ function resolveEconomyMarket(map, object) {
   const market = (map?.pack?.markets || map?.economy?.markets || []).find(item => Number(item?.i ?? item?.id) === Number(object.id));
   if (!market || market.removed) return null;
   const id = Number(market.i ?? market.id);
-  const center = map?.pack?.burgs?.[market.centerBurgId] || map?.settlements?.cities?.find(city => Number(city?.id) === Number(market.centerBurgId));
+  const center = map?.pack?.burgs?.[market.centerBurgId] || map?.settlements?.cities?.find(city => city && !city.removed && Number(city.burgId) === Number(market.centerBurgId));
   return {
     ...object,
     kind: OBJECT_KIND.ECONOMY_MARKET,

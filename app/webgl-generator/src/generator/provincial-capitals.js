@@ -116,6 +116,30 @@ export function reassessGeneratedProvincialCapitals(grid, pack, settlements, pol
   return preview;
 }
 
+// 并回后只补空缺，不重评已有省会。锁城既不能进入候选评分，也不能被批量清除角色。
+export function fillMergedProvinceVacancies(map, lockedProvinces, lockedCities) {
+  const protectedSeats = new Set(lockedProvinces);
+  const lockedBurgs = new Set();
+  for (const id of lockedCities) {
+    const city = map.settlements.cities[id];
+    if (!city) continue;
+    lockedBurgs.add(Number(city.burgId));
+    if (city.provincial || map.pack.burgs[city.burgId]?.provincial) protectedSeats.add(Number(city.province));
+  }
+  const vacant = activeProvinces(map).filter(p => !p.burg && !protectedSeats.has(provinceId(p)));
+  if (!vacant.length) return;
+  const view = lockedCities.size ? {
+    ...map,
+    settlements: {...map.settlements, cities: map.settlements.cities.map(c => c && lockedCities.has(Number(c.id)) ? null : c)},
+    pack: {...map.pack, burgs: map.pack.burgs.map(b => b && lockedBurgs.has(Number(b.i)) ? null : b)}
+  } : map;
+  const lockKeys = new Set();
+  for (const province of vacant) {
+    const choice = evaluateProvince(view, province, lockKeys, {repairInconsistentCurrent: true});
+    if (choice.status === "selected" && choice.nextBurgId > 0) applyProvinceCapital(view, choice);
+  }
+}
+
 export function captureProvincialCapitalSnapshot(map, provinceIds) {
   const ids = new Set((provinceIds || []).map(Number));
   const anchors = new Set([...ids].map(id => Number(provinceFromMap(map, id)?.burg)).filter(id => id > 0));

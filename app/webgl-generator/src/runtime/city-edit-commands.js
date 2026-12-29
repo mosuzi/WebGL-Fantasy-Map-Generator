@@ -180,22 +180,25 @@ export function createSyncCityOwnerToCellCommand(cityId, {label = "同步城市�
       affected: objectAffected(OBJECT_KIND.CITY, normalizedCityId)
     },
     apply(context) {
-      snapshot ??= captureCitySnapshot(context.map, normalizedCityId);
-      if (!snapshot) throw new Error(`找不到城市 #${normalizedCityId}`);
-      target ??= readCityCellOwner(context.map, context.map.settlements.cities[normalizedCityId]);
-      if (!target) throw new Error(`城市 #${normalizedCityId} 缺少可同步的 cell 归属`);
+      if (!snapshot) {
+        const city = context.map?.settlements?.cities?.[normalizedCityId];
+        const owner = readCityCellOwner(context.map, city);
+        const conflict = cityOwnerSyncConflict(context.map, city, owner);
+        if (conflict) throw Object.assign(new Error(conflict.summary), {code: conflict.code});
+        snapshot = captureCitySnapshot(context.map, normalizedCityId);
+        target = owner;
+      }
+      // 只修正城市与城镇的归属副本。地格、人口均未改变，不能按其他城镇的旧归属重算领土统计。
       writeCityOwner(context.map, normalizedCityId, target);
-      refreshSettlementDerivedStats(context.map);
     },
     revert(context) {
       if (!snapshot) throw new Error("缺少可撤销的城市归属快照");
       restoreCityOwner(context.map, snapshot);
-      refreshSettlementDerivedStats(context.map);
     },
     isNoop(context) {
       const city = context.map?.settlements?.cities?.[normalizedCityId];
       const next = readCityCellOwner(context.map, city);
-      if (!city || !next) return true;
+      if (!city || city.removed || !next) return true;
       const burg = findBurgForCity(context.map, city);
       return normalizeOwnerId(city.state) === next.state
         && normalizeOwnerId(city.province) === next.province
@@ -445,21 +448,8 @@ function captureCitySnapshot(map, cityId) {
   const city = map?.settlements?.cities?.[cityId];
   if (!city) return null;
   const burg = findBurgForCity(map, city);
-  return {
-    cityId,
-    burgId: city.burgId,
-    city: {
-      population: city.population,
-      state: city.state,
-      province: city.province
-    },
-    burg: burg ? {
-      population: burg.population,
-      state: burg.state,
-      province: burg.province,
-      hasProvince: hasOwn(burg, "province")
-    } : null
-  };
+  const fields = row => Object.fromEntries(["state", "province"].filter(key => hasOwn(row, key)).map(key => [key, row[key]]));
+  return {cityId, city: fields(city), burg: burg ? fields(burg) : null};
 }
 
 function* buildCityRenameChanges(map, cityIds, drawSeed) {
@@ -588,6 +578,34 @@ export function readCityCellOwner(map, city) {
   return {state, province};
 }
 
+export function cityOwnerSyncConflict(map, city, owner = readCityCellOwner(map, city)) {
+  if (!city || city.removed) return {code: "city-not-found", summary: "找不到城市"};
+  if (!owner) return {code: "city-cell-missing", summary: `城市 #${city.id} 缺少可同步的区域归属`};
+  const burg = findBurgForCity(map, city);
+  if (burg && (burg.removed || (burg.cityId != null && burg.cityId !== city.id))) {
+    return {code: "city-burg-conflict", summary: "城市与城镇的对应关系异常，请先核对位置"};
+  }
+  // 旧档可能只有一侧保留身份，或仅有行政区的首府指针。允许归回仍指向本城的行政区。
+  const burgId = burg?.i ?? city.burgId;
+  function roleConflict(key, flag, pointer) {
+    const target = owner[key];
+    const changed = normalizeOwnerId(city[key]) !== target || (hasOwn(burg, key) && normalizeOwnerId(burg[key]) !== target);
+    if (!changed) return false;
+    const table = key + "s";
+    const rows = map.politics?.[table] || map.pack?.[table] || [];
+    const pointsHere = row => burgId > 0 && row && !row.removed && row[pointer] === burgId;
+    if (rows.some(row => pointsHere(row) && (row.i ?? row.id) !== target)) return true;
+    return (city[flag] || burg?.[flag]) && !pointsHere(rows[target]);
+  }
+  if (roleConflict("state", "capital", "capital")) {
+    return {code: "capital-owner-conflict", summary: `城市 #${city.id} 是首都，不能直接同步到其它国家`};
+  }
+  if (roleConflict("province", "provincial", "burg")) {
+    return {code: "provincial-owner-conflict", summary: `城市 #${city.id} 是省会，不能直接同步到其它省份`};
+  }
+  return null;
+}
+
 function writeCityOwner(map, cityId, owner) {
   const city = map?.settlements?.cities?.[cityId];
   if (!city) throw new Error(`找不到城市 #${cityId}`);
@@ -601,15 +619,12 @@ function writeCityOwner(map, cityId, owner) {
 
 function restoreCityOwner(map, snapshot) {
   const city = map?.settlements?.cities?.[snapshot.cityId];
-  if (city) {
-    city.state = snapshot.city.state;
-    city.province = snapshot.city.province;
-  }
-  const burg = map?.pack?.burgs?.[snapshot.burgId] || findBurgForCity(map, city);
-  if (burg && snapshot.burg) {
-    burg.state = snapshot.burg.state;
-    if (snapshot.burg.hasProvince) burg.province = snapshot.burg.province;
-    else delete burg.province;
+  for (const [row, before] of [[city, snapshot.city], [findBurgForCity(map, city), snapshot.burg]]) {
+    if (!row || !before) continue;
+    for (const key of ["state", "province"]) {
+      if (hasOwn(before, key)) row[key] = before[key];
+      else delete row[key];
+    }
   }
 }
 

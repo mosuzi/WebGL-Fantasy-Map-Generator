@@ -89,7 +89,7 @@ export class EditHistory {
     this.lastLabel = `重做 ${command.label}`;
     this.lastDomain = command.domain || "none";
     this.lastAffected = this.captureCommandAffected(command);
-    this.onMutation?.({action: "redo", command});
+    this.onMutation?.({action: "redo", command}, context);
     return command;
   }
 

@@ -20,10 +20,10 @@ const state = createMapStatePublication({
   onError: error => errors.push(error)
 });
 const history = new EditHistory({
-  onMutation: mutation => {
+  onMutation: (mutation, context) => {
     const before = revision.getCoreSnapshot();
     revision.advance();
-    state.record(mutation, before, revision.getCoreSnapshot());
+    state.record(mutation, before, revision.getCoreSnapshot(), context?.panelProjection);
   },
   onSnapshot: () => revision.createSnapshot(),
   onRestore: snapshot => {
@@ -55,15 +55,19 @@ assert.equal(named.length, 2);
 assert.equal(unrelated.length, 1);
 assert.deepEqual(projectCultureDirectory(map), [{id: 1, name: "青崖文化"}]);
 assert.deepEqual(primary, mirror);
-history.undo({map});
+const undoProjection = {full: false};
+history.undo({map, panelProjection: undoProjection});
 await Promise.resolve();
 assert.equal("root" in primary, false);
 assert.equal(mirror.name, "旧镜像");
 assert.equal(named.at(-1).changes[0].action, "undo");
-history.redo({map});
+assert.equal(named.at(-1).changes[0].panelProjection, undoProjection);
+const redoProjection = {full: true};
+history.redo({map, panelProjection: redoProjection});
 await Promise.resolve();
 assert.equal(primary.name, "青崖文化");
 assert.equal(named.at(-1).changes[0].action, "redo");
+assert.equal(named.at(-1).changes[0].panelProjection, redoProjection);
 
 committing = true;
 const snapshot = history.createSnapshot();

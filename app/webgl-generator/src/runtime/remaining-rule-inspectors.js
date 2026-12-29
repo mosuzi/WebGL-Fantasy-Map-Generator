@@ -2,7 +2,7 @@ import {canAssignInheritanceParent} from "../generator/inheritance.js";
 import {normalizeDiplomacyRelation} from "../generator/diplomacy.js";
 import {MILITARY_STATUSES, MILITARY_UNITS, normalizeUnitRatios} from "../generator/military.js";
 import {createNamebaseImportPreview} from "../generator/namebase-store.js";
-import {createSyncCityOwnerToCellCommand, readCityCellOwner} from "./city-edit-commands.js";
+import {cityOwnerSyncConflict, createSyncCityOwnerToCellCommand, readCityCellOwner} from "./city-edit-commands.js";
 import {inspectDeleteImpact} from "./delete-impact.js";
 import {createSetDiplomacyRelationCommand} from "./diplomacy-edit-commands.js";
 import {
@@ -86,16 +86,9 @@ function inspectCityOwnerSync(map, input) {
   const city = map?.settlements?.cities?.[cityId];
   if (!city || city.removed) return reject("city-not-found", `找不到城市 #${cityId}`);
   const owner = readCityCellOwner(map, city);
-  if (!owner) return reject("city-cell-missing", `城市 #${cityId} 缺少可同步的 cell 归属`);
-  const burg = findBurgForCity(map, city);
+  const conflict = cityOwnerSyncConflict(map, city, owner);
+  if (conflict) return reject(conflict.code, conflict.summary);
   const stateChanged = Number(city.state) !== owner.state;
-  const provinceChanged = Number(city.province) !== owner.province;
-  if (stateChanged && (city.capital || burg?.capital)) {
-    return reject("capital-owner-conflict", `城市 #${cityId} 是首都，不能直接同步到其它国家`);
-  }
-  if (provinceChanged && (city.provincial || burg?.provincial)) {
-    return reject("provincial-owner-conflict", `城市 #${cityId} 是省会，不能直接同步到其它省份`);
-  }
   const command = createSyncCityOwnerToCellCommand(cityId);
   if (command.isNoop({map})) return reject("owner-unchanged", `城市 #${cityId} 的归属已经与落点一致`);
   return allow(`可把城市 #${cityId} 归属同步为国家 #${owner.state}、省份 #${owner.province}`, [

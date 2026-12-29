@@ -2,14 +2,16 @@ import {defineBiomesAndPopulation} from "./biomes.js";
 import {applyOceanCurrentClimateInfluence, buildClimate} from "./climate.js";
 import {buildDiplomacy} from "./diplomacy.js";
 import {captureDiplomacyRelationSnapshot} from "./diplomacy-regeneration-locks.js";
-import {buildEconomy} from "./economy.js";
+import {buildEconomy, refreshMergedPoliticalEconomy} from "./economy.js";
+import {cityForBurg, uniqueMarketCenters} from "./market-center.js";
 import {buildMarkers, createMarkerResult} from "./markers.js";
 import {buildMilitary} from "./military.js";
 import {buildOceanCurrents} from "./ocean-currents.js";
-import {reexpandPackPoliticsPreservingIdentity} from "./politics.js";
+import {reexpandPackPoliticsPreservingIdentity, refreshMergedTerritories} from "./politics.js";
+import {applyProvincialCapitalPlan, fillMergedProvinceVacancies, inspectProvincialCapitalReassessment} from "./provincial-capitals.js";
 import {createRandom} from "./random.js";
 import {buildRivers, renameHydronymsByCulture} from "./rivers.js";
-import {finalizeSettlements, regenerateSettlementsWithinPolitics} from "./settlements.js";
+import {finalizeSettlements, refreshProvincialCapitalRoutePriorities, regenerateSettlementsWithinPolitics} from "./settlements.js";
 import {reexpandSocietyCultures, reexpandSocietyReligions} from "./society.js";
 import {resolveWarzoneStatePair} from "./war-consistency.js";
 import {buildZones} from "./zones.js";
@@ -228,15 +230,17 @@ export async function rebuildOceanCurrentWorldStage(map, system, {seed, signal, 
       ]));
       map.pack.markers = map.markers.markers;
       restoreLockedPoliticalMarkerEconomyFields(map, constraintBundle?.lockedStates, lockedProvinces);
+      const suitability = worldMerge && map.settlements.cities.map(city => city && map.pack.cells.s[city.packCell]);
       map.economy = buildEconomy(map.pack, {
         ...options,
         ...stageConstraints,
-        worldMarketIds: worldMerge?.marketIds,
+        worldMarketSlots: worldMerge?.marketSlots,
         lockedMarkets: collectEconomicSupportMarkets(map, stageConstraints.lockedMarkets, stageConstraints.lockedDeals),
         lockedStates: constraintBundle?.lockedStates || [],
         lockedProvinces,
         lockedCities
       });
+      if (suitability) finalizeWorldProvincialCapitals(map, suitability);
       restoreLockedPoliticalMarkerEconomyFields(map, constraintBundle?.lockedStates, lockedProvinces);
       result = {markers: map.markers.metadata.markers, deals: map.economy.metadata.deals};
       break;
@@ -338,6 +342,22 @@ export function assertOceanCurrentWorldIdentity(map, before) {
   }
 }
 
+// 资源点可改变候选城适居度。趁显式锁仍隐藏，只复核评分输入变化的省份。
+function finalizeWorldProvincialCapitals(map, suitability) {
+  const {pack, settlements} = map;
+  const affected = new Set();
+  settlements.cities.forEach((city, index) => {
+    if (!city || city.removed || !city.province || suitability[index] === pack.cells.s[city.packCell]) return;
+    const province = pack.provinces[city.province];
+    if (province && !province.removed) affected.add(city.province);
+  });
+  if (!affected.size) return;
+  const plan = inspectProvincialCapitalReassessment(map, {provinceIds: [...affected], repairInconsistentCurrent: true});
+  if (!plan.changes.length) return;
+  applyProvincialCapitalPlan(map, plan);
+  refreshProvincialCapitalRoutePriorities(settlements.cities, settlements.routes, pack);
+}
+
 // 隐藏锁时各阶段的计数只覆盖新生成结果。提交摘要和城镇归属以并回后的地图为准。
 export function refreshMergedWorld(map, preserved) {
   if (!preserved.selectedKinds.some(kind => preserved.ids(kind).length)) return;
@@ -346,8 +366,9 @@ export function refreshMergedWorld(map, preserved) {
   const cities = active(settlements.cities);
   const lockedCities = new Set(preserved.lockedCities.map(city => Number(city.id)));
   const lockedMarkets = new Set(preserved.lockedMarkets.map(market => Number(market.i ?? market.id)));
-  const lockedStates = new Set(preserved.lockedStates.map(state => Number(state.i)));
-  const lockedProvinces = new Set(preserved.lockedProvinces.map(province => Number(province.i)));
+  const centers = lockedMarkets.size ? uniqueMarketCenters(pack.markets) : null;
+  const lockedStates = new Set(preserved.lockedStates.map(state => Number(state.i ?? state.id)));
+  const lockedProvinces = new Set(preserved.lockedProvinces.map(province => Number(province.i ?? province.id)));
   // 并回领土或锁城后，临时首府可能已经归属另一行政区。仅清掉失效的未锁指针。
   for (const state of active(pack.states)) {
     if (state.capital && !lockedStates.has(state.i) && pack.cells.state[pack.burgs[state.capital]?.cell] !== state.i) {
@@ -366,7 +387,10 @@ export function refreshMergedWorld(map, preserved) {
     if (!burg || burg.removed || burg.cityId !== city.id) continue;
     city.state = burg.state = pack.cells.state[city.packCell];
     city.province = burg.province = pack.cells.province[city.packCell];
-    const market = pack.cells.market[city.packCell];
+    // 与正常分配顺序一致：中心城镇优先归属本市场，所在格可以属于另一市场。
+    const center = centers?.get(burg.i);
+    const market = center && cityForBurg(pack, settlements.cities, burg.i, center.cell) === city
+      ? Number(center.i ?? center.id) : pack.cells.market[city.packCell];
     if (lockedMarkets.has(market)) {
       burg.market = market;
       if (Object.hasOwn(city, "market")) city.market = market;
@@ -377,6 +401,18 @@ export function refreshMergedWorld(map, preserved) {
     if (Boolean(burg.capital) !== capital) burg.capital = Number(capital);
     if (Boolean(city.provincial) !== provincial) city.provincial = provincial;
     if (Boolean(burg.provincial) !== provincial) burg.provincial = Number(provincial);
+  }
+  const administrativeMerge = lockedStates.size || lockedProvinces.size || lockedCities.size;
+  if (administrativeMerge) {
+    refreshMergedTerritories(pack, lockedStates, lockedProvinces);
+    fillMergedProvinceVacancies(map, lockedProvinces, lockedCities);
+    refreshProvincialCapitalRoutePriorities(cities, settlements.routes, pack, {lockedRoutes: preserved.lockedRoutes});
+    const names = rows => active(rows).filter(row => row.i > 0).map(row => row.fullName || row.name);
+    politics.metadata.stateNames = names(politics.states);
+    politics.metadata.provinceNames = names(politics.provinces);
+  }
+  if (administrativeMerge || lockedMarkets.size || preserved.lockedDeals.length) {
+    refreshMergedPoliticalEconomy(map, lockedStates, lockedProvinces);
   }
   syncSocietyCollections(map);
   politics.metadata.states = activeCount(politics.states);

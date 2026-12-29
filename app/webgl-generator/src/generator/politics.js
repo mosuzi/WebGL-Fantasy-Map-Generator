@@ -1,4 +1,5 @@
 import {MinPriorityQueue} from "./priority-queue.js";
+import {syncStateProvinceLists} from "./state-provinces.js";
 import {chooseStateGovernment, applyStateGovernment, summarizeStateGovernments} from "./governments.js";
 import {createChineseNameGenerator, getStateFullName, isAncientStateNameRoot, isUnsuitableGeneratedStateName} from "./names.js";
 import {legacyProvinceForm, provinceFormForState} from "./province-naming.js";
@@ -1217,6 +1218,19 @@ function syncBurgStates(pack, protectedBurgIds = new Set()) {
     if (!burg?.i || burg.removed) continue;
     if (protectedBurgIds.has(burg.i)) continue;
     burg.state = pack.cells.state[burg.cell];
+  }
+}
+
+// 领土在扩张结束后才归还给锁对象。失去这些格子的邻国、邻省也需要按最终边界统计。
+export function refreshMergedTerritories(pack, stateIds, provinceIds) {
+  if (stateIds.size) {
+    collectStateStatistics(pack, pack.states, stateIds);
+    findStateNeighbors(pack, pack.states, stateIds);
+  }
+  if (provinceIds.size) {
+    syncStateProvinceLists(pack.states, pack.provinces, stateIds);
+    collectProvinceStatistics(pack, pack.provinces, pack.cells.province, provinceIds);
+    findPackProvinceNeighbors(pack, pack.provinces, pack.cells.province, provinceIds);
   }
 }
 

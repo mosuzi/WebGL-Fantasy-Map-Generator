@@ -88,6 +88,7 @@
 import {Delete, MagicStick, Plus, Rank, RefreshLeft, Switch} from "@element-plus/icons-vue";
 import {computed, nextTick, onMounted, onBeforeUnmount, reactive, ref, watch} from "vue";
 import {readCityAttributeActions} from "../../../runtime/city-attribute-commands.js";
+import {cityOwnerSyncConflict} from "../../../runtime/city-edit-commands.js";
 import {estimateCityPopulationPotential} from "../../../generator/city-development.js";
 import {cityRecruitmentPotential} from "../../../generator/military.js";
 import UiActionDock from "./base/UiActionDock.vue";
@@ -255,6 +256,7 @@ const detailRows = computed(() => selected.value ? [
   {label: "资源种类", value: selected.value.resourceGoodNames || "无"},
   {label: "所属国家", value: selected.value.stateName},
   {label: "所属省份", value: selected.value.provinceName},
+  ...(selected.value.ownerConflict ? [{label: "同步归属", value: selected.value.ownerConflict}] : []),
   {label: "所在 cell 归属", value: selected.value.cellOwnerName, debug: true},
   {label: "归属一致性", value: selected.value.ownerConsistency, debug: true},
   {label: "落水检查", value: selected.value.waterStatus, debug: true},
@@ -379,6 +381,7 @@ function refreshRelocatedSelectedCityRow(map, row, cityId) {
   const cultureId = numberOrFallback(city.culture, burg?.culture, map?.pack?.cells?.culture?.[packCell]);
   const religionId = numberOrFallback(city.religion, burg?.religion, map?.pack?.cells?.religion?.[packCell]);
   const owner = cityOwnerInfo(map, city, burg, {stateId, provinceId, packCell, gridCell});
+  const conflict = owner.canSyncOwner && cityOwnerSyncConflict(map, city);
   const scaleContext = createCityScaleContext(map?.settlements?.cities, map?.pack?.burgs);
   return {
     ...row,
@@ -392,7 +395,8 @@ function refreshRelocatedSelectedCityRow(map, row, cityId) {
     ownerConsistency: owner.ownerConsistency,
     waterStatus: owner.waterStatus,
     ownerWarnings: owner.warnings,
-    canSyncOwner: owner.canSyncOwner,
+    canSyncOwner: owner.canSyncOwner && !conflict,
+    ownerConflict: conflict?.summary,
     cell: gridCell ?? "none",
     packCell: packCell ?? "none",
     culture: indexedName(map?.society?.cultures, cultureId),
