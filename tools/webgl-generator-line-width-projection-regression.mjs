@@ -224,6 +224,24 @@ const narrow = {
     {...channel, id: 3, visualCurve: createRiverVisualCurveDescriptor(),
       points: [[10, 3, 8000], [10, 13, 8000], [10, 13, 8000], [10.01, 4, 8000]]}]}
 };
+// 多次跨越缓冲区边界，最后一块不满。相同的三条河逐次写入应得到相同的顶点和渐变色。
+{
+  const rivers = narrow.rivers.rivers;
+  const mesh = copies => buildRiverMeshVertices({
+    ...narrow, grid: {metadata: {spacing: 4}},
+    rivers: {rivers: Array.from({length: copies * rivers.length}, (_, i) => ({...rivers[i % rivers.length], id: i + 1}))}
+  }, {scale: 1, offsetX: 0, offsetY: 0}, {width: 400, height: 400, clientWidth: 200, clientHeight: 200}).vertices;
+  const sample = mesh(1);
+  const count = Math.ceil(100000 / sample.length) + 1;
+  const combined = mesh(count);
+  assert.ok(combined instanceof Float32Array && combined.length > 100000);
+  assert.equal(combined.length, sample.length * count);
+  assert.equal(combined.length * Float32Array.BYTES_PER_ELEMENT, combined.buffer.byteLength);
+  for (let i = 0; i < count; i++) {
+    assert.deepEqual(combined.subarray(i * sample.length, (i + 1) * sample.length), sample);
+  }
+}
+
 for (const [scale, dpr, height] of [[0.5, 1, 200], [8, 1, 200], [8, 2, 200], [2, 2, 100]]) {
   const mesh = buildRiverMeshVertices(narrow, {scale, offsetX: 0, offsetY: 0},
     {width: 200 * dpr, height: height * dpr, clientWidth: 200, clientHeight: height});

@@ -55,6 +55,32 @@ try {
     const api = window.webglGeneratorApi;
     const app = window.__webglGeneratorApp;
     const forbidden = new RegExp(forbiddenSource, "i");
+    async function surfacePixels() {
+      const renderer = app.renderer, gl = renderer.gl, initial = renderer.colorMode;
+      const hashes = {};
+      const frame = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      for (const mode of new Set([initial, "height", "states", "provinces"])) {
+        if (renderer.colorMode !== mode) unwrap(await api.layers.setViewMode(mode), mode);
+        await frame();
+        // 小图重建可能在城镇淡入结束前返回。保留图标，按实际动画结束时刻比较整个画布。
+        const deadline = performance.now() + 5000;
+        while (renderer.cityIconAnimationFrame || performance.now() < renderer.cityIconAnimationUntil) {
+          if (performance.now() >= deadline) throw new Error(`${mode} 城镇图标动画未结束`);
+          await frame();
+        }
+        if (!renderer.canPresentGpuResidentColorMode(mode) || !renderer.surfaceCompactGeometry?.length
+          || renderer.surfaceCellRanges.size !== app.map.grid.cells.i.length) throw new Error(`${mode} 缺少完整的常驻地表`);
+        renderer.draw({updateOverlay: false});
+        const pixels = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
+        gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        if (gl.getError() || !pixels.some(Boolean)) throw new Error(`${mode} 地表读回失败`);
+        hashes[mode] = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", pixels)));
+      }
+      if (renderer.colorMode !== initial) unwrap(await api.layers.setViewMode(initial), initial);
+      await frame();
+      return hashes;
+    }
+    const firstFrame = await surfacePixels();
     const mapReference = app.map;
     const optionsBefore = app.map.options;
     const before = JSON.stringify(app.map);
@@ -78,17 +104,21 @@ try {
     if (data.worker?.session?.committed !== true || data.worker?.session?.pending === true) throw new Error("洋流世界 Worker 会话未提交");
     if (app.map !== mapReference) throw new Error("洋流世界重算替换了正式 map 对象");
     const after = JSON.stringify(app.map);
+    const secondFrame = await surfacePixels();
     const optionsAfter = app.map.options;
     const historyAfter = app.editHistory.getStats();
     if (historyAfter.undo !== historyBefore.undo + 1 || historyAfter.redo !== 0) throw new Error("洋流世界重算没有恰好形成一条历史");
     unwrap(await api.history.undo(), "撤销洋流世界重算");
     if (app.map !== mapReference || app.map.options !== optionsBefore || JSON.stringify(app.map) !== before) throw new Error("洋流世界撤销未精确恢复原图");
+    const undoneFrame = await surfacePixels();
     unwrap(await api.history.redo(), "重做洋流世界重算");
     if (app.map !== mapReference || app.map.options !== optionsAfter || JSON.stringify(app.map) !== after) throw new Error("洋流世界重做未精确恢复结果");
+    const redoneFrame = await surfacePixels();
     const loadingText = text?.textContent?.trim() || "";
     const loadingVisible = Boolean(bubble && !bubble.hidden && bubble.classList.contains("operation-loading-active"));
     const forbiddenMessages = visibleMessages.filter(message => forbidden.test(message));
     return {
+      frames: {firstFrame, secondFrame, undoneFrame, redoneFrame},
       steps: data.executionOrder?.length || data.steps?.length || 0,
       worker: {
         inputPackets: data.worker?.telemetry?.inputPackets || 0,
@@ -126,6 +156,9 @@ try {
   const performanceSignals = targetConsoleErrors.filter(message => /^\[FMG health\] (operation-stall|main-thread-long-task|render-frame-gap|input-handler-stall)\b/.test(message));
   const applicationConsoleErrors = targetConsoleErrors.filter(message => !performanceSignals.includes(message));
   assert.equal(report.steps, 11);
+  assert.deepEqual(report.frames.undoneFrame, report.frames.firstFrame, "撤销后地表像素未恢复");
+  assert.deepEqual(report.frames.redoneFrame, report.frames.secondFrame, "重做后地表像素未恢复");
+  assert.notDeepEqual(report.frames.firstFrame.states, report.frames.secondFrame.states, "夹具没有改变国家视图");
   assert.ok(report.worker.inputPackets > 0 && report.worker.outputPackets > 0, "洋流世界 Worker 没有流式输入输出证据");
   assert.equal(report.historyDelta, 1);
   assert.equal(report.loadingVisible, false);
@@ -134,7 +167,39 @@ try {
   assert.deepEqual(applicationConsoleErrors, []);
   assert.deepEqual(pageErrors, []);
   assert.deepEqual(lockedRuns.flatMap(run => run.longTasks.filter(task => task.duration > 200)), []);
-  console.log(JSON.stringify({ok: true, setup, ...report, lockedRuns, performanceSignals, applicationConsoleErrors, pageErrors}, null, 2));
+  // 正常操作验收后再破坏一次实际返回的重建结果，避免把预期拒绝算入正常回放。
+  const fault = await page.evaluate(async () => {
+    const api = window.webglGeneratorApi, app = window.__webglGeneratorApp;
+    const coordinator = app.workerTaskCoordinator, r = app.renderer;
+    const snapshot = JSON.stringify(app.map), history = app.editHistory.getStats();
+    const oldStore = r.cellAttributeStore, oldSurface = r.surfaceBaseBufferSet;
+    let injected = false, response;
+    app.workerTaskCoordinator = {
+      ...coordinator,
+      run: async (...args) => {
+        const result = await coordinator.run(...args);
+        const layers = result.preparedRender?.layers;
+        if (layers?.surface?.mode === "gpu-resident-compact" && layers.provincePaths) {
+          delete layers.provincePaths;
+          injected = true;
+        }
+        return result;
+      }
+    };
+    try { response = await api.history.undo(); }
+    finally { app.workerTaskCoordinator = coordinator; }
+    const current = app.editHistory.getStats();
+    const rejected = {injected, ok: response?.ok, message: response?.error?.message,
+      unchanged: snapshot === JSON.stringify(app.map), history: history.undo === current.undo && history.redo === current.redo,
+      surface: r.cellAttributeStore === oldStore && r.surfaceBaseBufferSet === oldSurface};
+    const undo = await api.history.undo();
+    const redo = await api.history.redo();
+    return {...rejected, recovered: undo.ok && redo.ok && snapshot === JSON.stringify(app.map), gl: r.gl.getError()};
+  });
+  assert.deepEqual(fault, {injected: true, ok: false, message: "重建后的地表或边界不完整",
+    unchanged: true, history: true, surface: true, recovered: true, gl: 0});
+  assert.deepEqual(pageErrors, []);
+  console.log(JSON.stringify({ok: true, setup, ...report, fault, lockedRuns, performanceSignals, applicationConsoleErrors, pageErrors}, null, 2));
 } finally {
   if (context) await Promise.race([context.close(), delay(5000)]);
   if (browser) await Promise.race([browser.close(), delay(5000)]);

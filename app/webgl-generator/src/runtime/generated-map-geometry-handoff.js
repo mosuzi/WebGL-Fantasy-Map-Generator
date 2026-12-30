@@ -23,6 +23,22 @@ export function packGeneratedGridRanges(ranges, {allowExplicitIds = false} = {})
   return ends;
 }
 
+// 初次生成和全图替换都要把岸线修正与主体网格一起安装。旧图保留不连续的显式编号。
+export function mergePreparedGridSurface(preparedRender, {allowExplicitIds = false} = {}) {
+  const {surface, shoreSurface} = preparedRender.layers;
+  const {cellRanges, ...vertices} = shoreSurface;
+  Object.assign(surface, vertices, {
+    shoreSurfaceCellRanges: packShoreCellRanges(cellRanges),
+    smoothShoreSurfaceKey: preparedRender.presentation.display.shoreSurfaceKey,
+    shoreSurfaceEnabled: preparedRender.presentation.display.smoothCellBorders
+  });
+  delete preparedRender.layers.shoreSurface;
+  // 连续 grid 范围的起点就是上一格终点，无需传输十万个对象。
+  if (surface.surfaceCellRangesMode === "grid-cells" && surface.surfaceCellRanges instanceof Map) {
+    surface.surfaceCellRanges = packGeneratedGridRanges(surface.surfaceCellRanges, {allowExplicitIds});
+  }
+}
+
 export function packShoreCellRanges(cellRanges) {
   return Object.fromEntries(Object.entries(cellRanges).map(([name, ranges]) => {
     const ordered = [];

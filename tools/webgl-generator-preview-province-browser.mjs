@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {readFile} from "node:fs/promises";
+import {gridCellForLabel, pointInGridCell} from "../app/webgl-generator/src/geometry/grid-point.js";
 import {createRequire} from "node:module";
 import {resolve} from "node:path";
 import {gunzipSync} from "node:zlib";
@@ -13,21 +16,23 @@ const server = await preview({configFile: false, build: {outDir: process.env.FMG
 const browser = await chromium.launch({channel: "chrome", headless: true});
 const errors = [];
 const mode = process.argv[2] || "market";
+const large = mode === "large" || mode === "refined";
 try {
   console.log(browser.version(), mode);
-  const context = await browser.newContext({viewport: {width: 1600, height: 1000}, deviceScaleFactor: 1});
+  const context = await browser.newContext({viewport: mode === "refined" ? {width: 1536, height: 960} : {width: 1600, height: 1000}, deviceScaleFactor: 1});
   const page = await openPage(context);
-  await page.locator("#import-map-file").setInputFiles(mode === "large" ? resolve(process.argv[3]) : fixture);
+  await page.locator("#import-map-file").setInputFiles(large ? resolve(process.argv[3]) : fixture);
   await page.waitForFunction(() => window.__webglGeneratorApp.runtimeOperation.getSnapshot().last?.name === "data.importMap");
   await waitForApiReady(page, 90000);
   assert.deepEqual(await page.evaluate(() => {
     const m = window.__webglGeneratorApp.map;
     return [m.grid.cells.i.length, m.pack.cells.i.length, m.metadata.seed];
-  }).then(ids => mode === "large" ? ids.slice(0, 1) : ids),
-  mode === "large" ? [100000] : [10004, 5525, "task-420-old-binary-playable"]);
+  }).then(ids => large ? ids.slice(0, 1) : ids),
+  large ? [100000] : [10004, 5525, "task-420-old-binary-playable"]);
   if (mode === "market") await checkMarket(page);
   else if (mode === "province") await checkProvince(page);
   else if (mode === "large") await measureLarge(page);
+  else if (mode === "refined") await checkRefined(page, process.argv[3]);
   else if (mode === "pack") await checkPack(page);
   else throw Error(mode);
   assert.deepEqual(errors, []);
@@ -430,6 +435,166 @@ async function checkPack(page) {
     return [result.data?.executed === true, a.editHistory.getStats().undo, a.map.settlements.cities[206].province, a.map.pack.burgs[210].province];
   });
   assert.deepEqual(missing, [false, depth, 0, 0]);
+}
+
+async function checkRefined(page, file) {
+  // 旧版细分图的母格实际有跨两列的子格，必须与原件对应。
+  const bytes = await readFile(file);
+  assert.equal(createHash("sha256").update(bytes).digest("hex"),
+    "d513af3ce37a89108ab28705bdc851eaa361883d4ca301c3c0b872adc41c17b1");
+  const points = [
+    [991.1111111111111, 731.8888888888889, 78851, 0],
+    [1049.4857142857143, 752.9571428571429, 79994, 64],
+    [1014.1, 852.18, 89838, 0],
+    [1014.54375, 852.7142857142857, 89847, 57],
+    [1014.8333333333333, 852.6333333333333, 89847, 57]
+  ];
+  const map = decodeWebfmgV3Document(gunzipSync(bytes)).map;
+  for (const [x, y, id] of points) {
+    assert.deepEqual(Array.from(map.grid.cells.i).filter(i => pointInGridCell(map.grid, i, x, y)), [id]);
+    assert.equal(gridCellForLabel(map.grid, x, y), id);
+  }
+  const project = (x, y) => page.evaluate(([x, y]) => {
+    const {renderer} = window.__webglGeneratorApp;
+    return renderer.worldToScreen(x, y, renderer.canvas.getBoundingClientRect());
+  }, [x, y]);
+  async function zoom(x, y, scale) {
+    await page.click("#fit-view");
+    await page.waitForFunction(() => window.__webglGeneratorApp.renderer.camera.scale === 1);
+    const p = await project(x, y), {width, height} = page.viewportSize();
+    await page.mouse.move((scale * p.x - width / 2) / (scale - 1), (scale * p.y - height / 2) / (scale - 1));
+    for (let delta = Math.round(1000 * Math.log(scale)); delta > 0; delta -= 1000) {
+      await page.mouse.wheel(0, -Math.min(1000, delta));
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    }
+    await page.waitForFunction(k => {
+      const r = window.__webglGeneratorApp.renderer;
+      return Math.abs(r.camera.scale - k) < 0.01 && !r.overlayInteractionSuspended && !r.viewportCommitTimer
+        && !r.viewportInteractionKind && !r.overlay.querySelector(".scale-entering");
+    }, scale);
+    await page.mouse.move(4, 158);
+  }
+  async function run(path, ...args) {
+    const result = await page.evaluate(([path, args]) => path.split(".").reduce((obj, key) => obj[key], window.webglGeneratorApi)(...args), [path, args]);
+    assert.ok(result.ok, JSON.stringify(result.error));
+    await waitForApiReady(page, 90000);
+  }
+  const colors = () => page.evaluate(() => {
+    const {renderer, map} = window.__webglGeneratorApp;
+    const visible = renderer.labelItems.filter(it => it.visible && it.targetKind === "province");
+    return [visible.length, [...new Set(visible.map(it => getComputedStyle(it.glyphNodes[0]).color))].sort(),
+      map.labels.styles.overrides.province?.color ?? null];
+  });
+  await run("layers.setVisible", "provinceLabels", true);
+  assert.deepEqual(await colors(), [268, ["rgb(115, 71, 80)"], null]);
+  await zoom(984, 465, 4);
+  const near = [42, ["rgb(255, 243, 234)", "rgb(49, 14, 29)"], null];
+  assert.deepEqual(await colors(), near);
+  await run("layers.setViewMode", "states");
+  assert.deepEqual(await colors(), [42, ["rgb(115, 71, 80)"], null]);
+  await run("layers.setViewMode", "height");
+  assert.deepEqual(await colors(), near);
+  await run("edit.labels.setStyle", "province", {color: "#943b57"});
+  const custom = [42, ["rgb(148, 59, 87)"], "#943b57"];
+  assert.deepEqual(await colors(), custom);
+  await history(page, "undo");
+  assert.deepEqual(await colors(), near);
+  await history(page, "redo");
+  assert.deepEqual(await colors(), custom);
+  await history(page, "undo");
+  await run("layers.setVisible", "provinceLabels", false);
+  await zoom(points[3][0], points[3][1], 12);
+  for (const smooth of [true, false]) {
+    await run("layers.setSmoothCellBorders", smooth);
+    for (const [x, y, id, province] of points) {
+      const hit = await page.evaluate(([x, y]) => {
+        const {renderer} = window.__webglGeneratorApp;
+        const cell = window.webglGeneratorApi.cells.getAtPoint({coordinateSpace: "world", x, y}).data.cell;
+        const p = renderer.worldToScreen(x, y, renderer.canvas.getBoundingClientRect());
+        return [cell.ref.id, cell.ownership.provinceId, renderer.pickCellClientPoint(p.x, p.y)?.gridCell];
+      }, [x, y]);
+      assert.deepEqual(hit, [id, province, id]);
+      if (id !== 89847) continue;
+      const pt = await project(x, y);
+      await page.mouse.click(Math.round(pt.x), Math.round(pt.y));
+      await page.waitForFunction(id => window.__webglGeneratorApp.selection?.gridCell === id, id);
+      await page.keyboard.press("Escape");
+    }
+  }
+  assert.deepEqual((await save(page)).labels.styles.overrides, {});
+  await checkLabelLocks(page, run, zoom);
+}
+
+async function checkLabelLocks(page, run, zoom) {
+  await page.click("#fit-view");
+  await run("layers.setVisible", "provinceLabels", true);
+  if (!await page.isVisible("#tab-management")) await page.click("#open-generation-panel");
+  await page.click("#tab-management");
+  await page.click("#open-label-naming-panel");
+  await page.locator('[data-panel-id="generation-panel"]:visible .floating-panel-close').click();
+  const panel = page.locator('[data-panel-id="label-naming-panel"]:visible');
+  const filter = panel.getByPlaceholder("筛选标签 / 编号 / 类型 / 归属");
+  const row = key => panel.locator(`tr[data-row-key="s:${key}"]`);
+  await filter.fill("邿共和国");
+  for (const key of ["state:3407", "city:4", "province:31"]) await row(key).waitFor();
+  await filter.fill("烛龙");
+  await row("city:819").waitFor();
+  await filter.fill("烛龙海道");
+  await row("city:819").waitFor({state: "detached"});
+  await row("province:56").locator("td").nth(2).click();
+  await panel.getByRole("button", {name: /显示布局/}).click();
+
+  // 根节点仍是避让前的投影。实际文字的中心、世界锚点和存档必须一起检查。
+  async function read(p, key) {
+    return p.evaluate(key => {
+      const {renderer, map, editHistory} = window.__webglGeneratorApp;
+      const item = renderer.labelItems.find(i => i.layout.key === key);
+      if (!item?.visible) throw new Error(`${key} 没有可见文字`);
+      const b = item.contentNode.getBoundingClientRect(), canvas = renderer.canvas.getBoundingClientRect();
+      const center = [b.left + b.width / 2, b.top + b.height / 2];
+      const base = renderer.worldToScreen(item.x, item.y, canvas);
+      return {center, dx: center[0] - (canvas.left + base.x), locked: item.layout.locked,
+        position: map.labels.layout.overrides[key]?.position, undo: editHistory.getStats().undo, gl: renderer.gl.getError()};
+    }, key);
+  }
+  const check = async (targetKind, targetId, minShift, action) => {
+    const key = `${targetKind}:${targetId}`;
+    const before = await read(page, key);
+    assert.equal(before.locked, false);
+    assert.ok(Math.abs(before.dx) > minShift, `${key} 夹具没有发生自动避让`);
+    if (action) await action();
+    else await run("edit.labels.setPositionLock", {targetKind, targetId}, true);
+    let position;
+    for (const step of ["lock", "undo", "redo"]) {
+      if (step !== "lock") await history(page, step);
+      const after = await read(page, key);
+      assert.equal(after.gl, 0);
+      assert.equal(after.locked, step !== "undo");
+      assert.equal(after.undo, before.undo + Number(after.locked));
+      assert.ok(after.center.every((px, i) => Math.abs(px - before.center[i]) < 0.15), `${key} ${step} 文字跳动`);
+      if (step === "lock") position = after.position;
+      assert.deepEqual(after.position, step === "undo" ? before.position : position);
+    }
+    return position;
+  };
+  await check("province", 56, 30, () => page.getByRole("button", {name: "锁定当前位置", exact: true}).click());
+  await history(page, "undo");
+  await panel.locator(".floating-panel-close").click();
+  await check("state", 3407, 180);
+  await history(page, "undo");
+  await zoom(984, 465, 4);
+  const city = await check("city", 143, 8);
+  const saved = await save(page);
+  assert.deepEqual(saved.labels.layout.overrides["city:143"].position, city);
+  const reopened = await openPage(page.context());
+  try {
+    assert.deepEqual(await reopened.evaluate(() => {
+      const a = window.__webglGeneratorApp;
+      return [a.map.labels.layout.overrides["city:143"].position, a.map.settlements.cities[143].name, a.editHistory.getStats().undo];
+    }), [city, "玉原", 0]);
+  } finally {
+    await reopened.close();
+  }
 }
 
 async function measureLarge(page) {

@@ -761,6 +761,31 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
   };
   let selectionStore = null;
   let runtimeActions = null;
+  // 紧接驱动预热，以最终显示尺寸取得画布。面板就绪后才安装绘制资源并发布渲染器。
+  const renderer = new PlaceholderMapRenderer(canvas, viewChange => {
+    if (state.map) {
+      if (viewChange?.phase !== "preview") {
+        if (viewChange?.phase === "worker-render-context") {
+          syncLayerGroupControls(documentRef, state.renderer?.getStats?.()?.layerVisibility || state.renderer?.layerVisibility || {});
+          updatePickPanel(documentRef, state);
+        }
+        updateRuntimePanel(documentRef, state);
+        updateMeasurementOverlay(state, documentRef);
+      }
+      state.brushCursorPreview?.refresh();
+    }
+  }, pick => {
+    if (!state.renderer) return;
+    state.pick = pick;
+    updatePickPanel(documentRef, state);
+    updateEditingInteractionLock(state, documentRef);
+  }, selection => {
+    if (!state.renderer) return;
+    if (state.canvasToolModes.isActive(CANVAS_TOOL_MODE.RIVER_EDIT_WAYPOINT)) return;
+    if (queueSelectionDuringCommit(state, selection)) return;
+    selectionStore.setSelection(selection);
+  }, {deferWebGlResources: true});
+  await new Promise(resolve => setTimeout(resolve, 0));
   mapPublication.subscribe(["*"], event => {
     panelManager.refreshOpenHistoryActions();
     if (event.replaced) return;
@@ -2742,28 +2767,6 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
     }
   });
   state.panels.zone = zonePanel;
-  await new Promise(resolve => setTimeout(resolve, 0));
-  const renderer = new PlaceholderMapRenderer(canvas, viewChange => {
-    if (state.map) {
-      if (viewChange?.phase !== "preview") {
-        if (viewChange?.phase === "worker-render-context") {
-          syncLayerGroupControls(documentRef, state.renderer?.getStats?.()?.layerVisibility || state.renderer?.layerVisibility || {});
-          updatePickPanel(documentRef, state);
-        }
-        updateRuntimePanel(documentRef, state);
-        updateMeasurementOverlay(state, documentRef);
-      }
-      state.brushCursorPreview?.refresh();
-    }
-  }, pick => {
-    state.pick = pick;
-    updatePickPanel(documentRef, state);
-    updateEditingInteractionLock(state, documentRef);
-  }, selection => {
-    if (state.canvasToolModes.isActive(CANVAS_TOOL_MODE.RIVER_EDIT_WAYPOINT)) return;
-    if (queueSelectionDuringCommit(state, selection)) return;
-    selectionStore.setSelection(selection);
-  }, {deferWebGlResources: true});
   await renderer.initializeWebGlResourcesForStartup();
   state.renderer = renderer;
   state.riverEdit.session = createRiverWaypointSession({
@@ -3487,7 +3490,12 @@ function createRuntimeActions(state, documentRef, options = {}) {
       return operation.run(name, async context => {
         const startedAt = performance.now();
         try {
-          const result = await applyCurrent();
+          const renderer = state.renderer;
+          const previous = renderer?.lastDraw;
+          const deferCheck = Boolean(renderer?.gl?.fenceSync && renderer?.checkDisplayFrame);
+          const result = await apply(useGpuResident, deferCheck ? {checkGlError: false} : undefined);
+          const frame = renderer?.lastDraw;
+          if (deferCheck && frame && frame !== previous && !frame.glErrorChecked) await renderer.checkDisplayFrame(frame);
           onCommitted();
           const totalMs = roundWorkerTelemetryMs(performance.now() - startedAt);
           state.lastDisplayRenderWorker = {
@@ -3631,13 +3639,13 @@ function createRuntimeActions(state, documentRef, options = {}) {
       setViewMode: mode => {
         return runDisplayMutation(
           "layers.setViewMode",
-          async useGpuResident => {
+          async (useGpuResident, drawOptions) => {
             const renderer = state.renderer;
             if (useGpuResident && renderer?.needsGpuResidentShoreSurfacePrewarm?.(mode)) {
               const ready = await renderer.prewarmGpuResidentShoreSurfaceByRecolor(mode);
               if (!ready) throw new Error("海岸显示已变化，请重新选择视图");
             }
-            return setRuntimeViewMode(state, documentRef, mode);
+            return setRuntimeViewMode(state, documentRef, mode, drawOptions);
           },
           previous => setRuntimeViewMode(state, documentRef, previous),
           {intentKey: "view-mode", capturePrevious: () => state.renderer?.colorMode || "height",
@@ -3648,7 +3656,7 @@ function createRuntimeActions(state, documentRef, options = {}) {
       setVisible: (layer, visible) => {
         return runDisplayMutation(
           "layers.setVisible",
-          () => setRuntimeLayerVisible(state, documentRef, layer, visible),
+          (_, drawOptions) => setRuntimeLayerVisible(state, documentRef, layer, visible, drawOptions),
           previous => setRuntimeLayerVisible(state, documentRef, layer, previous),
           {intentKey: `layer:${layer}`, capturePrevious: () => Boolean(state.renderer?.layerVisibility?.[layer]),
             gpuResident: () => state.renderer?.canApplyGpuResidentLayerVisibility?.([[layer, visible]]) === true}
@@ -3658,7 +3666,7 @@ function createRuntimeActions(state, documentRef, options = {}) {
         const layers = (entries || []).map(entry => Array.isArray(entry) ? entry[0] : entry?.layer);
         return runDisplayMutation(
           "layers.setManyVisible",
-          () => setRuntimeLayersVisible(state, documentRef, entries),
+          (_, drawOptions) => setRuntimeLayersVisible(state, documentRef, entries, drawOptions),
           previous => setRuntimeLayersVisible(state, documentRef, previous),
           {intentKey: `layer-group:${[...layers].sort().join(",")}`,
             capturePrevious: () => layers.map(layer => [layer, Boolean(state.renderer?.layerVisibility?.[layer])]),
@@ -4427,7 +4435,7 @@ function runtimeDisplayObsoleteError(displayPhase = "") {
   return error;
 }
 
-function setRuntimeViewMode(state, documentRef, mode) {
+function setRuntimeViewMode(state, documentRef, mode, drawOptions) {
   const nextMode = String(mode || "").trim();
   if (!nextMode) throw new Error("缺少视图模式");
   const availableModes = [...documentRef.querySelectorAll(VIEW_MODE_SELECTOR)].map(item => item.dataset.mode).filter(Boolean);
@@ -4438,7 +4446,7 @@ function setRuntimeViewMode(state, documentRef, mode) {
       state.panels.diplomacy?.setSelectedStateId?.(subjectId);
       state.renderer?.setDiplomacySubjectId?.(subjectId);
     }
-    state.renderer?.setColorMode?.(nextMode);
+    state.renderer?.setColorMode?.(nextMode, drawOptions);
     if (state.renderer?.colorMode === nextMode) {
       setActiveModeButton(documentRef, nextMode);
       updateRuntimePanel(documentRef, state);
@@ -4451,11 +4459,11 @@ function setRuntimeViewMode(state, documentRef, mode) {
   });
 }
 
-function setRuntimeLayerVisible(state, documentRef, layer, visible) {
-  return setRuntimeLayersVisible(state, documentRef, [[layer, visible]]);
+function setRuntimeLayerVisible(state, documentRef, layer, visible, drawOptions) {
+  return setRuntimeLayersVisible(state, documentRef, [[layer, visible]], drawOptions);
 }
 
-function setRuntimeLayersVisible(state, documentRef, entries) {
+function setRuntimeLayersVisible(state, documentRef, entries, drawOptions) {
   const normalized = [];
   const knownLayers = state.renderer?.layerVisibility || state.renderer?.getStats?.()?.layerVisibility || {};
   for (const entry of entries || []) {
@@ -4481,7 +4489,7 @@ function setRuntimeLayersVisible(state, documentRef, entries) {
       for (const item of controls) syncRuntimeBooleanControl(layerControls.find(control => control.dataset.layer === item), visible);
       if (layer === "measurements") updatesMeasurements = true;
     }
-    state.renderer?.setLayersVisible?.(normalized);
+    state.renderer?.setLayersVisible?.(normalized, drawOptions);
     const rendererLayers = state.renderer?.layerVisibility || state.renderer?.getStats?.()?.layerVisibility || {};
     const preferredLayers = normalizeLayerVisibilityPreferences(readControlPreferences(documentRef).layers || {});
     syncLayerGroupControls(documentRef, {...rendererLayers, ...preferredLayers});
@@ -14212,6 +14220,9 @@ async function executeWorkerMapMutation(state, documentRef, mutation, operation 
       signal: operation?.signal,
       sessionMode: "map-mirror",
       sessionPayload: {...taskPayload, render: renderRequest},
+      // 撤销、重做携带整张替换图，与大图导出使用同一个保留引用关系的编码。
+      ...(targetKind === "ocean-current-world" && payload.replacementTransition
+        ? {streamPacketUnits: 16 * 1024, streamPackReferenceArrays: true} : {}),
       streamBudgetMs: 6,
       streamSliceBytes: 256 * 1024,
       fallbackPayloadFactory: async () => {
@@ -14408,6 +14419,8 @@ async function executeWorkerMapMutation(state, documentRef, mutation, operation 
         binding: renderRequest.binding,
         signal: operation?.signal,
         preserveRoutePicking: Boolean(mutation.preserveRoutePicking),
+        populationSurface: renderRequest.surfaceTransferMode === "population-column",
+        replaceWorldGeometry: targetKind === "ocean-current-world" && renderRequest.surfaceComposition === "core",
         // 局部高度更新按格提交，完整重建及其历史则可能替换整列归属和气候数据。
         refreshCellAttributes: CELL_ATTRIBUTE_MUTATIONS.has(targetKind)
           || (targetKind === "height-derived" && Boolean(output.preparedRender.layers?.surface)),
@@ -14959,13 +14972,18 @@ function createWorkerRegenerationRenderRequest(state, targetKind, binding, layer
 } = {}) {
   const renderer = state.renderer;
   const canvasSize = renderer?.canvasSize || {};
-  const requestedLayers = Array.isArray(layers) ? [...layers] : renderPreparationLayersForRegeneration(targetKind);
+  let requestedLayers = Array.isArray(layers) ? [...layers] : renderPreparationLayersForRegeneration(targetKind);
+  // 仅完整世界替换及其历史沿用首次载图的紧凑网格。调试模式、局部操作与切换视图的补绘仍独立准备。
+  const compactWorld = sourceRevisionDelta === 1 && targetKind === "ocean-current-world"
+    && renderer?.politicalMeshDebugMode === "none" && renderer.canPresentGpuResidentColorMode?.(renderer.colorMode)
+    && RENDER_PREPARATION_LAYERS.every(layer => requestedLayers.includes(layer));
+  if (compactWorld) requestedLayers = INITIAL_MAP_IMPORT_RENDER_LAYERS.filter(layer => layer !== "political");
   // 河流、国家重算与人口调整不会改地块几何。常驻画面只消费共享边修正。
   const boundaryOnlySurface = (targetKind === "rivers" || targetKind === "states" || targetKind === "population")
     && requestedLayers.includes("surface")
     && !requestedLayers.includes("cell-visual")
     && renderer?.canPresentGpuResidentColorMode?.(renderer.colorMode);
-  if (!boundaryOnlySurface && targetKind !== "generation"
+  if (!boundaryOnlySurface && !compactWorld && targetKind !== "generation"
     && requestedLayers.includes("surface")
     && !requestedLayers.includes("cell-visual")
     && !state.renderer?.cellVisualMesh?.cells?.length) {
@@ -14988,7 +15006,11 @@ function createWorkerRegenerationRenderRequest(state, targetKind, binding, layer
   const surfacePatchScope = requestedLayers.includes("surface")
     ? requestedSurfacePatchScope || regenerationSurfacePatchScope
     : null;
-  const replaceResources = requestedLayers.includes("surface") && !surfacePatchScope;
+  // 人口只更新地表的数值通道。调整、转移及历史共用此条件，缺少有效几何时仍走完整构建。
+  const populationSurface = sourceRevisionDelta === 1 && targetKind === "population" && boundaryOnlySurface && !surfacePatchScope
+    && renderer.map === state.map && renderer.surfaceResourceOwner?.mapIdentity === binding.mapIdentity
+    && state.map.grid.cells.pop?.length === state.map.grid.cells.i.length;
+  const replaceResources = requestedLayers.includes("surface") && !surfacePatchScope && !populationSurface;
   const targetBinding = createRenderRequestSourceBinding(binding, {
     sourceRevisionDelta,
     topologyRevisionDelta,
@@ -14999,7 +15021,7 @@ function createWorkerRegenerationRenderRequest(state, targetKind, binding, layer
   const renderBinding = renderer?.issueRenderResourceBinding?.(targetBinding, {replaceResources})
     || createFallbackRenderResourceBinding(targetBinding, `regeneration:${targetKind}`);
   // 局部海陆变化后岸段的排列可能不同于完整遍历。保留现有岸线的操作须按当前顺序生成线和面。
-  const retainEditedShore = targetKind !== "generation" && !requestedLayers.includes("shore")
+  const retainEditedShore = targetKind !== "generation" && !populationSurface && !requestedLayers.includes("shore")
     && (requestedLayers.includes("line") || requestedLayers.includes("surface"))
     && renderer?.shoreVisualPaths?.topology?.incremental;
   return {
@@ -15012,6 +15034,11 @@ function createWorkerRegenerationRenderRequest(state, targetKind, binding, layer
         routeShoreWaterVertices: renderer.waterCorrectionVertices
       } : {}),
     ...(targetKind === "generation" ? {cellVisualTransferMode: "runtime-compact"} : {}),
+    ...(compactWorld ? {
+      surfaceComposition: "core", surfaceTransferMode: "gpu-resident-compact",
+      cellVisualGeometryMode: "boundary-only", linePathTransferMode: "reuse-shore-vertices"
+    } : {}),
+    ...(populationSurface ? {surfaceTransferMode: "population-column"} : {}),
     ...(boundaryOnlySurface ? {cellVisualGeometryMode: "boundary-only"} : {}),
     ...(pickingComponents.length ? {pickingComponents} : {}),
     ...(surfacePatchScope ? {surfacePatchScope} : {}),

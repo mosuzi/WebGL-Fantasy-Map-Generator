@@ -20,6 +20,31 @@ export function buildCellAttributeSnapshot(map, viewOptions = {}) {
   return Object.freeze({mapIdentity: String(map.metadata?.mapIdentity || map.metadata?.id || ""), cellCount, identities, terrain, numeric, palettes: Object.freeze(palettes)});
 }
 
+export function buildPopulationSurface(map) {
+  const pop = map.grid.cells.pop;
+  if (pop?.length !== map.grid.cells.i.length) throw new RangeError("人口列长度与地图不符");
+  const values = new Float32Array(pop.length);
+  for (let cell = 0; cell < pop.length; cell++) values[cell] = finite(pop[cell]);
+  return {mode: "population-column", values};
+}
+
+// 只接受和本次实际提交逐格一致的结果。新旧纹理快照独立，后续局部编辑和失败回滚不得串写。
+export function applyPopulationToSnapshot(snapshot, map, surface) {
+  const {cellCount} = assertSnapshot(snapshot);
+  const values = surface?.values, cells = map.grid.cells;
+  if (surface?.mode !== "population-column" || !(values instanceof Float32Array) || values.length !== cellCount
+    || cellCount !== cells.i.length || cellCount !== cells.pop?.length
+    || snapshot.mapIdentity !== String(map.metadata?.mapIdentity || map.metadata?.id || "")) {
+    throw new RangeError("人口地表与当前地图不符");
+  }
+  const next = structuredClone(snapshot);
+  for (let cell = 0; cell < cellCount; cell++) {
+    if (values[cell] !== Math.fround(finite(cells.pop[cell]))) throw new Error("人口地表与当前人口不符");
+    next.numeric[cell * CELL_ATTRIBUTE_CHANNELS] = values[cell];
+  }
+  return Object.freeze({...next, palettes: Object.freeze(next.palettes)});
+}
+
 export function createCellAttributeStore(gl, mapOrSnapshot, viewOptions = {}) {
   const snapshot = mapOrSnapshot?.identities instanceof Uint32Array ? assertSnapshot(mapOrSnapshot) : buildCellAttributeSnapshot(mapOrSnapshot, viewOptions);
   const layout = textureLayout(gl, snapshot.cellCount);

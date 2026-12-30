@@ -35,6 +35,7 @@ import {buildObjectPickingDto} from "./picking-dto.js";
 import {OBJECT_PICKING_COMPONENTS} from "./picking.js";
 import {normalizeUnitPreferences} from "../ui/display-units.js";
 import {createRenderContext} from "./render-context.js";
+import {buildPopulationSurface} from "./cell-attribute-store.js";
 import {SURFACE_BASE_INVALID_CELL_ID, compactSurfaceBaseGeometry} from "./surface-base-buffer-set.js";
 import {createPreparedDisplayIntent} from "./prepared-display-intent.js";
 import {
@@ -216,6 +217,8 @@ export async function executeRenderPreparationTask(payload = {}, context = {}) {
         mode: debugMode,
         vertices: politicalMeshDebugCache(political, debugMode)?.vertices || new Float32Array()
       };
+    } else if (layer === "surface" && payload.surfaceTransferMode === "population-column") {
+      result.layers.surface = buildPopulationSurface(map);
     } else if (layer === "surface") {
       const coreOnly = payload.surfaceComposition === "core";
       const compactSurface = payload.surfaceTransferMode === "gpu-resident-compact" && coreOnly

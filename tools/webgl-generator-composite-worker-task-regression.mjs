@@ -15,6 +15,7 @@ import {
   getClimateDownstreamPatchPolicy
 } from "../app/webgl-generator/src/runtime/climate-downstream-worker-task.js";
 import {
+  climateDownstreamRegenerationSalt,
   executeClimateDownstreamRebuild,
   inspectClimateDownstreamRebuild
 } from "../app/webgl-generator/src/runtime/climate-downstream-rebuild.js";
@@ -41,6 +42,8 @@ import {
   executeOceanCurrentWorldRebuild
 } from "../app/webgl-generator/src/runtime/ocean-current-world-rebuild.js";
 import {captureRegenerationConstraintBundle} from "../app/webgl-generator/src/runtime/regeneration-constraint-bundle.js";
+import {rebuildFeatureTopology} from "../app/webgl-generator/src/runtime/feature-topology-edit-commands.js";
+import {mergeLockedRiverFeatureSnapshots} from "../app/webgl-generator/src/runtime/regeneration-lock-protection.js";
 import {regenerateMapAttributeForWorker} from "../app/webgl-generator/src/runtime/regeneration-worker-task.js";
 import {buildSeafloorResetPlan, createResetSeafloorCommand} from "../app/webgl-generator/src/runtime/seafloor-reset.js";
 import {createWorkerGraphDecoder, encodeWorkerGraph} from "../app/webgl-generator/src/runtime/worker-graph-stream.js";
@@ -74,7 +77,6 @@ const report = {
   large: {}
 };
 
-report.wiring = await verifyFormalRuntimeWiring();
 
 assert.deepEqual(
   [...HEIGHT_BASE_REBUILD_STEPS, ...HEIGHT_DOWNSTREAM_REBUILD_STEPS],
@@ -115,7 +117,7 @@ const generationFallback = await runFallbackMode(GENERATION_WORKER_TASK, generat
 assertStableMapEqual(generationWorker.output.map, generationFallback.output.map, "整图生成 Worker / fallback 地图不同源");
 const generationPreparedLayerKeys = Object.keys(generationWorker.output.preparedRender.layers);
 assert.deepEqual(generationPreparedLayerKeys, [
-  "cellVisual", "shore", "statePaths", "provincePaths", "political", "politicalDebug",
+  "cellVisual", "shore", "shoreSurface", "statePaths", "provincePaths", "political", "politicalDebug",
   "surface", "line", "picking", "labels", "route", "river", "point", "gpuShoreSurface"
 ], "整图生成没有返回完整渲染准备结果");
 assert.equal(Object.hasOwn(generationWorker.output.preparedRender.layers, "cell-visual"), false, "整图生成错误保留了请求层 ID");
@@ -123,6 +125,36 @@ assert.equal(Object.hasOwn(generationWorker.output.preparedRender.layers, "polit
 assert.deepEqual(generationWorker.output.preparedRender.binding, generationPayload.render.binding, "整图生成渲染准备绑定漂移");
 assert(generationWorker.outputPackets > 1, "整图生成结果没有经过多包输出");
 assert(collectWorkerTaskTransferables(GENERATION_WORKER_TASK, generationWorker.output).length > 0, "整图生成未暴露可转移结果");
+// 完整请求与实际首屏都要验。后者将海岸修正并入紧凑地表，保留所有城镇、道路和拾取数据。
+const initialRender = {
+  ...generationPayload.render,
+  layers: RENDER_PREPARATION_LAYERS.filter(layer => !["cell-visual", "gpu-shore-surface", "political"].includes(layer)),
+  surfaceComposition: "core", surfaceTransferMode: "gpu-resident-compact",
+  cellVisualGeometryMode: "boundary-only", linePathTransferMode: "reuse-shore-vertices"
+};
+report.wiring = await verifyFormalRuntimeWiring();
+const initial = await runWorkerMode(GENERATION_WORKER_TASK, {...generationPayload, render: initialRender}, "generation-first-view");
+assertStableMapEqual(initial.output.map, generationWorker.output.map, "首屏准备改变了生成地图");
+const fullLayers = generationWorker.output.preparedRender.layers;
+const firstLayers = initial.output.preparedRender.layers;
+assert.deepEqual(initial.output.preparedRender.binding, generationPayload.render.binding);
+assert.deepEqual(Object.keys(firstLayers), [
+  "shore", "statePaths", "provincePaths", "surface", "line", "picking", "labels", "route", "river", "point", "cellAttributes"
+]);
+assert.equal(firstLayers.surface.mode, "gpu-resident-compact");
+assert.equal(firstLayers.cellAttributes.cellCount, initial.output.map.grid.cells.i.length);
+assert.equal(firstLayers.surface.surfaceCellRanges.length, firstLayers.cellAttributes.cellCount);
+assert.equal(firstLayers.surface.surfaceCellRanges.at(-1), firstLayers.surface.sourceFloatLength);
+for (const key of ["landCorrections", "waterCorrections", "landCovers", "waterCovers"]) {
+  assert.deepEqual(firstLayers.surface[key], fullLayers.shoreSurface[key], `首屏岸线 ${key} 不一致`);
+  assert.deepEqual(firstLayers.surface[key], fullLayers.surface[key]);
+  assert.ok(firstLayers.surface.shoreSurfaceCellRanges[key] instanceof Uint32Array);
+}
+for (const key of ["point", "route", "river", "line"]) {
+  assert.ok(firstLayers[key].vertices instanceof Float32Array);
+  assert.deepEqual(firstLayers[key].vertices, fullLayers[key].vertices, `首屏 ${key} 顶点不一致`);
+}
+assert.deepEqual(firstLayers.picking, fullLayers.picking);
 report.generation = {
   inputPackets: generationWorker.inputPackets,
   outputPackets: generationWorker.outputPackets,
@@ -131,9 +163,19 @@ report.generation = {
 };
 
 console.log("[composite-worker] 正在生成 1k 对拍夹具");
-const source = normalizeMapForRuntimeAdoption(generatePlaceholderMap({seed: "composite-worker", cellsTarget: 1000, heightmapTemplate: "continents"}));
+const generatedSource = generatePlaceholderMap({seed: "composite-worker", cellsTarget: 1000, heightmapTemplate: "continents"});
+const sourceHeightCapture = captureTyped(generatedSource.pack.cells.h);
+const sourceTransit = await graphRoundTrip(generatedSource, "composite-source");
+assert.deepEqual(sourceTransit.value.pack.cells.h, generatedSource.pack.cells.h);
+const source = normalizeMapForRuntimeAdoption(sourceTransit.value);
 const sourceSnapshot = structuredClone(source);
-const sourceHeightCapture = captureTyped(source.pack.cells.h);
+const editableHeights = source.pack.cells.h;
+assert.ok(Array.isArray(editableHeights), "主线程采用后必须提供普通数组");
+function assertSourceHeightUnchanged(label) {
+  assertSourceTypedUnchanged(generatedSource.pack.cells.h, sourceHeightCapture, label);
+  assert.equal(source.pack.cells.h, editableHeights, `${label} 更换了正式可编辑高度列`);
+  assert.deepEqual(editableHeights, Array.from(generatedSource.pack.cells.h), `${label} 改写了正式可编辑高度列`);
+}
 
 const expectedHeight = structuredClone(source);
 const legacyHeight = runLegacyHeight(expectedHeight);
@@ -176,7 +218,7 @@ heightCommand.apply({map: heightFormal});
 refreshGenerationSummary(heightFormal);
 assertStableMapEqual(heightFormal, heightWorkingMap, "高度补丁重做没有恢复结果");
 assertCompleteAliases(heightFormal, "高度重做");
-assertSourceTypedUnchanged(source.pack.cells.h, sourceHeightCapture, "高度 Worker 输入");
+assertSourceHeightUnchanged("高度 Worker 输入");
 assertStableMapEqual(source, sourceSnapshot, "高度 Worker 改写了正式源图");
 assertCompleteAliases(source, "高度 Worker 源图");
 assert(collectWorkerTaskTransferables(HEIGHT_DERIVED_WORKER_TASK, heightWorker.output).length > 0, "高度 registry 缺少 transferable 收集结果");
@@ -298,9 +340,19 @@ assertCompleteAliases(oceanReplacement, "洋流 replacement");
 const oceanFallback = await runFallbackMode(OCEAN_CURRENT_WORLD_WORKER_TASK, {map: source, seed: "ocean-composite", render: createRenderRequest()});
 assertPreparedOutput(oceanFallback.output, "洋流世界 fallback");
 assertStableMapEqual(oceanFallback.output.replacementMap, oceanReplacement, "洋流世界 Worker 与 fallback handler 语义不一致");
-assertSourceTypedUnchanged(source.pack.cells.h, sourceHeightCapture, "洋流 Worker 输入");
-assert(oceanWorker.output.replacementMap.pack.cells.h.byteLength > 0, "洋流 replacement 输出 buffer 被 detach");
-assert(oceanWorker.input.map.pack.cells.h.byteLength > 0, "洋流 Worker working buffer 被 output stream detach");
+assertSourceHeightUnchanged("洋流 Worker 输入");
+const typedOcean = await runWorkerMode(OCEAN_CURRENT_WORLD_WORKER_TASK, {
+  map: generatedSource, seed: "ocean-composite", render: createRenderRequest()
+}, "ocean-typed");
+assert(typedOcean.output.replacementMap.pack.cells.h.byteLength > 0, "洋流 replacement 输出 buffer 被 detach");
+assert(typedOcean.input.map.pack.cells.h.byteLength > 0, "洋流 Worker working buffer 被 output stream detach");
+assert.notEqual(typedOcean.input.map.pack.cells.h.buffer, typedOcean.output.replacementMap.pack.cells.h.buffer);
+for (const map of [typedOcean.input.map, typedOcean.output.replacementMap]) {
+  assert.deepEqual(map.pack.cells.h, generatedSource.pack.cells.h);
+}
+for (const map of [oceanWorker.input.map, oceanReplacement]) {
+  assert.deepEqual(map.pack.cells.h, editableHeights);
+}
 assert(collectWorkerTaskTransferables(OCEAN_CURRENT_WORLD_WORKER_TASK, oceanWorker.output).length > 0, "洋流 registry 缺少 transferable 收集结果");
 const oceanFormal = structuredClone(source);
 const oceanCommand = createMapReplacementCommand({
@@ -429,7 +481,7 @@ largeWorkingMap = null;
 largeSource = null;
 globalThis.gc?.();
 
-assertSourceTypedUnchanged(source.pack.cells.h, sourceHeightCapture, "复合专项结束后的正式源图");
+assertSourceHeightUnchanged("复合专项结束后的正式源图");
 assertStableMapEqual(source, sourceSnapshot, "复合专项结束后正式源图发生变化");
 assertCompleteAliases(source, "复合专项源图");
 console.log(JSON.stringify({status: "PASS", ...report}, null, 2));
@@ -481,11 +533,19 @@ async function verifyFormalRuntimeWiring() {
   assert.match(oceanAction, /executeWorkerMapMutation\(state, documentRef, \{/);
   assert.match(oceanAction, /task: OCEAN_CURRENT_WORLD_WORKER_TASK/);
   assert.match(generationAction, /workerTaskCoordinator\.run\(GENERATION_WORKER_TASK,/);
-  assert.match(generationAction, /createWorkerRegenerationRenderRequest\(state, "generation", renderBinding, \[\.\.\.RENDER_PREPARATION_LAYERS\]\)/);
+  assert.match(appSource, /INITIAL_MAP_IMPORT_RENDER_LAYERS = Object\.freeze\(RENDER_PREPARATION_LAYERS\.filter\(layer => !\["cell-visual", "gpu-shore-surface"\]\.includes\(layer\)\)\)/);
+  assert.match(generationAction, /const layers = INITIAL_MAP_IMPORT_RENDER_LAYERS\.filter\(layer => layer !== "political" \|\| state\.renderer\?\.politicalMeshDebugMode !== "none"\)/);
+  assert.match(generationAction, /createWorkerRegenerationRenderRequest\(state, "generation", renderBinding, layers\)/);
+  for (const key of ["surfaceComposition", "surfaceTransferMode", "cellVisualGeometryMode", "linePathTransferMode"]) {
+    assert.ok(generationAction.includes(`render.${key} = "${initialRender[key]}"`), `正式首屏未指定 ${key}`);
+  }
   assert.match(mapLoadAction, /prepareRendererWorkerInstall\(state\.renderer, map, preparedRender,/);
   assert.match(mapLoadAction, /completePreparedMapLoadAsync\(state\.map, rendererLoadOptions\)/);
   assert.match(mapLoadAction, /await refreshRuntimeAfterMapLoadAsync\(state, documentRef/);
-  assert.match(appSource, /id:\s*"namebase",\s*run:\s*\(\)\s*=>\s*updateNamebasePanel\(state\)/);
+  assert.match(mapLoadAction, /state\.mapPublication\.replace\(state\.mapRevision\.getCoreSnapshot\(\)\)/);
+  assert.match(appSource, /createNamebasePanel\(documentRef, panelManager, \{[\s\S]+?\}, \{mapPublication, readHistory: \(\) => state\.editHistory\.getStats\(\)\}\)/);
+  const namebase = await readFile(new URL("../app/webgl-generator/src/ui/panels/namebase-panel.js", import.meta.url), "utf8");
+  assert.match(namebase, /mapPublication\?\.subscribe\(\["namebase", "namebase-rule", "namebase-binding"\][\s\S]+?setMap\(map\);[\s\S]+?invalidateSummaries\(\);[\s\S]+?refreshSummariesIfNeeded\(\);/);
   assert.match(mapLoadAction, /deferOverlayLayout:\s*true/);
   assert.match(mapLoadAction, /revealPreparedOverlay:\s*Boolean\(preparedInstall\)/);
   assert.doesNotMatch(appSource, /GenerationWorker from "\.\/generation-worker\.js\?worker"/);
@@ -562,10 +622,7 @@ function runLegacyHeight(map, scope = "all") {
   const regenerate = kind => {
     const domain = heightDomain(kind);
     constraintBundle.assertDomain(map, domain, "before");
-    if (constraintBundle.isDomainFullyLocked(domain)) {
-      constraintBundle.assertDomain(map, domain, "skip");
-      return {kind, action: kind, executed: true, skipped: true, status: "锁定领域已完整跳过"};
-    }
+    assert.equal(constraintBundle.isDomainFullyLocked(domain), false, "逐步编排对照必须使用无锁源图");
     const result = regenerateMapAttributeForWorker(map, kind, {
       scope: "all",
       constraintBundle
@@ -685,6 +742,16 @@ function markDerivedFresh(map, systems) {
   }
 }
 
+// 第 365 项要求重新生成再合回显式锁，固定种子下未与锁定河段冲突的新河流也必须保留。
+function assertNewRivers(map, locked, expected) {
+  const rivers = activeObjects(map.rivers.rivers);
+  assert.equal(rivers.length, locked.size + expected.length);
+  assert.equal(new Set(rivers.map(objectId)).size, rivers.length);
+  assert.equal(map.rivers.metadata.rivers, rivers.length);
+  assert.deepEqual(rivers.filter(row => !locked.has(objectId(row))).map(row => [objectId(row), row.source, row.mouth]), expected);
+  assert.equal(map.pack.rivers, map.rivers.rivers);
+}
+
 async function verifyHeightRiverLocks(sourceMap) {
   const map = structuredClone(sourceMap);
   const rivers = activeObjects(map.rivers?.rivers);
@@ -699,7 +766,9 @@ async function verifyHeightRiverLocks(sourceMap) {
   assert.equal(after.length, before.size);
   for (const item of after) assert.deepEqual(item, before.get(objectId(item)), `锁定河流 #${objectId(item)} 被高度重建改写`);
   assert.deepEqual(captureLockedRiverLakeEdges(map, new Set(before.keys())), beforeLakeEdges, "高度 Feature 前序移除了锁定河流 lake in/out 镜像");
-  assert.equal(Number(map.metadata?.regeneration?.rivers || 0), salt, "全河锁时高度重建推进了 rivers salt");
+  assert.equal(output.result.steps.find(step => step.kind === "rivers")?.executed, true);
+  assert.equal(map.metadata.regeneration.rivers, salt + 1);
+  assertNewRivers(map, before, [[5, 544, 549], [6, 470, 510], [39, 322, 367], [54, 74, 42]]);
 
   const unsafeMap = structuredClone(sourceMap);
   const unsafeRivers = activeObjects(unsafeMap.rivers?.rivers);
@@ -707,6 +776,7 @@ async function verifyHeightRiverLocks(sourceMap) {
   const unsafeRiverIds = new Set(unsafeRivers.map(objectId));
   const unsafeLakeId = captureLockedRiverLakeEdges(unsafeMap, unsafeRiverIds)[0]?.id;
   assert(Number.isSafeInteger(unsafeLakeId), "高度锁负例缺少关联湖泊");
+  const protectedLakes = mergeLockedRiverFeatureSnapshots(unsafeMap, [], unsafeRivers);
   const unsafePackCells = [];
   for (let cell = 0; cell < (unsafeMap.pack?.cells?.f?.length || 0); cell++) {
     if (Number(unsafeMap.pack.cells.f[cell]) === unsafeLakeId) unsafePackCells.push(cell);
@@ -715,10 +785,22 @@ async function verifyHeightRiverLocks(sourceMap) {
   const unsafeGridCells = new Set(unsafePackCells.map(cell => Number(unsafeMap.pack.cells.g[cell])));
   for (const cell of unsafePackCells) unsafeMap.pack.cells.h[cell] = 20;
   for (const cell of unsafeGridCells) unsafeMap.grid.cells.h[cell] = 20;
-  const unsafeError = await getWorkerTaskHandler(HEIGHT_DERIVED_WORKER_TASK)({map: unsafeMap, scope: "base"}, context([])).then(() => null, error => error);
+  // 显式传入固定湖泊拓扑时，严格入口须拒绝不再存在的分量并完整回滚。
+  const strictMap = structuredClone(unsafeMap);
+  const unsafeError = await Promise.resolve().then(() =>
+    rebuildFeatureTopology(strictMap, {lockedFeatures: protectedLakes, resetUnlockedIdentity: true})
+  ).then(() => null, error => error);
   assert.equal(unsafeError?.code, "regeneration_lock_conflict", "关联湖泊拓扑不安全时没有在提交前结构化拒绝");
   assert.equal(unsafeError?.details?.kind, "feature", `关联湖泊拓扑拒绝领域不精确：${JSON.stringify(unsafeError?.details || {})}`);
   assert.equal(unsafeError?.details?.reason, "locked-feature-topology-changed", `关联湖泊拓扑拒绝原因不精确：${JSON.stringify(unsafeError?.details || {})}`);
+  assertStableMapEqual(strictMap, unsafeMap, "拓扑冲突未精确回滚");
+  // 仅锁河流时，正式重建不得隐式锁住已变为陆地的湖泊。
+  const rebuilt = await getWorkerTaskHandler(HEIGHT_DERIVED_WORKER_TASK)({map: unsafeMap, scope: "base"}, context([]));
+  assert.equal(rebuilt.result.executed, true);
+  assertNewRivers(unsafeMap, before, [[5, 544, 549], [6, 470, 510], [39, 322, 367], [54, 74, 42]]);
+  for (const [id, original] of before) assert.deepEqual(unsafeMap.rivers.rivers.find(item => item && objectId(item) === id), original);
+  assert.deepEqual(captureLockedRiverLakeEdges(unsafeMap, unsafeRiverIds), []);
+  for (const cell of unsafePackCells) assert.equal(unsafeMap.pack.features[unsafeMap.pack.cells.f[cell]].land, true);
   return {locked: before.size, preserved: after.length, lakeEdges: beforeLakeEdges.length, unsafeCode: unsafeError.code, unsafeReason: unsafeError.details.reason, salt, executed: output.result.executed};
 }
 
@@ -752,7 +834,11 @@ async function verifyClimateZoneLocks(sourceMap) {
   const after = activeObjects(map.zones?.zones).filter(item => before.has(objectId(item)));
   assert.equal(after.length, before.size);
   for (const item of after) assert.deepEqual(item, before.get(objectId(item)), `锁定地区 #${objectId(item)} 被气候重算改写`);
-  assert.equal(Number(map.metadata?.regeneration?.zones || 0), salt, "全地区锁时气候重算推进了 zones salt");
+  const step = output.result.steps.find(row => row.system === "zones");
+  assert.equal(step?.executed, true);
+  assert.equal(step.regenerationSalt, climateDownstreamRegenerationSalt(output.result.seed, "zones"));
+  assert.notEqual(step.regenerationSalt, salt);
+  assert.equal(map.metadata.regeneration.zones, step.regenerationSalt);
   return {locked: before.size, preserved: after.length, salt, executed: output.result.executed};
 }
 
@@ -767,8 +853,13 @@ async function verifyOceanRiverLocks(sourceMap) {
     seed: "ocean-river-lock"
   }, context([]));
   const riverStep = output.result.steps.find(step => step.system === "rivers");
-  assert.equal(riverStep?.executed, false);
-  assert.equal(riverStep?.reason, "domain-fully-locked");
+  assert.equal(riverStep?.executed, true);
+  assert.equal(riverStep.reason, "");
+  assert.equal(riverStep.result.rivers, 38);
+  assertNewRivers(map, before, [
+    [5, 415, 370], [6, 518, 480], [10, 312, 263], [11, 291, 197], [20, 460, 534], [39, 458, 497],
+    [22, 332, 331], [56, 414, 330], [60, 200, 154], [62, 193, 146], [91, 398, 395]
+  ]);
   const after = activeObjects(map.rivers?.rivers).filter(item => before.has(objectId(item)));
   assert.equal(after.length, before.size);
   for (const item of after) assert.deepEqual(item, before.get(objectId(item)), `锁定河流 #${objectId(item)} 被洋流整链改写`);

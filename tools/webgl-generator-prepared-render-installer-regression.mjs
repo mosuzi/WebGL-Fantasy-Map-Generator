@@ -142,6 +142,7 @@ await testPartialRenderRequestTopology();
 await testSameMapCellAttributes();
 await testUncommittedCleanup();
 await testCommittedRollbackAndFinalize();
+await testReplacementSelection();
 await testCommitFaultRollback();
 await testNestedRollbackOwnership();
 await testNestedFinalizeOwnership();
@@ -160,7 +161,7 @@ await testFullSurfaceRetainedCacheRebind();
 await testRetainedRefreshBindingPropagation();
 await testConservativeTopologyRetainedIntegration();
 
-console.log(JSON.stringify({ok: true, cases: 23, sameMapCellAttributes: true, strictBinding: true, partialRenderTopology: true, latestIssued: true, abandonedReplacementPartialRebind: true, nestedOwnership: true, surfaceColorPatch: true, inPlaceSurfaceColorPatch: true, inPlaceCommitFault: true, rollbackYieldSuperseded: true, retainedResourceOwners: true, retainedOwnerCommitFault: true, fullSurfaceRetainedCacheRebind: true, retainedRefreshBinding: true, conservativeTopologyIntegration: true, tradeFlowPickOwner: true, asyncSurfacePublish: true, asyncSurfaceFaultInvalid: true, gridSurfaceRanges: true, pointDrawRanges: true}));
+console.log(JSON.stringify({ok: true, cases: 24, replacementSelection: true, sameMapCellAttributes: true, strictBinding: true, partialRenderTopology: true, latestIssued: true, abandonedReplacementPartialRebind: true, nestedOwnership: true, surfaceColorPatch: true, inPlaceSurfaceColorPatch: true, inPlaceCommitFault: true, rollbackYieldSuperseded: true, retainedResourceOwners: true, retainedOwnerCommitFault: true, fullSurfaceRetainedCacheRebind: true, retainedRefreshBinding: true, conservativeTopologyIntegration: true, tradeFlowPickOwner: true, asyncSurfacePublish: true, asyncSurfaceFaultInvalid: true, gridSurfaceRanges: true, pointDrawRanges: true}));
 
 async function testSameMapCellAttributes() {
   for (const replaceSurface of [false, true]) {
@@ -276,6 +277,34 @@ async function testUncommittedCleanup() {
   assert.ok(preparedBuffers.every(buffer => !gl.isBuffer(buffer)));
   assert.ok(liveTextures(gl).every(texture => textureBefore.includes(texture)));
   assert.equal(transaction.finalize(), false);
+}
+
+async function testReplacementSelection() {
+  const renderer = createRenderer(new FakeGl());
+  const selection = {kind: "state", id: 1};
+  const activeSurfaceAreas = {first: 1};
+  const locateFlash = {selection};
+  const camera = {scale: 4, offsetX: -84, offsetY: 120};
+  Object.assign(renderer, {selection, activeSurfaceAreas, locateFlash, camera: {...camera}});
+  renderer.dynamicBuffersDirty.selection = true;
+  for (const rollback of [true, false]) {
+    const install = await prepareSurfaceTransaction(renderer, smallSurface(24), {resetViewport: true});
+    assert.equal(renderer.selection, selection);
+    install.commit();
+    assert.deepEqual(renderer.camera, {scale: 1, offsetX: 0, offsetY: 0});
+    assert.equal(renderer.selection, null);
+    assert.equal(renderer.activeSurfaceAreas, null);
+    assert.equal(renderer.locateFlash, null);
+    assert.equal(renderer.dynamicBuffersDirty.selection, false);
+    if (rollback) {
+      assert.equal(install.rollback(), true);
+      assert.deepEqual(renderer.camera, camera);
+      assert.equal(renderer.selection, selection);
+      assert.equal(renderer.activeSurfaceAreas, activeSurfaceAreas);
+      assert.equal(renderer.locateFlash, locateFlash);
+      assert.equal(renderer.dynamicBuffersDirty.selection, true);
+    } else assert.equal(install.finalize(), true);
+  }
 }
 
 async function testCommittedRollbackAndFinalize() {
@@ -997,6 +1026,7 @@ function assertSurfaceOwnerGroup(renderer) {
 }
 
 async function prepareSurfaceTransaction(renderer, base, {
+  resetViewport = false,
   surfaceCellRanges = new Map([[0, {start: 0, end: base.length}]]),
   preparedBinding = binding
 } = {}) {
@@ -1022,6 +1052,7 @@ async function prepareSurfaceTransaction(renderer, base, {
     }
   };
   return prepareRendererWorkerInstall(renderer, renderer.nextMap, prepared, {
+    resetViewport,
     binding: preparedBinding,
     budgetMs: 1,
     yieldToMain: async () => {}

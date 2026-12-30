@@ -21,6 +21,7 @@ import {
 import {snapshotViewportCamera} from "./viewport-buffer-transform.js";
 import {OBJECT_PICKING_COMPONENTS} from "./picking.js";
 import {
+  applyPopulationToSnapshot,
   createCellAttributeStore,
   deleteUnownedCellAttributeStore,
   releaseCellAttributeStore,
@@ -65,7 +66,23 @@ export async function prepareRendererWorkerInstall(renderer, map, prepared, opti
   assertRenderBindingLatest(renderer, binding);
   const signal = options.signal || null;
   const gate = createInstallGate(options);
+  if (options.populationSurface) {
+    if (renderer.map !== map || !options.refreshCellAttributes || !renderer.canPresentGpuResidentColorMode?.(renderer.colorMode)
+      || renderer.surfaceResourceOwner?.mapIdentity !== binding.mapIdentity
+      || renderer.surfaceResourceOwner?.topologyRevision !== binding.topologyRevision) {
+      throw renderInstallError("render-population-surface-stale", "人口地表已失效");
+    }
+    // 复用常规属性纹理安装事务，保留当前的三角形、海岸、边界修正和拾取索引。
+    const {surface, ...rest} = prepared.layers;
+    const cellAttributes = applyPopulationToSnapshot(renderer.cellAttributeStore.snapshot, map, surface);
+    prepared = {...prepared, layers: {...rest, cellAttributes}};
+  }
   const layers = prepared.layers;
+  if (options.replaceWorldGeometry && (layers.surface?.mode !== "gpu-resident-compact"
+    || !layers.shore || !layers.statePaths || !layers.provincePaths || !layers.surface.shoreSurfaceCellRanges
+    || prepared.presentation?.politicalMeshDebugMode !== "none")) {
+    throw renderInstallError("render-world-geometry-incomplete", "重建后的地表或边界不完整");
+  }
   const decoded = {};
   const buffers = new Map();
   let surfaceBaseBufferSet = null;
@@ -233,6 +250,7 @@ export async function prepareRendererWorkerInstall(renderer, map, prepared, opti
   return createPreparedInstallTransaction(renderer, map, prepared, decoded, buffers, surfaceBaseBufferSet, cellVisualCorrectionBufferSet, surfaceValues, surfaceResourceOwner, cellAttributeStore, {
     binding,
     preserveRoutePicking: options.preserveRoutePicking === true,
+    replaceWorldGeometry: options.replaceWorldGeometry === true,
     resetViewport: options.resetViewport === true,
     retainUnpreparedResources: options.retainUnpreparedResources !== false,
     deferOverlayLayout: options.deferOverlayLayout === true,
@@ -357,6 +375,13 @@ function createPreparedInstallTransaction(renderer, map, prepared, decoded, buff
         assignNested("camera", "scale", 1);
         assignNested("camera", "offsetX", 0);
         assignNested("camera", "offsetY", 0);
+        // 换图时的相同编号不代表同一对象。首屏先撤下旧高亮，回滚时恢复原选择。
+        if (renderer.map !== map) {
+          assign("selection", null);
+          assign("activeSurfaceAreas", null);
+          assign("locateFlash", null);
+          assignNested("dynamicBuffersDirty", "selection", false);
+        }
       }
       const replacingMap = renderer.map !== map;
       if (replacingMap) {
@@ -371,13 +396,15 @@ function createPreparedInstallTransaction(renderer, map, prepared, decoded, buff
         assign("surfaceResourceBinding", Object.freeze({...renderer.surfaceResourceBinding, cellAttributeStore}));
       }
       if (decoded.cellVisual) assign("cellVisualMesh", decoded.cellVisual);
-      else if (replacingMap) assign("cellVisualMesh", emptyCellVisualMesh());
+      // 世界替换保留顶层 map 对象。未生成的旧网格须随新地表一起清空，失败时仍由当前事务恢复。
+      else if (replacingMap || options.replaceWorldGeometry) assign("cellVisualMesh", emptyCellVisualMesh());
       if (decoded.shore) assign("shoreVisualPaths", decoded.shore);
       if (decoded.statePaths) assign("stateVisualPaths", decoded.statePaths);
       if (decoded.provincePaths) assign("provinceVisualPaths", decoded.provincePaths);
       if (decoded.political) assign("politicalVisualMeshes", decoded.political);
-      else if (replacingMap) assign("politicalVisualMeshes", emptyPoliticalVisualMeshes());
+      else if (replacingMap || options.replaceWorldGeometry) assign("politicalVisualMeshes", emptyPoliticalVisualMeshes());
       if (layers.politicalDebug) assign("politicalMeshDebugVertexCount", vertexCount(layers.politicalDebug.vertices));
+      else if (options.replaceWorldGeometry) assign("politicalMeshDebugVertexCount", 0);
       if (decoded.picking) {
         const components = options.preserveRoutePicking
           ? decoded.picking.components.filter(component => component !== "routeSegments")
@@ -1614,19 +1641,18 @@ function releaseCellVisualCorrectionBufferSet(bufferSet) {
 }
 
 function deleteUnownedCellVisualCorrectionBuffers(gl, bufferSet, currentBufferSet) {
-  const currentBuffers = new Set(flattenCellVisualCorrectionBufferSet(currentBufferSet));
-  for (const buffer of flattenCellVisualCorrectionBufferSet(bufferSet)) {
-    if (currentBuffers.has(buffer) || (cellVisualCorrectionBufferOwners.get(buffer) || 0) > 0) continue;
-    if (typeof gl.isBuffer === "function" && gl.isBuffer(buffer) !== true) continue;
-    gl.deleteBuffer(buffer);
-  }
+  deleteUnownedBuffers(gl, bufferSet, currentBufferSet, flattenCellVisualCorrectionBufferSet, cellVisualCorrectionBufferOwners);
 }
 
 function deleteUnownedSurfaceBaseBuffers(gl, bufferSet, currentBufferSet) {
-  const currentBuffers = new Set(flattenSurfaceBaseBufferSet(currentBufferSet));
-  for (const buffer of flattenSurfaceBaseBufferSet(bufferSet)) {
-    if (currentBuffers.has(buffer) || (surfaceBaseBufferOwners.get(buffer) || 0) > 0) continue;
-    if (typeof gl.isBuffer === "function" && gl.isBuffer(buffer) !== true) continue;
+  deleteUnownedBuffers(gl, bufferSet, currentBufferSet, flattenSurfaceBaseBufferSet, surfaceBaseBufferOwners);
+}
+
+function deleteUnownedBuffers(gl, bufferSet, currentBufferSet, flatten, owners) {
+  // 已由当前资源及事务引用计数确定归属。逐个 isBuffer 会同步等待 GPU 完成整帧。
+  const current = new Set(flatten(currentBufferSet));
+  for (const buffer of new Set(flatten(bufferSet))) {
+    if (current.has(buffer) || owners.has(buffer)) continue;
     gl.deleteBuffer(buffer);
   }
 }

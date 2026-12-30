@@ -157,7 +157,7 @@ export class CityIconWebglLayer {
     this.baseSize = normalizeBaseSize(options.baseSize);
     this.transitionMs = positiveNumber(options.transitionMs, CITY_ICON_VISIBILITY_TRANSITION_MS);
     this.scaleFadeWidth = positiveNumber(options.scaleFadeWidth, CITY_ICON_SCALE_FADE_WIDTH);
-    this.program = createProgram(gl, CITY_ICON_VERTEX_SHADER_SOURCE, CITY_ICON_FRAGMENT_SHADER_SOURCE);
+    this.program = options.program ?? createProgram(gl, CITY_ICON_VERTEX_SHADER_SOURCE, CITY_ICON_FRAGMENT_SHADER_SOURCE);
     this.vao = gl.createVertexArray();
     this.quadBuffer = gl.createBuffer();
     this.instanceBuffer = gl.createBuffer();

@@ -219,11 +219,69 @@ try {
   assert.deepEqual(contextErrors, []);
   await contextPage.close();
 
-  const startupLongTaskMax = Math.max(0, ...[normal, warm, delayedReady, afterReload, afterAppModuleReload, contextRestored]
+  const preflight = [];
+  for (const mode of ["unavailable", "timeout", "before-program"]) {
+    const page = await preparePage();
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.addInitScript(mode => {
+      const events = window.__startupPreflight = [];
+      const Base = window.Worker;
+      window.Worker = class extends Base {
+        constructor(url, options) {
+          if (!events.length && String(url).startsWith("blob:")) {
+            events.push("warmup");
+            if (mode === "unavailable") throw new Error("离屏预热不可用");
+            super(url, options);
+            if (mode === "timeout") this.addEventListener("message", event => event.stopImmediatePropagation(), {once: true});
+          } else super(url, options);
+        }
+      };
+      const get = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+        const gl = get.call(this, type, ...args);
+        if (type !== "webgl2" || this.id !== "map-canvas" || events.includes("created")) return gl;
+        events.push("created");
+        if (mode !== "before-program") return gl;
+        const extension = gl.getExtension("WEBGL_lose_context");
+        this.addEventListener("webglcontextlost", () => {
+          events.push("lost");
+          setTimeout(() => extension.restoreContext(), 30);
+        }, {once: true});
+        this.addEventListener("webglcontextrestored", () => events.push("restored"), {once: true});
+        const original = gl.createProgram.bind(gl);
+        gl.createProgram = (...args) => {
+          if (!events.includes("program")) events.push("program");
+          return original(...args);
+        };
+        setTimeout(() => extension.loseContext(), 0);
+        return gl;
+      };
+    }, mode);
+    await page.goto(scenarioUrl("preflight-" + mode), {waitUntil: "commit"});
+    await page.waitForFunction(() => window.__startupPreflight?.includes("created"));
+    await page.setViewportSize({width: 1192, height: 786});
+    const loaded = await ready(page);
+    const result = await page.evaluate(() => {
+      const renderer = window.__webglGeneratorApp.renderer;
+      return {
+        events: window.__startupPreflight, state: renderer.webGlContextResourceState,
+        size: [renderer.canvas.width, renderer.canvas.height], lost: renderer.gl.isContextLost(), glError: renderer.gl.getError()
+      };
+    });
+    assert.equal(loaded.state, "ready");
+    const expected = mode === "before-program" ? ["warmup", "created", "lost", "restored", "program"] : ["warmup", "created"];
+    assert.deepEqual(result, {events: expected, state: "ready", size: [1192, 786], lost: false, glError: 0});
+    assert.deepEqual(errors, []);
+    preflight.push({mode, ...result, longTasks: loaded.longTasks});
+    await page.close();
+  }
+
+  const startupLongTaskMax = Math.max(0, ...[normal, warm, delayedReady, afterReload, afterAppModuleReload, contextRestored, ...preflight]
     .flatMap(item => item.longTasks.map(task => task.durationMs)));
   const report = {ok: startupLongTaskMax < 200, functionalOk: true, startupLongTaskMax, baseUrl,
     normal, warm, delayedAtThreeSeconds, delayedReady, failed, afterReload, executionFailed,
-    blockedAppRequests, appModuleFailed, afterAppModuleReload, appModuleExecutionFailed, contextRestored, contextState};
+    blockedAppRequests, appModuleFailed, afterAppModuleReload, appModuleExecutionFailed, contextRestored, contextState, preflight};
   writeFileSync(join(outputDir, "result.json"), `${JSON.stringify(report, null, 2)}\n`);
   assert.ok(report.ok, `正式启动出现 ${startupLongTaskMax}ms 长任务，超过 200ms 门槛`);
   console.log(JSON.stringify({ok: true, baseUrl, normal: {ready: normal.hidden, longTaskMax: Math.max(0, ...normal.longTasks.map(task => task.durationMs))}, warm: {ready: warm.hidden, longTaskMax: Math.max(0, ...warm.longTasks.map(task => task.durationMs))}, delayed: {atThreeSeconds: delayedAtThreeSeconds.state, ready: delayedReady.hidden, longTaskMax: Math.max(0, ...delayedReady.longTasks.map(task => task.durationMs))}, failed: {state: failed.state, recovered: afterReload.hidden}}, null, 2));

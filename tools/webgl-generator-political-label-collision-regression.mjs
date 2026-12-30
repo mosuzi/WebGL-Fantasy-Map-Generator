@@ -10,7 +10,7 @@ import {
   resolvePoliticalLabelPlacement,
   restorePoliticalLabelPlacementSnapshot
 } from "../app/webgl-generator/src/renderer/political-label-layout.js";
-import {placeProvinceLabels} from "../app/webgl-generator/src/renderer/province-label-layout.js";
+import {placeProvinceLabels, provinceInkSampler, retainProvinceLayout} from "../app/webgl-generator/src/renderer/province-label-layout.js";
 import {gridCellForLabel, locateGridPoint} from "../app/webgl-generator/src/geometry/grid-point.js";
 import {estimateLabelTextBox, resolveLabelStyle} from "../app/webgl-generator/src/runtime/label-style-registry.js";
 
@@ -150,6 +150,22 @@ for (let x = 0; x <= 100; x += 0.5) {
 }
 grid.cells.c = [];
 assert.equal(gridCellForLabel(grid, 55, 30), 1, "缺少邻接时必须回退到多边形定位");
+// 十万格旧图沿岸有子格伸出原 3×3 候选范围。原站点更近也不能让水格抢走陆地点。
+{
+  const edge = {
+    ...grid, metadata: {...grid.metadata, columns: 3, graphWidth: 300},
+    points: [[30, 30], [79, 30], [210, 30]],
+    vertices: {p: [[0,0],[40,0],[85,0],[300,0],[0,60],[40,60],[85,60],[300,60]]},
+    cells: {...grid.cells, c: [[1], [0, 2], [1]]}, refinement: {children: [[0], [1], [2]]}
+  };
+  for (const [x, want] of [[30, 0], [84, 1], [86, 2], [210, 2]]) {
+    assert.equal(locateGridPoint(edge, x, 30).cell, want);
+    assert.equal(gridCellForLabel(edge, x, 30), want);
+  }
+  edge.cells.c = [];
+  assert.equal(gridCellForLabel(edge, 86, 30), 2);
+  assert.equal(locateGridPoint(edge, 300, 30).cell, 2, "图幅右端无包含多边形时保留最近站点");
+}
 // 旧图的极点按 Pack 记录，可能与实际显示的 Grid 省份不同，也可能没有对应的陆格。
 {
   const map = {metadata: grid.metadata, grid: {...grid, cells: {...grid.cells,
@@ -185,8 +201,27 @@ assert.equal(gridCellForLabel(grid, 55, 30), 1, "缺少邻接时必须回退到�
   assert.deepEqual(restored, cached);
   const owners = map.grid.cells.province;
   owners.set([12, 13, 11]);
+  assert.equal(placeProvinceLabels({...stable, holdPositions: true}), restored, "等待更新省名时，旧标签不能按新归属跳动");
+  assert.deepEqual(placeProvinceLabels(stable), placeProvinceLabels({...stable, cacheKey: null}), "提交排版必须重新检查归属和遮挡");
   check(placeProvinceLabels(stable), left);
   check(placeProvinceLabels(stable), right);
+  const extra = make(18, 12);
+  const transferred = [...stable.items];
+  retainProvinceLayout(stable.cacheKey, transferred);
+  const prior = placeProvinceLabels(stable);
+  assert.equal(placeProvinceLabels({...stable, items: transferred, cacheKey: transferred}), prior);
+  assert.notEqual(placeProvinceLabels({...stable, cacheKey: []}), prior, "完整换图不继承旧标签树的缓存");
+  const changed = {...stable, items: [...transferred, extra], cacheKey: transferred};
+  const checkFresh = () => assert.deepEqual(placeProvinceLabels(changed), placeProvinceLabels({...changed, cacheKey: null}));
+  checkFresh();
+  extra.text = "新城";
+  extra.resolvedStyle.strokeWidth = 1;
+  checkFresh();
+  changed.states.push({left: 6, top: 10, right: 23, bottom: 42});
+  checkFresh();
+  changed.states.pop();
+  changed.items.pop();
+  checkFresh();
   const after = place();
   check(after, left);
   check(after, right);
@@ -202,6 +237,13 @@ assert.equal(gridCellForLabel(grid, 55, 30), 1, "缺少邻接时必须回退到�
   terrain.grid.cells.province.fill(11);
   const hills = terrain.grid.cells.h;
   hills.set([95, 50, 50]);
+  const ink = provinceInkSampler(terrain, {x: -30, y: -10}, {width: 100, height: 60}, 4, {});
+  const word = {anchor: {x: 130, y: 110}, glyphs: [-110, 0, 160].map(x => ({x, y: 0, character: "省"}))};
+  assert.equal(ink(word), "#310e1d", "底色以亮地为主时整词用深色");
+  hills[1] = 22;
+  assert.equal(ink(word), "#fff3ea", "同一幅图中途编辑高度后，按实际字面下的暗底更新");
+  assert.equal(ink({...word, anchor: {x: 1000, y: 20}}), null, "图外位置保留原色");
+  hills[1] = 50;
   const name = make(11, 12);
   name.resolvedStyle.color = "#734750";
   const heights = {...options, items: [name], map: terrain, cacheKey: {}, heightOptions: {}};

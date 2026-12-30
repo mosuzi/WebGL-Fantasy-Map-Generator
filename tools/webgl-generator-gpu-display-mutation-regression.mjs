@@ -4,6 +4,40 @@ import {PlaceholderMapRenderer, buildPointLayer, buildPointVertices} from "../ap
 import {resolveVisualTheme} from "../app/webgl-generator/src/renderer/themes.js";
 
 const prototype = PlaceholderMapRenderer.prototype;
+for (const mode of ["ok", "error", "abort", "replaced", "wait-failed"]) {
+  const frame = {glError: 0, glErrorChecked: false};
+  const fence = {};
+  let checks = 0, reads = 0, disposed = 0;
+  const renderer = {
+    webGlContextLossGeneration: 1, webGlContextResourceState: "ready",
+    gl: {
+      SYNC_GPU_COMMANDS_COMPLETE: 1, TIMEOUT_EXPIRED: 2, CONDITION_SATISFIED: 3, WAIT_FAILED: 4,
+      fenceSync: () => fence, flush() {},
+      clientWaitSync(sync, flags, timeout) {
+        assert.deepEqual([sync, flags, timeout], [fence, 0, 0]);
+        checks++;
+        if (mode === "wait-failed") return this.WAIT_FAILED;
+        if (mode === "replaced") renderer.webGlContextLossGeneration++;
+        return checks === 1 ? this.TIMEOUT_EXPIRED : this.CONDITION_SATISFIED;
+      },
+      deleteSync(sync) { assert.equal(sync, fence); disposed++; },
+      getError() { reads++; return mode === "error" ? 1282 : 0; }
+    }
+  };
+  const submitted = prototype.checkDisplayFrame.call(renderer, frame, () => {
+    if (mode === "abort" && checks === 1) throw new DOMException("已取消", "AbortError");
+  });
+  assert.equal(reads, 0);
+  if (mode === "ok" || mode === "error") {
+    await submitted;
+    assert.deepEqual([checks, reads, frame.glError, frame.glErrorChecked], [3, 1, mode === "error" ? 1282 : 0, true]);
+  } else {
+    await assert.rejects(submitted, mode === "abort" ? /已取消/ : mode === "replaced" ? /上下文已失效/ : /等待当前画面绘制失败/);
+    assert.deepEqual([checks, reads, frame.glErrorChecked], [1, 0, false]);
+  }
+  assert.equal(disposed, mode === "ok" || mode === "error" ? 2 : 1);
+}
+
 const layerRenderer = {
   layerVisibility: {routes: true, rivers: true, labels: true, cities: true, population: true, markers: true, resources: true, military: true, coastline: true},
   pointDrawRanges: [], pointBufferVertexCount: 0,
@@ -89,6 +123,27 @@ const calls = [], themeRenderer = {map: {layers: {background: [0, 0, 0, 1]}}, st
 await prototype.setVisualThemeGpuResident.call(themeRenderer, "ancient", {yieldToMain: async () => {}});
 assert.deepEqual([themeRenderer.visualTheme.id, themeRenderer.dynamicBuffersDirty.routes, calls.map(([name]) => name)], ["ancient", true, ["lines", "labels", "draw"]]);
 assert.deepEqual(calls[2][1], {updateDynamicBuffers: false});
+for (const failed of [false, true]) {
+  let verified = 0;
+  const gpuTheme = {
+    ...themeRenderer, visualTheme: {id: "default"}, gl: {fenceSync() {}},
+    refreshVisualThemeLineColors() {}, refreshLabelThemeStyles: async () => {},
+    draw(options) {
+      assert.deepEqual(options, {updateDynamicBuffers: false, checkGlError: false});
+      this.lastDraw = {glErrorChecked: false};
+    },
+    async checkDisplayFrame(frame) {
+      assert.equal(frame, this.lastDraw);
+      verified++;
+      if (failed) throw new Error("theme frame failed");
+      frame.glErrorChecked = true;
+    }
+  };
+  const applying = prototype.setVisualThemeGpuResident.call(gpuTheme, "ancient", {yieldToMain: async () => {}});
+  if (failed) await assert.rejects(applying, /theme frame failed/);
+  else await applying;
+  assert.deepEqual([verified, gpuTheme.lastDraw.glErrorChecked], [1, !failed]);
+}
 
 const defaultTheme = resolveVisualTheme("default"), ancientTheme = resolveVisualTheme("ancient"), vertex = color => [0, 0, ...color];
 const recolorRenderer = {lineVertices: new Float32Array([...vertex(defaultTheme.lines.stateBorder), ...vertex(defaultTheme.lines.provinceBorder), ...vertex(defaultTheme.canvas.background)]),

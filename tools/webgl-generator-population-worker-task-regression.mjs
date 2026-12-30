@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import {strict as assert} from "node:assert";
 import {performance} from "node:perf_hooks";
+import {applyPopulationToSnapshot, buildCellAttributeSnapshot, buildPopulationSurface} from "../app/webgl-generator/src/renderer/cell-attribute-store.js";
 import {createRenderResourceBinding} from "../app/webgl-generator/src/renderer/render-resource-binding.js";
 import {createGenerationSummary, generatePlaceholderMap} from "../app/webgl-generator/src/generator/index.js";
 import {createDomainPatch, createDomainPatchCommand} from "../app/webgl-generator/src/runtime/domain-patch.js";
@@ -23,10 +24,45 @@ import {
   runPopulationWorkerTask
 } from "../app/webgl-generator/src/runtime/population-worker-task.js";
 
+await verifyFingerprintKeyOrder();
 const tenK = await verifyTenThousandCells();
 const hundredK = await verifyHundredThousandCells();
 
 console.log(JSON.stringify({ok: true, tenK, hundredK}, null, 2));
+
+async function verifyFingerprintKeyOrder() {
+  const series = Array.from({length: 520}, (_, i) => i);
+  const sparse = series.slice();
+  delete sparse[108];
+  sparse.extra = "保留";
+  const shared = {id: 0, value: false};
+  const sample = {grid: {points: series, cells: {h: series.slice(), f: sparse, burg: new Uint16Array([1, 0, 99])}}, features: [shared, null, undefined, shared]};
+  const request = {kind: "adjustment", target: {scope: "state", id: 1}, delta: 100};
+  // 取自旧的逐对象 Object.keys(...).sort() 实现，覆盖稠密列、同长度带属性的稀疏列和共享对象。
+  for (const fingerprint of [fingerprintPopulationSource, fingerprintPopulationSourceAsync]) {
+    assert.equal(await fingerprint(sample, request), "735be9d6");
+  }
+  sparse.extra = "变化";
+  assert.notEqual(fingerprintPopulationSource(sample, request), "735be9d6");
+  assert.equal(await fingerprintPopulationSourceAsync(sample, request), fingerprintPopulationSource(sample, request));
+}
+
+function verifyPopulationSurface(before, after) {
+  const source = buildCellAttributeSnapshot(before);
+  const surface = buildPopulationSurface(after);
+  const next = applyPopulationToSnapshot(source, after, surface);
+  assert.notDeepEqual(next.numeric, source.numeric, "夹具没有改变地表人口");
+  assert.deepEqual(next, buildCellAttributeSnapshot(after), "逐列安装与重建全部属性的结果不一致");
+  for (const key of ["identities", "terrain", "numeric"]) assert.notEqual(source[key].buffer, next[key].buffer);
+  for (const key of Object.keys(source.palettes)) assert.notEqual(source.palettes[key].buffer, next.palettes[key].buffer);
+  assert.notEqual(next.numeric.buffer, surface.values.buffer);
+  assert.throws(() => applyPopulationToSnapshot(source, before, surface), /当前人口不符/);
+  assert.throws(() => applyPopulationToSnapshot({...source, mapIdentity: "other-map"}, after, surface), /当前地图不符/);
+  assert.throws(() => applyPopulationToSnapshot(source, after, {...surface, values: surface.values.subarray(1)}), /当前地图不符/);
+  surface.values[0] = NaN;
+  assert.throws(() => applyPopulationToSnapshot(source, after, surface), /当前人口不符/);
+  assert.deepEqual(source, buildCellAttributeSnapshot(before), "拒绝错误结果时覆盖了原始地表");
+}
 
 async function verifyTenThousandCells() {
   const base = createMap("population-worker-10k", 10000);
@@ -71,6 +107,7 @@ async function verifyTenThousandCells() {
   createApplyPopulationAdjustmentCommand(adjustmentPlan).apply({map: adjustmentFormal});
   refreshGenerationSummary(adjustmentShadow);
   refreshGenerationSummary(adjustmentFormal);
+  verifyPopulationSurface(base, adjustmentFormal);
   assert.deepEqual(normalizeVolatile(adjustmentShadow), normalizeVolatile(adjustmentFormal), "人口增减 Worker 与 legacy 正式命令不一致");
 
   const target = structuredClone(base);

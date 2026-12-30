@@ -253,11 +253,24 @@ function populationReadDependencies(map) {
   };
 }
 
+// 数组按字符串键的原有顺序参与指纹。同一轮中同长度的稠密列共用键序列，
+// 稀疏数组和有自定义属性的数组仍按实际可枚举键排序。
+function fingerprintKeys(value, orders) {
+  const keys = Object.keys(value);
+  if (!Array.isArray(value) || !value.length || keys.length !== value.length
+    || keys[keys.length - 1] !== String(value.length - 1)) return keys.sort();
+  if (value.length <= 10) return keys;
+  if (value.length < 512) return keys.sort();
+  if (!orders.has(value.length)) orders.set(value.length, keys.sort());
+  return orders.get(value.length);
+}
+
 function createStableValueFingerprinter() {
   const cache = new WeakMap();
+  const orders = new Map();
   return value => {
     if (value !== null && typeof value === "object" && cache.has(value)) return cache.get(value);
-    const fingerprint = stableFingerprint(value);
+    const fingerprint = stableFingerprint(value, orders);
     if (value !== null && typeof value === "object") cache.set(value, fingerprint);
     return fingerprint;
   };
@@ -265,9 +278,10 @@ function createStableValueFingerprinter() {
 
 function createStableValueFingerprinterAsync(options) {
   const cache = new WeakMap();
+  const orders = new Map();
   return async value => {
     if (value !== null && typeof value === "object" && cache.has(value)) return cache.get(value);
-    const pending = stableFingerprintAsync(value, options);
+    const pending = stableFingerprintAsync(value, options, orders);
     if (value !== null && typeof value === "object") cache.set(value, pending);
     return pending;
   };
@@ -499,7 +513,7 @@ function sameData(left, right, seen = new WeakMap()) {
     && leftKeys.every((key, index) => key === rightKeys[index] && sameData(left[key], right[key], seen));
 }
 
-function stableFingerprint(value) {
+function stableFingerprint(value, orders = new Map()) {
   let hash = 0x811c9dc5;
   const seen = new WeakMap();
   let nextId = 1;
@@ -526,7 +540,7 @@ function stableFingerprint(value) {
       for (let index = 0; index < item.length; index++) update(item[index]);
       return;
     }
-    for (const key of Object.keys(item).sort()) {
+    for (const key of fingerprintKeys(item, orders)) {
       update(key);
       visit(item[key]);
     }
@@ -535,7 +549,7 @@ function stableFingerprint(value) {
   return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
-async function stableFingerprintAsync(value, {budgetMs = 6, yieldToMain = defaultFingerprintYield} = {}) {
+async function stableFingerprintAsync(value, {budgetMs = 6, yieldToMain = defaultFingerprintYield} = {}, orders = new Map()) {
   let hash = 0x811c9dc5;
   const seen = new WeakMap();
   let nextId = 1;
@@ -553,6 +567,13 @@ async function stableFingerprintAsync(value, {budgetMs = 6, yieldToMain = defaul
     await yieldToMain();
     deadline = now() + budget;
   };
+  // 按小批次读时钟，避免在每个属性名和每个数值上都调用两次计时器。
+  let remaining = 128;
+  const due = () => {
+    if (--remaining > 0) return false;
+    remaining = 128;
+    return now() >= deadline;
+  };
   const stack = [{type: "visit", item: value}];
   while (stack.length) {
     const frame = stack.pop();
@@ -560,19 +581,22 @@ async function stableFingerprintAsync(value, {budgetMs = 6, yieldToMain = defaul
       if (frame.index >= frame.keys.length) continue;
       const key = frame.keys[frame.index++];
       update(key);
-      stack.push(frame, {type: "visit", item: frame.item[key]});
-      if (now() >= deadline) await checkpoint();
+      const child = frame.item[key];
+      stack.push(frame);
+      if (child === null || typeof child !== "object") update(`${typeof child}:${String(child)}`);
+      else stack.push({type: "visit", item: child});
+      if (due()) await checkpoint();
       continue;
     }
     const item = frame.item;
     if (item === null || typeof item !== "object") {
       update(`${typeof item}:${String(item)}`);
-      if (now() >= deadline) await checkpoint();
+      if (due()) await checkpoint();
       continue;
     }
     if (seen.has(item)) {
       update(`ref:${seen.get(item)}`);
-      if (now() >= deadline) await checkpoint();
+      if (due()) await checkpoint();
       continue;
     }
     seen.set(item, nextId++);
@@ -581,12 +605,14 @@ async function stableFingerprintAsync(value, {budgetMs = 6, yieldToMain = defaul
       update(item.length);
       for (let index = 0; index < item.length; index++) {
         update(item[index]);
-        if (now() >= deadline) await checkpoint();
+        if (due()) await checkpoint();
       }
     } else {
-      stack.push({type: "object", item, keys: Object.keys(item).sort(), index: 0});
+      const keys = fingerprintKeys(item, orders);
+      stack.push({type: "object", item, keys, index: 0});
+      if (keys.length >= 512 && now() >= deadline) await checkpoint();
     }
-    if (now() >= deadline) await checkpoint();
+    if (due()) await checkpoint();
   }
   return (hash >>> 0).toString(16).padStart(8, "0");
 }

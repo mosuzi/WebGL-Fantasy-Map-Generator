@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 
 import {EditHistory} from "../app/webgl-generator/src/runtime/edit-history.js";
-import {collectLabelLayoutItems} from "../app/webgl-generator/src/renderer/placeholder-renderer.js";
+import {collectLabelLayoutItems, PlaceholderMapRenderer} from "../app/webgl-generator/src/renderer/placeholder-renderer.js";
 import {manualLabelPlacement} from "../app/webgl-generator/src/renderer/manual-label-path.js";
 import {createAddCustomLabelCommand, createDeleteLabelCommand, createMoveCustomLabelCommand, ensureLabelStore} from "../app/webgl-generator/src/runtime/label-edit-commands.js";
 import {createPatchLabelLayoutCommand} from "../app/webgl-generator/src/runtime/label-layout-edit-commands.js";
@@ -20,6 +20,32 @@ import {
 } from "../app/webgl-generator/src/runtime/label-layout-registry.js";
 import {createCompressedMapDocumentBlob, createMapDocument, parseMapDocument, parseMapDocumentFile, parseMapDocumentPayload, stringifyMapDocument} from "../app/webgl-generator/src/runtime/map-file-io.js";
 import {LABEL_TARGET_KIND} from "../app/webgl-generator/src/runtime/object-kinds.js";
+
+// 锁定只记录避让后的世界锚点。缩放预览中的国名随地图缩放，其余文字保持像素偏移。
+{
+  const renderer = Object.create(PlaceholderMapRenderer.prototype);
+  const item = {targetKind: "state", targetId: 1, visible: true, box: {}, x: 200, y: 90,
+    layout: {locked: false}, politicalPlacementSnapshot: {}, politicalOffsetX: 12, politicalOffsetY: -4};
+  Object.assign(renderer, {
+    labelItems: [item], map: {metadata: {graphWidth: 800, graphHeight: 400}}, canvasSize: {cssWidth: 400, cssHeight: 400},
+    overlayCommittedCamera: {scale: 2, offsetX: 0, offsetY: 0}, camera: {scale: 4, offsetX: 0, offsetY: 0}, overlayInteractionSuspended: true
+  });
+  const anchor = () => {
+    const {x, y} = renderer.getLabelLayoutSnapshot(item.targetKind, item.targetId);
+    return [x, y];
+  };
+  assert.deepEqual(anchor(), [212, 88]);
+  item.targetKind = "province";
+  assert.deepEqual(anchor(), [206, 89]);
+  item.layout.locked = true;
+  assert.deepEqual(anchor(), [200, 90]);
+  item.layout.locked = false;
+  item.visible = false;
+  assert.deepEqual(anchor(), [200, 90]);
+  Object.assign(item, {targetKind: "city", visible: true, politicalPlacementSnapshot: null, box: {left: -2, right: 18}});
+  assert.deepEqual(anchor(), [204, 90]);
+  assert.deepEqual([item.x, item.y], [200, 90], "读取落点不能反写标签来源");
+}
 
 const map = {
   metadata: {seed: "label-layout-regression", checksum: "layout-must-not-change-geography"},

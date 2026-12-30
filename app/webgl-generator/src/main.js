@@ -13,7 +13,8 @@ function startWebGlWarmup() {
   try {
     const worker = new WebGlStartupWorker();
     const ready = new Promise(resolve => {
-      const deadline = AbortSignal.timeout(1200);
+      // 首次启动驱动和软件渲染可能需要两秒。超时或不支持时仍由正式画布自行创建。
+      const deadline = AbortSignal.timeout(3200);
       const finish = () => {
         deadline.removeEventListener("abort", finish);
         resolve();

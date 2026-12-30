@@ -8,7 +8,7 @@ import {normalizeMapForRuntimeAdoption} from "./map-runtime-adoption.js";
 import {collectWorkerTransferables} from "./worker-snapshot.js";
 import {createWholeMapDocumentMetadata} from "./whole-map-profile-protocol.js";
 import {startGenerationTerrainPreparation} from "./generation-terrain-preparation.js";
-import {packGeneratedGridRanges, packShoreCellRanges} from "./generated-map-geometry-handoff.js";
+import {mergePreparedGridSurface} from "./generated-map-geometry-handoff.js";
 import {buildCellAttributeSnapshot} from "../renderer/cell-attribute-store.js";
 
 export const GENERATION_WORKER_TASK = "generation.compute";
@@ -73,20 +73,7 @@ async function generateAndPrepare(payload, context, terrain) {
     : null;
   if (render?.surfaceTransferMode === "gpu-resident-compact") preparedRender.layers.cellAttributes = buildCellAttributeSnapshot(map, render.viewOptions);
   const terrainTimings = terrain ? await terrain.merge(preparedRender, map, context.renderCache) : null;
-  if (payload.render?.surfaceComposition === "core" && preparedRender?.layers.shoreSurface) {
-    const {surface, shoreSurface} = preparedRender.layers;
-    const {cellRanges, ...vertices} = shoreSurface;
-    Object.assign(surface, vertices, {
-      shoreSurfaceCellRanges: packShoreCellRanges(cellRanges),
-      smoothShoreSurfaceKey: preparedRender.presentation.display.shoreSurfaceKey,
-      shoreSurfaceEnabled: preparedRender.presentation.display.smoothCellBorders
-    });
-    delete preparedRender.layers.shoreSurface;
-    // 连续 grid 范围的起点就是上一格终点，无需传输十万个对象。
-    if (surface.surfaceCellRangesMode === "grid-cells" && surface.surfaceCellRanges instanceof Map) {
-      surface.surfaceCellRanges = packGeneratedGridRanges(surface.surfaceCellRanges);
-    }
-  }
+  if (payload.render?.surfaceComposition === "core" && preparedRender?.layers.shoreSurface) mergePreparedGridSurface(preparedRender);
   checkpoint(context);
   if (adoption) {
     context.adoptMap(map);

@@ -65,6 +65,18 @@ try {
     progress.active = null;
     const originalRun = coordinator.run, originalCommit = coordinator.commitSession;
     const refs = {map: app.map, packPop: app.map.pack.cells.pop, gridPop: app.map.grid.cells.pop, cities: app.map.settlements.cities, burgs: app.map.pack.burgs};
+    const renderer = app.renderer;
+    const stableGeometry = [renderer.surfaceBaseBufferSet, renderer.vertexBuffer, renderer.landCorrectionBuffer, renderer.waterCorrectionBuffer, renderer.shoreVisualPaths];
+    let previousStore = renderer.cellAttributeStore;
+    const verifySurface = name => {
+      const current = [renderer.surfaceBaseBufferSet, renderer.vertexBuffer, renderer.landCorrectionBuffer, renderer.waterCorrectionBuffer, renderer.shoreVisualPaths];
+      if (stableGeometry.some((item, i) => !item || item !== current[i])) throw new Error(`${name} 人口编辑替换了无关的几何`);
+      const store = renderer.cellAttributeStore;
+      if (store === previousStore || renderer.surfaceResourceBinding?.cellAttributeStore !== store) throw new Error(`${name} 仍使用旧人口纹理`);
+      const pop = app.map.grid.cells.pop, {numeric, cellCount} = store.snapshot;
+      if (cellCount !== pop.length || pop.some((value, cell) => Math.fround(value) !== numeric[cell * 4])) throw new Error(`${name} 地表人口与正式地图不符`);
+      previousStore = store;
+    };
     const digest = name => {
       const start = performance.now();
       try {
@@ -84,7 +96,11 @@ try {
     const runApi = async (name, task) => {
       const start = performance.now();
       progress.active = name;
-      try { return unwrap(await task(), name); }
+      try {
+        const result = unwrap(await task(), name);
+        verifySurface(name);
+        return result;
+      }
       finally {
         trace.spans.push({name: `api:${name}`, start, end: performance.now()});
         progress.completed.push(name);
@@ -95,7 +111,7 @@ try {
     app.workerTaskCoordinator = {
       run: async (task, payload, options) => {
         const output = await Reflect.apply(originalRun, coordinator, [task, payload, options]);
-        trace.runs.push({task, mode: output?.worker?.mode, sessionMode: options?.sessionMode, sessionPayloadOwnMap: Object.hasOwn(options?.sessionPayload || {}, "map"), layers: payload?.render?.layers, prepared: Object.keys(output?.preparedRender?.layers || {}), session: output?.worker?.session || null, telemetry: output?.worker?.telemetry || null});
+        trace.runs.push({task, surface: output?.preparedRender?.layers?.surface?.mode, mode: output?.worker?.mode, sessionMode: options?.sessionMode, sessionPayloadOwnMap: Object.hasOwn(options?.sessionPayload || {}, "map"), layers: payload?.render?.layers, prepared: Object.keys(output?.preparedRender?.layers || {}), session: output?.worker?.session || null, telemetry: output?.worker?.telemetry || null});
         return output;
       },
       commitSession: async (id, binding, options) => {
@@ -188,11 +204,58 @@ try {
   for (const run of report.trace.runs) {
     assert.equal(run.task, "population.compute"); assert.equal(run.mode, "worker"); assert.equal(run.sessionMode, "map-mirror"); assert.equal(run.sessionPayloadOwnMap, false);
     assert.deepEqual(run.layers, ["surface", "point", "labels", "picking"]); assert.deepEqual(run.prepared, ["surface", "point", "labels", "picking"]);
+    assert.equal(run.surface, "population-column");
     assert.ok(run.telemetry?.inputPackets > 0 && run.telemetry?.outputPackets > 0);
   }
   assert.ok(report.trace.runs.slice(1).every(run => run.session?.reused)); assert.deepEqual(report.trace.commits.map(item => item.delta), [1, 1, 1, 1, 1, 1]); assert.ok(report.trace.commits.every(item => item.result));
   assert.equal(report.finalSession?.status, "idle"); assert.deepEqual(overBudgetLongTasks, []); assert.equal(report.loading.visible, false); assert.equal(report.glError, 0);
   assert.deepEqual(report.health?.events, []); assert.deepEqual(report.forbidden, []); assert.deepEqual(applicationErrors, []); assert.deepEqual(pageErrors, []);
+  // 拒绝出错的撤销结果后必须仍可撤销和重做。单独记录这次预期失败，不混入六次正常操作。
+  const rollback = await page.evaluate(async () => {
+    const app = window.__webglGeneratorApp, api = window.webglGeneratorApi, renderer = app.renderer;
+    const coordinator = app.workerTaskCoordinator, store = renderer.cellAttributeStore;
+    const digest = () => JSON.stringify({
+      grid: [...app.map.grid.cells.pop], pack: [...app.map.pack.cells.pop],
+      cities: app.map.settlements.cities.map(row => row && [row.id, row.population]),
+      burgs: app.map.pack.burgs.map(row => row && [row.i, row.population]),
+      states: app.map.pack.states.map(row => row && [row.i, row.rural, row.urban]),
+      markets: app.map.pack.markets
+    });
+    const snapshot = digest(), stats = app.editHistory.getStats();
+    let injected = false, rejected;
+    app.workerTaskCoordinator = {
+      ...coordinator,
+      run: async (...args) => {
+        const output = await coordinator.run(...args);
+        const surface = output?.preparedRender?.layers?.surface;
+        if (surface?.mode === "population-column") {
+          surface.values[0] = NaN;
+          injected = true;
+        }
+        return output;
+      }
+    };
+    try {
+      rejected = await api.history.undo();
+    } finally {
+      app.workerTaskCoordinator = coordinator;
+    }
+    const now = app.editHistory.getStats();
+    const result = {injected, rejected: rejected?.ok === false, code: rejected?.error?.code, message: rejected?.error?.message,
+      map: snapshot === digest(), history: now.undo === stats.undo && now.redo === stats.redo,
+      store: renderer.cellAttributeStore === store && renderer.surfaceResourceBinding.cellAttributeStore === store,
+      ready: !app.runtimeOperation.getSnapshot().active && !api.info.runtimeStats().data.loading.visible};
+    result.undo = (await api.history.undo())?.ok && digest() !== snapshot;
+    result.redo = (await api.history.redo())?.ok && digest() === snapshot;
+    result.gl = renderer.gl.getError();
+    return result;
+  });
+  artifact.result.rollback = rollback;
+  for (const field of ["injected", "rejected", "map", "history", "store", "ready", "undo", "redo"]) {
+    assert.equal(rollback[field], true, `错误人口结果回滚 ${field} 失败 ${JSON.stringify(rollback)}`);
+  }
+  assert.equal(rollback.gl, 0);
+  assert.deepEqual(pageErrors, []);
   artifact.ok = true;
   artifact.progress.completed.push("assertions");
   artifact.progress.phase = "complete";

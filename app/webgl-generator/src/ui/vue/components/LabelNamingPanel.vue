@@ -244,6 +244,7 @@ function cityLabelRows(map) {
         targetKind: LABEL_TARGET_KIND.CITY,
         type: city.capital ? "首都标签" : city.port ? "港口标签" : "城市标签",
         name: city.name || `城市 #${city.id}`,
+        ownerFullName: state?.fullName,
         owner: state?.name || "无国家",
         visibility: isHiddenLabel(map, LABEL_TARGET_KIND.CITY, city.id) ? "已隐藏，不在地图显示" : "随城市标签上限和缩放显示",
         status: isHiddenLabel(map, LABEL_TARGET_KIND.CITY, city.id) ? "隐藏" : layout.locked ? "显示 · 位置锁定" : "显示",
@@ -279,6 +280,7 @@ function stateLabelRows(map) {
         targetKind: LABEL_TARGET_KIND.STATE,
         type: "国家名称",
         name: state.name || `国家 #${stateId}`,
+        fullName: state.fullName,
         owner: capital?.name ? `首都 ${capital.name}` : "无首都",
         visibility: isHiddenLabel(map, LABEL_TARGET_KIND.STATE, stateId) ? "已隐藏，不在地图显示" : "国家视图下显示",
         status: isHiddenLabel(map, LABEL_TARGET_KIND.STATE, stateId) ? "隐藏" : layout.locked ? "显示 · 位置锁定" : "显示",
@@ -315,6 +317,8 @@ function provinceLabelRows(map) {
         targetKind: LABEL_TARGET_KIND.PROVINCE,
         type: "省份名称",
         name: province.name || `省份 #${provinceId}`,
+        fullName: province.fullName,
+        ownerFullName: state?.fullName,
         owner: state?.name || "无国家",
         visibility: hidden ? "已隐藏，不在地图显示" : "随省份名称图层和缩放显示",
         status: hidden ? "隐藏" : layout.locked ? "显示 · 位置锁定" : "显示",
@@ -351,7 +355,9 @@ function filterRows(sourceRows, filter) {
     String(row.id).includes(query)
     || row.type.toLowerCase().includes(query)
     || row.name.toLowerCase().includes(query)
+    || row.fullName?.toLowerCase().includes(query)
     || row.owner.toLowerCase().includes(query)
+    || row.ownerFullName?.toLowerCase().includes(query)
   );
 }
 

@@ -147,7 +147,10 @@ export function createEditRefreshScheduler({state, documentRef, updateRuntimePan
         && measureStateBrush("editedPaletteDraw", () => state.renderer.refreshEditedPaletteSurface?.(editedPalette, effects.affected, {draw, binding: retainedBinding}))) {
         // 纯对象改色已由 GPU 调色板与局部平滑边缘覆盖，无须重建整张 cell 表面。
       } else if (sourceEffects?.cellAttributePatch === true && effects.derived.includes("cell-colors") && changedGridCells.length
-        && measureStateBrush("cellAttributePatchAndDraw", () => state.renderer.refreshEditedCellColors?.(changedGridCells, {draw, binding: retainedBinding, socialField: sourceEffects.socialField}))) {
+        && measureStateBrush("cellAttributePatchAndDraw", () => state.renderer.refreshEditedCellColors?.(changedGridCells, {
+          draw, binding: retainedBinding, socialField: sourceEffects.socialField,
+          deferProvinceLabels: sourceEffects?.scopedProvinceLabels === true && sourceEffects.deferLabels === "after-paint" && effects.derived.includes("labels")
+        }))) {
         // GPU 常驻表面只需更新 cell 属性，避免每次涂抹重建整张表面。
       } else if (effects.derived.includes("cell-colors") && changedGridCells.length && typeof state.renderer.refreshHeightCells === "function") {
         const trace = state.heightEdit?.activeCommitTrace;

@@ -5,6 +5,7 @@ import {dirname, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {createServer} from "vite";
 
+import {createProgramAsync} from "../app/webgl-generator/src/renderer/gl-utils.js";
 import {PlaceholderMapRenderer} from "../app/webgl-generator/src/renderer/placeholder-renderer.js";
 import {createRenderResourceBinding, sameRenderResourceBinding} from "../app/webgl-generator/src/renderer/render-resource-binding.js";
 import {RENDER_CACHE_RESOURCE_FAMILIES, adoptRenderCacheResourceBinding} from "../app/webgl-generator/src/renderer/render-cache-resource-binding.js";
@@ -13,6 +14,7 @@ import {createSurfaceResourceOwner} from "../app/webgl-generator/src/renderer/su
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const rendererSource = readFileSync(resolve(root, "app/webgl-generator/src/renderer/placeholder-renderer.js"), "utf8");
 assert.match(rendererSource, /this\.installWebGlContextLifecycleHandlers\(\);/, "renderer constructor 必须安装正式 context 生命周期 handler");
+await testStartupCompilation();
 const vite = await createServer({
   configFile: resolve(root, "vite.config.mjs"),
   server: {middlewareMode: true},
@@ -28,6 +30,56 @@ try {
   await vite.close();
 }
 console.log(JSON.stringify(report, null, 2));
+
+async function testStartupCompilation() {
+  for (const mode of ["ready", "no-extension", "cancel", "compile-error", "link-error"]) {
+    const deleted = new Set();
+    const shaders = [];
+    const program = {};
+    let polls = 0;
+    let checkpoints = 0;
+    let released = false;
+    const gl = {
+      VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, COMPILE_STATUS: 3, LINK_STATUS: 4,
+      getExtension(name) {
+        assert.equal(name, "KHR_parallel_shader_compile");
+        return mode === "no-extension" ? null : {COMPLETION_STATUS_KHR: 5};
+      },
+      createProgram() { return program; },
+      createShader(type) { return {type}; },
+      shaderSource(shader, source) { assert.equal(source, shader.type === 1 ? "vert" : "frag"); },
+      compileShader(shader) { shaders.push(shader); },
+      attachShader(owner, shader) { assert.equal(owner, program); assert.ok(shaders.includes(shader)); },
+      linkProgram(owner) { assert.equal(owner, program); assert.equal(shaders.length, 2); },
+      flush() { assert.equal(shaders.length, 2); },
+      getProgramParameter(owner, name) {
+        assert.equal(owner, program);
+        if (name === 5) return ++polls === 3;
+        assert.equal(name, gl.LINK_STATUS);
+        assert.equal(polls, mode === "no-extension" ? 0 : 3);
+        return !mode.endsWith("-error");
+      },
+      getShaderParameter(shader, name) {
+        assert.ok(mode.endsWith("-error"), "成功链接不重复同步查询编译状态");
+        assert.equal(name, gl.COMPILE_STATUS);
+        return mode !== "compile-error" || shader.type !== 2;
+      },
+      getShaderInfoLog(shader) { assert.equal(shader.type, 2); return "fragment compile failure"; },
+      getProgramInfoLog() { return "link failure"; },
+      deleteShader(shader) { assert.ok(!deleted.has(shader)); deleted.add(shader); },
+      deleteProgram(owner) { assert.equal(owner, program); assert.ok(!released); released = true; }
+    };
+    const pending = createProgramAsync(gl, "vert", "frag", () => {
+      checkpoints++;
+      if (mode === "cancel") throw new Error("context replaced");
+    });
+    if (mode === "ready" || mode === "no-extension") assert.equal(await pending, program);
+    else await assert.rejects(pending, mode === "cancel" ? /context replaced/ : mode === "compile-error" ? /fragment compile failure/ : /link failure/);
+    assert.equal(checkpoints, mode === "no-extension" ? 0 : mode === "cancel" ? 1 : 2);
+    assert.deepEqual(deleted, new Set(shaders));
+    assert.equal(released, mode !== "ready" && mode !== "no-extension");
+  }
+}
 
 async function run(createConsoleApi) {
 const harness = createRendererHarness();
@@ -64,6 +116,44 @@ assert.equal(harness.renderer.webGlContextLost, false);
 assert.equal(harness.renderer.debugContextLossPromise, null);
 assert.equal(harness.pendingWaitTimers, 0);
 assertOwnersExact(harness.renderer, success.afterBinding);
+
+for (const mode of ["queued", "failed", "replaced"]) {
+  const job = createRendererHarness();
+  const {renderer} = job;
+  const fences = new Set();
+  let checks = 0, flushes = 0;
+  const gl = Object.assign(renderer.gl, {
+    SYNC_GPU_COMMANDS_COMPLETE: 1, TIMEOUT_EXPIRED: 2, ALREADY_SIGNALED: 3, CONDITION_SATISFIED: 4, WAIT_FAILED: 5,
+    fenceSync(condition, flags) {
+      assert.deepEqual([condition, flags], [gl.SYNC_GPU_COMMANDS_COMPLETE, 0]);
+      const fence = {};
+      fences.add(fence);
+      return fence;
+    },
+    flush() { flushes++; },
+    clientWaitSync(fence, flags, timeout) {
+      assert.ok(fences.has(fence));
+      assert.deepEqual([flags, timeout, job.loseCalls], [0, 0, 0]);
+      checks++;
+      if (mode === "failed") return gl.WAIT_FAILED;
+      if (mode === "replaced") renderer.map = {...renderer.map};
+      return checks === 1 ? gl.TIMEOUT_EXPIRED : checks === 2 ? gl.CONDITION_SATISFIED : gl.ALREADY_SIGNALED;
+    },
+    deleteSync(fence) { assert.ok(fences.delete(fence)); }
+  });
+  const response = await createConsoleApi({defaultView: {}}, {map: renderer.map, renderer}).debug.simulateContextLoss({restoreDelayMs: 0});
+  if (mode === "queued") {
+    assert.equal(unwrap(response).drawDelta, 1);
+    assert.deepEqual([job.loseCalls, checks, flushes], [1, 3, 2]);
+  } else {
+    assert.equal(response.ok, false);
+    assert.equal(response.error.code, "render-context-loss-receipt-invalid");
+    assert.equal(job.loseCalls, 0, "准备失败或换图后不得再销毁上下文");
+  }
+  assert.equal(fences.size, 0);
+  assert.equal(renderer.debugContextLossPromise, null);
+  assert.equal(job.pendingWaitTimers, 0);
+}
 
 for (const invalid of [{restoreDelayMs: -1}, {restoreDelayMs: 5001}, {restoreDelayMs: 1.5}, {restoreDelayMs: "50"}, {restoreDelayMs: 0, faultAt: "restore"}]) {
   const result = api.debug.simulateContextLoss(invalid);
@@ -122,7 +212,8 @@ return {
   afterGeneration: success.afterBinding.renderGeneration,
   drawDelta: success.drawDelta,
   ownerFamilies: 10,
-  invalidCases: 10,
+  invalidCases: 12,
+  pendingDrawCases: 3,
   browser: 0
 };
 }

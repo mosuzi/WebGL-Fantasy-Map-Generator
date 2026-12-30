@@ -1,5 +1,6 @@
 import {createGenerationSummary} from "../generator/index.js";
 import {executeRenderPreparationTask} from "../renderer/render-preparation.js";
+import {mergePreparedGridSurface} from "./generated-map-geometry-handoff.js";
 import {
   assertOceanCurrentWorldIdentity,
   rebuildOceanCurrentWorldStage,
@@ -101,6 +102,9 @@ export async function runOceanCurrentWorldWorkerTask(payload, context = {}) {
         binding: payload.render.binding || context.binding || null
       }, context)
     : null;
+  if (payload.render?.surfaceComposition === "core" && preparedRender?.layers.shoreSurface) {
+    mergePreparedGridSurface(preparedRender, {allowExplicitIds: true});
+  }
   return {
     kind: "ocean-current-world",
     binding: context.binding || null,

@@ -230,13 +230,15 @@ self.addEventListener("messageerror", event => {
 async function sendResultStream(state, result, context, {checksum = false} = {}) {
   const startedAt = now();
   const regenerationResult = state.request.task === "regeneration.compute" && !checksum;
+  // 世界重建返回整图，密集邻接表和坐标列按已有的引用编号方式发送，仍保留别名和稀疏数组。
+  const worldResult = state.request.task === "ocean-current-world.compute" && !checksum && Boolean(result?.replacementMap);
   let packets = 0;
   let postMaxMs = 0;
   let ackWaitMs = 0;
   let streamChecksum = null;
   for await (const packet of encodeWorkerGraph(result, {
     streamId: state.outputStreamId,
-    packetUnits: regenerationResult ? 2048 : 1024,
+    packetUnits: worldResult ? 4096 : regenerationResult ? 2048 : 1024,
     recordUnits: 128,
     numericBatchValues: 32 * 1024,
     sliceBytes: 128 * 1024,
@@ -244,7 +246,7 @@ async function sendResultStream(state, result, context, {checksum = false} = {})
     bufferChunkBytes: checksum ? (state.request.task === "generation.compute" ? 1024 : 256) * 1024 : 0,
     budgetMs: 4,
     checksum,
-    packReferenceArrays: regenerationResult,
+    packReferenceArrays: regenerationResult || worldResult,
     onProgress(stage, detail) {
       context.report(`result-stream-${stage}`, detail);
     }

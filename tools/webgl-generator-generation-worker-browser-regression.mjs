@@ -41,6 +41,9 @@ try {
     const coordinator = app.workerTaskCoordinator;
     const forbidden = new RegExp(forbiddenSource, "i");
     const oldMap = app.map;
+    const state = oldMap.politics.states.find(item => item?.i && !item.removed);
+    const selected = await api.selection.select({kind: "state", id: state.i});
+    if (!selected.ok || renderer.selection?.id !== state.i || !renderer.activeSurfaceAreas?.first) throw new Error("换图前未建立国家高亮");
     const trace = {runs: [], legacyLoads: 0, preparedLoads: 0, visibleMessages: [], longTasks: []};
     const originalRun = coordinator.run;
     const originalLegacyLoad = renderer.loadMapAsync;
@@ -66,8 +69,21 @@ try {
       trace.preparedLoads += 1;
       trace.preparedMapMatchesRuntime = map === app.map;
       trace.preparedLoadStartedAt = performance.now();
-      try { return await Reflect.apply(originalPreparedLoad, this, [map, options]); }
-      finally { trace.preparedLoadEndedAt = performance.now(); }
+      const draw = this.draw;
+      trace.firstFrames = [];
+      this.draw = function(...args) {
+        const result = Reflect.apply(draw, this, args);
+        trace.firstFrames.push({selection: this.selection?.kind ?? null, highlight: this.activeSurfaceAreas?.first || 0, animating: Boolean(this.cityIconAnimationFrame)});
+        return result;
+      };
+      try {
+        const result = await Reflect.apply(originalPreparedLoad, this, [map, options]);
+        trace.firstFrameChecked = this.lastDraw.glErrorChecked && this.lastDraw.glError === 0;
+        return result;
+      } finally {
+        this.draw = draw;
+        trace.preparedLoadEndedAt = performance.now();
+      }
     };
     app.workerTaskCoordinator = wrappedCoordinator;
     renderer.loadMapAsync = wrappedLegacyLoad;
@@ -137,6 +153,8 @@ try {
   assert.deepEqual(run.preparedBinding, run.requestBinding);
   assert.ok(run.telemetry?.inputPackets > 0 && run.telemetry?.outputPackets > 1, "整图生成没有流式输入输出证据");
   assert.equal(report.trace.preparedLoads, 1);
+  assert.deepEqual(report.trace.firstFrames, [{selection: null, highlight: 0, animating: false}]);
+  assert.equal(report.trace.firstFrameChecked, true);
   assert.equal(report.trace.legacyLoads, 0, "整图生成重新走了主线程全量渲染准备");
   assert.equal(report.trace.preparedMapMatchesRuntime, true);
   assert.equal(report.mapChanged && report.rendererMapMatches, true);

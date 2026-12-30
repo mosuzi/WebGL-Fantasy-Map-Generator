@@ -182,7 +182,20 @@ try {
   assertProtocol(() => validateFoundationDocumentShape(oldDocument.map, {allowLegacy: false}), "foundation-worker-map-section-missing");
 
   const appSource = await readFile(path.join(repoRoot, "app/webgl-generator/src/runtime/app.js"), "utf8");
-  assert.equal((appSource.match(/validateFoundationWorkerOutput\(/g) || []).length, 4, "四个基础 Worker 正式入口必须经过统一 validator");
+  // 四类任务中，高度派生的整图重建和局部应用各有独立入口。逐处核对，避免重复调用抵消漏检。
+  const validators = {
+    applyClimateDownstreamRebuildViaApi: "CLIMATE_DOWNSTREAM_WORKER_TASK",
+    applyOceanCurrentWorldRebuildViaAction: "OCEAN_CURRENT_WORLD_WORKER_TASK",
+    rebuildHeightDerivedViaAction: "HEIGHT_DERIVED_WORKER_TASK",
+    applyEditedHeightDerivedViaAction: "HEIGHT_DERIVED_WORKER_TASK",
+    assertGridTopologyWorkerOutputCurrent: "GRID_TOPOLOGY_WORKER_TASK"
+  };
+  assert.equal((appSource.match(/validateFoundationWorkerOutput\(/g) || []).length, Object.keys(validators).length);
+  const functions = appSource.split(/^(?:async )?function /mu);
+  for (const [name, task] of Object.entries(validators)) {
+    const body = functions.find(block => block.startsWith(`${name}(`));
+    assert.ok(body?.includes(`validateFoundationWorkerOutput({task: ${task}, binding, renderBinding, output})`), `${name} 未正确校验 ${task}`);
+  }
   assert.match(appSource, /createFoundationWorkerBinding\(\{[\s\S]*?getCoreSnapshot\(\)/u, "正式 Worker binding factory 未读取 revision owner 的 topology revision");
   assert.match(appSource, /createCommittedFoundationWorkerBinding\(binding, state\.mapRevision\.getCoreSnapshot\(\)\)/u, "正式 commit 后未从 revision owner 创建 renderer install binding");
   assert.doesNotMatch(appSource, /committedBinding = \{\.\.\.(?:binding|output\.binding), mapRevision:/u, "正式 commit 仍在手工预测单轴 revision");

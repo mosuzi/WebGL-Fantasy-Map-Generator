@@ -14,6 +14,7 @@ const regenerationWorkerPath = resolve(root, "app/webgl-generator/src/runtime/re
 const appSource = readFileSync(appPath, "utf8");
 const workerSource = readFileSync(workerPath, "utf8");
 const regenerationWorkerSource = readFileSync(regenerationWorkerPath, "utf8");
+const bundleSource = readFileSync(resolve(root, "app/webgl-generator/src/runtime/regeneration-constraint-bundle.js"), "utf8");
 
 const evidence = validateSources(appSource, workerSource, regenerationWorkerSource);
 
@@ -50,13 +51,31 @@ assert.throws(
   "standalone string must not replace the real lockedStates read"
 );
 
+const workerWithSkip = replaceExactlyOnce(workerSource,
+  "    const result = lockSession.regenerate(kind);",
+  "    if (constraintBundle.isDomainFullyLocked(domain)) continue;\n    const result = lockSession.regenerate(kind);"
+);
+assert.throws(() => validateSources(appSource, workerWithSkip, regenerationWorkerSource), /height must not skip fully locked domains/);
+
+const workerWithPreservedInput = replaceExactlyOnce(regenerationWorkerSource,
+  "kind, {...scope, constraintBundle: session.generation}, bundle, militaryBefore",
+  "kind, {...scope, constraintBundle: bundle}, bundle, militaryBefore"
+);
+assert.throws(() => validateSources(appSource, workerSource, workerWithPreservedInput), /regeneration batch/);
+
+const sessionWithoutRestore = replaceExactlyOnce(bundleSource,
+  "preserved.restore(map, {domains, rebuiltRoutes:", "preserved.assertDomain(map, {domains, rebuiltRoutes:"
+);
+assert.throws(() => validateSources(appSource, workerSource, regenerationWorkerSource, sessionWithoutRestore), /merge session/);
+
 console.log("webgl generator regeneration lock height/state regression passed", {
   ...evidence,
-  negativeCases: 3,
+  negativeCases: 6,
   browserRuns: 0
 });
 
-function validateSources(currentAppSource, currentWorkerSource, currentRegenerationWorkerSource) {
+function validateSources(currentAppSource, currentWorkerSource, currentRegenerationWorkerSource, currentBundleSource = bundleSource) {
+  const bundleAst = parseModule(currentBundleSource);
   const appAst = parseModule(currentAppSource);
   const workerAst = parseModule(currentWorkerSource);
   const regenerationWorkerAst = parseModule(currentRegenerationWorkerSource);
@@ -90,31 +109,41 @@ function validateSources(currentAppSource, currentWorkerSource, currentRegenerat
   );
 
   const heightWorker = functionTokens(currentWorkerSource, workerAst, "runHeightDerivedWorkerTask");
-  const workerCapture = [
-    "const", "constraintBundle", "=", "captureRegenerationConstraintBundle", "(", "map", ",", "{", "closure", ":", "[",
-    '"world"', "]", "}", ")", ";"
-  ];
-  const domainLookup = ["DOMAIN_BY_KIND", "[", "kind", "]"];
-  const beforeAssertion = ["constraintBundle", ".", "assertDomain", "(", "map", ",", "domain", ",", '"before"', ")"];
-  const fullyLockedCheck = ["constraintBundle", ".", "isDomainFullyLocked", "(", "domain", ")"];
-  const actualRegeneration = [
-    "regenerateMapAttributeForWorker", "(", "map", ",", "kind", ",", "{",
-    "scope", ":", '"all"', ",", "constraintBundle", "}", ")"
-  ];
-  assertSequenceCount(heightWorker, workerCapture, 1, "worker bundle capture");
-  assertSequenceCount(heightWorker, domainLookup, 1, "worker domain mapping read");
-  assertSequenceCount(heightWorker, beforeAssertion, 1, "worker before assertion");
-  assertSequenceCount(heightWorker, fullyLockedCheck, 1, "worker fully locked check");
-  assertSequenceCount(heightWorker, actualRegeneration, 1, "worker constrained regeneration call");
-  assertSequenceCount(
-    heightWorker,
-    ["constraintBundle", ".", "assertDomain", "(", "map", ",", '"world"', ",", '"after"', ")"],
-    1,
-    "worker final world assertion"
-  );
-  assertBefore(heightWorker, domainLookup, beforeAssertion, "worker domain mapping must precede validation");
-  assertBefore(heightWorker, beforeAssertion, fullyLockedCheck, "worker validation must precede locked skip");
-  assertBefore(heightWorker, fullyLockedCheck, actualRegeneration, "worker locked skip must precede writes");
+  const batch = functionTokens(currentRegenerationWorkerSource, regenerationWorkerAst, "createRegenerationWorkerBatch");
+  const session = functionTokens(currentBundleSource, bundleAst, "createRegenerationPostMergeSession");
+  // 第 365 项后，全部显式锁也要参与重建。只在整批结束时接回原件。
+  assertSequenceCount(heightWorker, ["isDomainFullyLocked"], 0, "height must not skip fully locked domains");
+  assertSequenceCount(batch, ["isDomainFullyLocked"], 0, "batch must not skip fully locked domains");
+  assertOrderedCalls(heightWorker, [
+    'const lockSession = createRegenerationWorkerBatch(map, kinds);',
+    'const constraintBundle = lockSession.generation;',
+    'const domain = DOMAIN_BY_KIND[kind] || kind;',
+    'constraintBundle.assertDomain(map, domain, "before");',
+    'const result = lockSession.regenerate(kind);',
+    'constraintBundle.assertDomain(map, domain, "after");',
+    'constraintBundle.assertDomain(map, "world", "after");',
+    'lockSession.commit("height-derived-after");',
+    'const aggregate = buildAggregate(scope, steps);'
+  ], "height worker");
+  assertSequenceCount(heightWorker, ["finally", "{", "lockSession", ".", "close", "(", ")", ";", "}"], 1, "height releases locks on failure");
+  const capture = 'const bundle = captureRegenerationConstraintBundle(map, {closure: ["world"]});';
+  assertOrderedCalls(batch, [
+    capture,
+    'const session = createRegenerationPostMergeSession(map, {closure: ["world"]}, bundle);',
+    'const result = regenerateMapAttribute(map, kind, {...scope, constraintBundle: session.generation}, bundle, militaryBefore);',
+    'session.commit(phase, domains);',
+    'for (const finalize of pending) finalize();',
+    'bundle.assertDomain(map, "world", phase);'
+  ], "regeneration batch");
+  assertSequenceCount(batch, ["generation", ":", "session", ".", "generation", ",", "close", ":", "session", ".", "close"], 1, "batch exposes generation and cleanup");
+  assertOrderedCalls(session, [
+    'const restoreLockStore = hideRegenerationLocks(map);',
+    'preserved.hide(map);',
+    'const generation = captureRegenerationConstraintBundle(map, options);',
+    'preserved.restore(map, {domains, rebuiltRoutes: Boolean(map.settlements?.routes && map.settlements.routes !== routesBefore)});',
+    'preserved.assertDomain(map, "world", phase);',
+    'restoreLockStore();'
+  ], "merge session");
   assertDomainMapping(workerAst);
 
   const stateTransaction = functionTokens(currentAppSource, appAst, "regenerateMapAttributeViaApi");
@@ -160,7 +189,7 @@ function validateSources(currentAppSource, currentWorkerSource, currentRegenerat
   return {
     height: {
       mainBundleCaptures: countSequence(heightEntry, mainCapture),
-      workerBundleCaptures: countSequence(heightWorker, workerCapture),
+      workerBundleCaptures: countSequence(batch, statementTokens(capture)),
       domains: 8,
       finalClosure: "world"
     },
@@ -228,6 +257,20 @@ function findNode(rootNode, predicate) {
     }
   }
   return null;
+}
+
+function statementTokens(source) {
+  return parseModule(source).tokens.filter(token => token.type.label !== "eof").map(token => source.slice(token.start, token.end));
+}
+
+function assertOrderedCalls(tokens, statements, label) {
+  let previous;
+  for (const statement of statements) {
+    const expected = statementTokens(statement);
+    assertSequenceCount(tokens, expected, 1, label);
+    if (previous) assertBefore(tokens, previous, expected, `${label} order before ${statement}`);
+    previous = expected;
+  }
 }
 
 function assertSequenceCount(tokens, expected, count, label) {

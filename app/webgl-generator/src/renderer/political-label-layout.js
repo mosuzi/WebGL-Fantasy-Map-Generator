@@ -469,6 +469,13 @@ for (let x = -5; x <= 5; x += 2) {
   }
 }
 
+export function provinceCandidateReach(item) {
+  const style = item?.resolvedStyle;
+  const fontSize = positive(style?.fontSize, 18);
+  return fontSize * 4 + labelDecorationSize(style)
+    + String(item?.text || "").length * (fontSize + Math.max(1, finite(style?.letterSpacing)));
+}
+
 export function resolvePoliticalLabelPlacement({item, screen, obstacles = [], peers = [], provinceSites = null, order = 0, viewport, padding = 0, locked = false, anchorAllowed = null, provinceAnchorRank = null, preferredCandidateIndex = null, retainPreferred = false} = {}) {
   const targetKind = item?.targetKind === "state" ? "state" : "province";
   const fontSize = positive(item?.resolvedStyle?.fontSize, targetKind === "state" ? 30 : 18);
@@ -478,9 +485,7 @@ export function resolvePoliticalLabelPlacement({item, screen, obstacles = [], pe
   const vertical = autoProvince && !rotation && /^[\p{Script=Han}]+$/u.test(item?.text);
   let reserved = [];
   if (autoProvince) {
-    const style = item?.resolvedStyle;
-    const reach = fontSize * 4 + labelDecorationSize(style)
-      + String(item?.text || "").length * (fontSize + Math.max(1, finite(style?.letterSpacing)));
+    const reach = provinceCandidateReach(item);
     if (viewport && screen && !retainPreferred && (screen.x + reach < viewport.left || screen.y + reach < viewport.top
       || screen.x - reach > viewport.right || screen.y - reach > viewport.bottom)) {
       return fallbackPlacement(item, screen, targetKind, rotation);
