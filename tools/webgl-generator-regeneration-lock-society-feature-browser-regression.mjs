@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import {installRegenerationChecks} from "./webgl-generator-regeneration-lock-browser-checks.mjs";
 import {createReadStream, existsSync, statSync} from "node:fs";
 import {createServer} from "node:http";
 import {createRequire} from "node:module";
@@ -24,6 +25,7 @@ try {
   browser = await playwright.chromium.launch({headless: true, channel: "chrome"});
   context = await browser.newContext({viewport: {width: 1280, height: 820}, deviceScaleFactor: 1});
   await context.addInitScript(() => localStorage.clear());
+  await context.addInitScript(installRegenerationChecks);
   const page = await context.newPage();
   page.setDefaultTimeout(timeoutMs);
   const consoleErrors = [];
@@ -56,7 +58,7 @@ try {
     const lockedCultureBefore = socialEnvelope("culture", lockedCulture.i);
     const lockedReligionBefore = socialEnvelope("religion", lockedReligion.i);
     const cultureNoopBefore = transactionSnapshot("cultures");
-    const cultureNoop = unwrap(api.edit.cultures.applyExpansion(lockedCulture.i, {
+    const cultureNoop = unwrap(await api.edit.cultures.applyExpansion(lockedCulture.i, {
       mode: "reexpand",
       expansionism: 10,
       includeReligions: true,
@@ -69,7 +71,7 @@ try {
     const cultureOwnershipBefore = Array.from(app.map.pack.cells.culture);
     const religionOwnershipBefore = Array.from(app.map.pack.cells.religion);
     const cultureTxBefore = transactionSnapshot("cultures");
-    unwrap(api.edit.cultures.applyExpansion(targetCulture.i, {
+    const cultureResult = unwrap(await api.edit.cultures.applyExpansion(targetCulture.i, {
       mode: "reexpand",
       expansionism: 10,
       includeReligions: true,
@@ -84,6 +86,7 @@ try {
       throw new Error("文化联动没有改变未锁宗教归属");
     }
     assertSingleTransaction(cultureTxBefore, transactionSnapshot("cultures"), "文化重扩", {salt: false});
+    await assertExpansion("culture", cultureTxBefore, cultureResult, true);
 
     const religionBeforeReexpand = Array.from(app.map.pack.cells.religion);
     const currentTargetReligion = app.map.society.religions[targetReligion.i];
@@ -91,7 +94,7 @@ try {
     const nextExpansionism = Number(currentTargetReligion.expansionism) >= 5 ? 0.1 : 10;
     app.editHistory.clear();
     const religionTxBefore = transactionSnapshot("religions");
-    unwrap(api.edit.religions.applyExpansion(targetReligion.i, {
+    const religionResult = unwrap(await api.edit.religions.applyExpansion(targetReligion.i, {
       mode: "reexpand",
       expansion: nextExpansion,
       expansionism: nextExpansionism,
@@ -102,6 +105,7 @@ try {
       throw new Error("宗教重扩没有改变未锁归属");
     }
     assertSingleTransaction(religionTxBefore, transactionSnapshot("religions"), "宗教重扩", {salt: false});
+    await assertExpansion("religion", religionTxBefore, religionResult);
     result.culture = {locked: lockedCulture.i, target: targetCulture.i, noop: true};
 
     await newMap("lock-religion-full");
@@ -125,14 +129,16 @@ try {
       throw new Error("宗教全量重生成没有改变未锁对象");
     }
     assertSingleTransaction(fullReligionTxBefore, transactionSnapshot("religions"), "宗教全量");
+    assertSocialOwnership("religion");
 
     unwrap(api.regenerationLocks.setMany(activeSocial("religion").map(item => ({kind: "religion", id: item.i})), true), "lock all religions");
     app.editHistory.clear();
-    const allReligionBefore = transactionSnapshot("religions");
-    const allReligionNoop = unwrap(await api.generate.regenerate("religions", {confirm: true}), "all religion noop");
-    const allReligionAfter = transactionSnapshot("religions");
-    if (allReligionNoop.executed !== false) throw new Error("全锁宗教没有返回 no-op");
-    assertSameTransaction(allReligionBefore, allReligionAfter, "全锁宗教 no-op");
+    const ids = activeSocial("religion").map(r => r.i);
+    await window.checkRegeneration("religions", () => ids.map(id => socialEnvelope("religion", id)), () => {
+      const {pack, grid, society} = app.map;
+      return [society, pack.religions, pack.cells.religion, grid.cells.religion, pack.burgs];
+    });
+    assertSocialOwnership("religion");
     result.religion = {locked: fullLockedReligion.i, reexpandTarget: targetReligion.i, allLocked: activeSocial("religion").length};
 
     await newMap("lock-feature-formal");
@@ -152,6 +158,7 @@ try {
     const victimCell = victim?.cells?.find(cell => cell !== victim.firstCell);
     if (!victim || !wrong || !Number.isInteger(victimCell)) throw new Error("固定图缺少未锁 Feature 扰动样本");
     app.map.grid.cells.f[victimCell] = wrong.i;
+    app.workerTaskCoordinator.invalidateSession("fixture-unlocked-feature-assignment");
     const corrupted = Number(app.map.grid.cells.f[victimCell]);
     const featureTxBefore = transactionSnapshot("features");
     const featureResult = unwrap(await api.generate.regenerate("features", {confirm: true}), "feature regenerate");
@@ -163,11 +170,12 @@ try {
 
     unwrap(api.regenerationLocks.setMany(activeFeatures().map(feature => ({kind: "feature", id: feature.i})), true), "lock all features");
     app.editHistory.clear();
-    const allFeatureBefore = transactionSnapshot("features");
-    const allFeatureNoop = unwrap(await api.generate.regenerate("features", {confirm: true}), "all feature noop");
-    const allFeatureAfter = transactionSnapshot("features");
-    if (allFeatureNoop.executed !== false) throw new Error("全锁 Feature 没有返回 no-op");
-    assertSameTransaction(allFeatureBefore, allFeatureAfter, "全锁 Feature no-op");
+    const featureIds = activeFeatures().map(f => f.i);
+    const features = () => {
+      const {pack, grid, features} = app.map;
+      return [features, pack.features, grid.cells.f, pack.cells.f, grid.cells.h, pack.cells.h, pack.cells.type, pack.cells.haven, pack.cells.harbor];
+    };
+    await window.checkRegeneration("features", () => featureIds.map(featureEnvelope), features);
     result.feature = {lake: lake.i, island: island.i, allLocked: activeFeatures().length};
 
     await newMap("lock-feature-conflict");
@@ -181,14 +189,8 @@ try {
       if (Number(app.map.pack.cells.g[packCell]) === conflictGridCell) app.map.pack.cells.h[packCell] = 20;
     }
     app.editHistory.clear();
-    const conflictBefore = transactionSnapshot("features");
-    const failed = await api.generate.regenerate("features", {confirm: true});
-    if (failed?.ok !== false || failed?.error?.code !== "regeneration_lock_conflict") {
-      throw new Error(`Feature 冲突没有稳定拒绝：${JSON.stringify(failed)}`);
-    }
-    const conflictAfter = transactionSnapshot("features");
-    assertSameTransaction(conflictBefore, conflictAfter, "Feature 冲突回滚");
-    result.conflict = {code: failed.error.code, salt: conflictAfter.salt, revision: conflictAfter.revision.mapRevision};
+    app.workerTaskCoordinator.invalidateSession("fixture-conflicting-feature-height");
+    result.conflict = await window.checkRegeneration("features", () => featureEnvelope(conflictLake.i), features);
     return result;
 
     async function newMap(seed) {
@@ -217,6 +219,43 @@ try {
         }
       }
       return count;
+    }
+    async function assertExpansion(kind, before, result, linked = false) {
+      const old = JSON.parse(before.map);
+      const changes = (layer, field) => Array.from(app.map[layer].cells[field]).filter((v, i) => v !== old[layer].cells[field][i]).length;
+      if (changes("pack", kind) !== result.changedPackCells || changes("grid", kind) !== result.changedGridCells
+        || result.linkedReligionPackCells !== (linked ? changes("pack", "religion") : 0)) throw Error(kind + " 扩张计数与最终落图不符");
+      assertSocialOwnership("culture");
+      assertSocialOwnership("religion");
+      const after = JSON.stringify(app.map);
+      unwrap(await api.history.undo(), kind + " 扩张撤销");
+      if (JSON.stringify(app.map) !== before.map) throw Error(kind + " 扩张撤销不完整");
+      unwrap(await api.history.redo(), kind + " 扩张重做");
+      if (JSON.stringify(app.map) !== after) throw Error(kind + " 扩张重做不完整");
+    }
+    function assertSocialOwnership(kind) {
+      const {pack, grid, society, settlements} = app.map;
+      const plural = kind + "s", counts = new Map();
+      for (const id of pack.cells[kind]) counts.set(id, (counts.get(id) || 0) + 1);
+      const rows = activeSocial(kind);
+      if (society.metadata[plural] !== rows.length) throw Error(kind + " 归还锁后数量不符");
+      for (const members of [pack.cells[kind], grid.cells[kind]]) {
+        if (members.some(id => id && !society[plural][id]?.i)) throw Error(kind + " 两层归属包含无效编号");
+      }
+      for (const r of rows) {
+        if (r.cells !== (counts.get(r.i) || 0)) throw Error(kind + " 覆盖统计错误 #" + r.i);
+        if (r.parent && !society[plural][r.parent]?.children?.includes(r.i)) throw Error(kind + " 传承不一致 #" + r.i);
+        assertDeepEqual(pack[plural][r.i], r, kind + " 镜像 #" + r.i);
+      }
+      for (const c of settlements.cities) {
+        if (!c || c.removed) continue;
+        const owner = pack.cells[kind][c.packCell];
+        if (c[kind] !== owner || pack.burgs[c.burgId][kind] !== owner) throw Error(kind + " 城镇与所在格不符 #" + c.id);
+      }
+      for (const state of pack.states.filter(s => s?.i && !s.removed)) {
+        const center = pack.burgs[state.capital]?.cell ?? state.center;
+        if (state[kind] !== pack.cells[kind][center]) throw Error(kind + " 国家未随首都更新 #" + state.i);
+      }
     }
     function socialEnvelope(kind, id) {
       const plural = kind === "culture" ? "cultures" : "religions";

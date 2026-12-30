@@ -41,15 +41,20 @@ const bodies = new Map([
   ["target-google.json", Buffer.from(targetText)],
   ["bad-json.json", Buffer.from("{not-json")],
   ["bad-gzip.webfmg", Buffer.from("not-a-gzip")],
+  ["truncated.webfmg", gzipSync(Buffer.from(targetText)).subarray(0, 80)],
   ["future.json", Buffer.from(JSON.stringify(futureDocument))],
   ["renderer-fail.json", Buffer.from(targetText)],
   ["late-fail.json", Buffer.from(targetText)]
 ]);
-const dropboxNames = ["target-octet.webfmg", "slow.webfmg", "legacy.gz", "bad-json.json", "bad-gzip.webfmg", "future.json", "renderer-fail.json", "late-fail.json"];
+const longName = "山海地图-" + "trade-routes-".repeat(6) + "十万格.webfmg";
+bodies.set(longName, bodies.get("target-octet.webfmg"));
+const dropboxNames = [longName, "target-octet.webfmg", "slow.webfmg", "legacy.gz", "bad-json.json", "bad-gzip.webfmg", "truncated.webfmg", "future.json", "renderer-fail.json", "late-fail.json"];
 const googleNames = ["target-google.json", "google-legacy.gz"];
 const downloadCounts = new Map([...bodies.keys()].map(name => [name, 0]));
 let releaseSlowDownload = null;
 let slowDownloadGate = Promise.resolve();
+let releaseBadJsonDownload;
+const badJsonDownloadGate = new Promise(resolveGate => { releaseBadJsonDownload = resolveGate; });
 let releaseRendererFailureDownload = null;
 let rendererFailureDownloadGate = Promise.resolve();
 let releaseLateFailureDownload = null;
@@ -129,7 +134,7 @@ try {
   await assertImported(page, {name: "slow.webfmg", type: "application/gzip", historyCleared: true});
 
   const healthOutcomes = [];
-  for (const name of ["bad-json.json", "bad-gzip.webfmg", "future.json", "renderer-fail.json", "late-fail.json"]) {
+  for (const name of ["bad-json.json", "bad-gzip.webfmg", "truncated.webfmg", "future.json", "renderer-fail.json", "late-fail.json"]) {
     await page.evaluate(() => window.webglGeneratorApi.units.apply({distanceUnit: "km-cn", numberAbbreviation: "wan", mapScaleKmPerCm: 100}));
     await page.evaluate(() => window.webglGeneratorApi.layers.setTheme("ancient"));
     await prepareHistory(page);
@@ -150,8 +155,15 @@ try {
       assert.equal(before.units.distanceUnit, "km-cn", `${name} 夹具没有建立与目标文档不同的单位`);
       if (name === "renderer-fail.json") releaseRendererFailureDownload();
       else releaseLateFailureDownload();
+    } else if (name === "bad-json.json") {
+      // 工具生效时云盘操作会被禁用。先发起实际下载，在读取响应前建立需要保留的未提交笔画。
+      await selectRemoteFile(page, name);
+      await importSelected(page);
+      await page.waitForFunction(() => document.querySelector(".cloud-storage-panel")?.getAttribute("aria-busy") === "true");
+      await installBadJsonCanvasModeAudit(page);
+      before = await captureRuntimeState(page);
+      releaseBadJsonDownload();
     } else {
-      if (name === "bad-json.json") await installBadJsonCanvasModeAudit(page);
       before = await captureRuntimeState(page);
       await selectRemoteFile(page, name);
       await importSelected(page);
@@ -160,6 +172,13 @@ try {
     assert.deepEqual(await captureRuntimeState(page), before, `${name} 失败后没有完整回滚运行时状态`);
     if (name === "bad-json.json") await assertAndClearBadJsonCanvasModeAudit(page);
     healthOutcomes.push(await assertExpectedHealthOutcome(page, name, previousHealthOutcome));
+    if (name === "renderer-fail.json") {
+      assert.equal(await page.evaluate(() => window.__cloudRendererFailureHits), 1);
+      await page.evaluate(async () => {
+        window.__webglGeneratorApp.canvasToolModes.reset("cloud-import-next-case");
+        await window.webglGeneratorApi.selection.stopEditing();
+      });
+    }
   }
 
   await page.evaluate(async () => {
@@ -178,6 +197,7 @@ try {
     await page.waitForTimeout(120);
     const metrics = await measureLayout(page);
     assert.equal(metrics.documentOverflow, 0, `${viewport.width}px document 横向溢出`);
+    assert.deepEqual(metrics.clippedRows, [], `${viewport.width}px 云盘状态、文件名或时间被裁切`);
     assert.equal(metrics.contentOverflow, 0, `${viewport.width}px 云端面板正文横向溢出`);
     assert.ok(metrics.panel.right > metrics.panel.left && metrics.panel.bottom > metrics.panel.top, `${viewport.width}px 云端面板不可见`);
     assert.ok(metrics.panel.left >= 0 && metrics.panel.right <= viewport.width + 1, `${viewport.width}px 云端面板横向越界`);
@@ -212,7 +232,7 @@ try {
     ok: true,
     imports: await page.evaluate(() => window.__cloudImportAudit),
     downloads: Object.fromEntries(downloadCounts),
-    rollbackFailures: ["bad-json.json", "bad-gzip.webfmg", "future.json", "renderer-fail.json", "late-fail.json"],
+    rollbackFailures: ["bad-json.json", "bad-gzip.webfmg", "truncated.webfmg", "future.json", "renderer-fail.json", "late-fail.json"],
     healthOutcomes,
     expectedConsoleErrors: expectedConsoleErrors.length,
     unexpectedConsoleErrors: unexpectedConsoleErrors.length,
@@ -243,6 +263,7 @@ async function installMockTransport(context) {
     const name = path.replace(/^\//, "");
     downloadCounts.set(name, (downloadCounts.get(name) || 0) + 1);
     if (name === "slow.webfmg") await slowDownloadGate;
+    if (name === "bad-json.json") await badJsonDownloadGate;
     if (name === "renderer-fail.json") await rendererFailureDownloadGate;
     if (name === "late-fail.json") await lateFailureDownloadGate;
     return route.fulfill({status: 200, contentType: "application/octet-stream", body: bodies.get(name)});
@@ -286,10 +307,12 @@ async function openCloudImport(page) {
 }
 
 async function focusCloudImportEntry(page) {
+  for (const id of ["object-details", "cloud-storage-panel"]) {
+    const overlay = page.locator(`.floating-panel[data-panel-id="${id}"]:visible`);
+    if (await overlay.count()) await overlay.locator(".floating-panel-close").click();
+  }
   const heading = page.getByRole("heading", {name: "控制面板", exact: true});
   if (!await heading.isVisible().catch(() => false)) {
-    const cloudPanel = page.locator('.floating-panel[data-panel-id="cloud-storage-panel"]');
-    if (await cloudPanel.isVisible().catch(() => false)) await cloudPanel.locator(".floating-panel-close").click();
     await page.getByRole("button", {name: "控制面板", exact: true}).click();
   }
   await heading.waitFor();
@@ -408,9 +431,10 @@ async function createNonDefaultEditingState(page) {
 async function injectRendererFailure(page) {
   await page.evaluate(() => {
     const renderer = window.__webglGeneratorApp.renderer;
-    const original = renderer.loadMapAsync.bind(renderer);
-    renderer.loadMapAsync = async (...args) => {
-      renderer.loadMapAsync = original;
+    const original = renderer.completePreparedMapLoadAsync;
+    renderer.completePreparedMapLoadAsync = async () => {
+      renderer.completePreparedMapLoadAsync = original;
+      window.__cloudRendererFailureHits = (window.__cloudRendererFailureHits || 0) + 1;
       throw new Error("fixture renderer failure");
     };
   });
@@ -477,7 +501,14 @@ async function assertExpectedHealthOutcome(page, name, previousSignature) {
   assert.ok(outcome, `${name} 没有产生 operation health 结果`);
   const signature = `${outcome.at}|${outcome.pageTimeMs}|${outcome.type}|${outcome.detail?.operationId || ""}`;
   assert.notEqual(signature, previousSignature, `${name} 没有产生新的 operation health 结果`);
-  const expectedFailure = name === "bad-gzip.webfmg" || name === "renderer-fail.json" || name === "late-fail.json";
+  const expectedFailure = name === "truncated.webfmg" || name === "renderer-fail.json" || name === "late-fail.json";
+  assert.equal(outcome.detail?.code, expectedFailure ? "operation_failed" : "operation_invalid_input", `${name} 错误码不符`);
+  if (name === "truncated.webfmg") {
+    assert.match(outcome.detail.message, /压缩地图读取失败/);
+    const error = await page.locator(".cloud-storage-error").textContent();
+    assert.match(error, /压缩地图读取失败/);
+    assert.doesNotMatch(error, /Failed to fetch/);
+  }
   assert.equal(outcome.type, expectedFailure ? "operation-failed" : "operation-rejected", `${name} health 分类错误`);
   assert.equal(outcome.severity, expectedFailure ? "error" : "info", `${name} health severity 错误`);
   return {name, type: outcome.type, severity: outcome.severity, code: outcome.detail?.code || ""};
@@ -490,6 +521,14 @@ async function measureLayout(page) {
     const rect = panel.getBoundingClientRect();
     return {
       panel: {left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom},
+      clippedRows: [...content.querySelectorAll(".cloud-storage-file, .cloud-storage-connection")].filter(row => {
+        const r = row.getBoundingClientRect();
+        return row.scrollHeight > row.clientHeight + 1 || [...row.children].some(child => {
+          const rect = child.getBoundingClientRect();
+          return rect.left < r.left - 1 || rect.right > r.right + 1 || rect.bottom > r.bottom + 1 ||
+            child.matches(".cloud-storage-connection > span") && rect.height > 1.5 * parseFloat(getComputedStyle(child).lineHeight);
+        });
+      }).map(row => row.textContent.trim()),
       documentOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       contentOverflow: content.scrollWidth - content.clientWidth,
       actionOrder: [...content.querySelectorAll(".cloud-storage-selected-actions button")].map(button => button.textContent.trim()),

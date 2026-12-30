@@ -56,7 +56,7 @@ export async function checkSmoothPaint(browser, port, save) {
   }
 }
 
-function prepareCoast(kind) {
+async function prepareCoast(kind) {
   const app = window.__webglGeneratorApp;
   const {renderer: r, map} = app;
   const mode = kind === "state" ? "states" : "provinces";
@@ -64,7 +64,8 @@ function prepareCoast(kind) {
   if (kind === "state") panel.open(map, app.editHistory.getStats());
   else panel.open(map, app.selection, app.editHistory.getStats());
   window.__webglGeneratorDebug?.collapse?.();
-  r.setColorMode(mode);
+  const view = await window.webglGeneratorApi.layers.setViewMode(mode);
+  if (!view.ok || r.colorMode !== mode) throw new Error(view.error?.message || "未切换涂色底图");
   r.setLayersVisible(Object.keys(r.layerVisibility).filter(k => r.layerVisibility[k]).map(k => [k, false]));
   const cells = map.grid.cells;
   const palette = r.cellAttributeStore.snapshot.palettes[mode];
@@ -115,6 +116,65 @@ function prepareCoast(kind) {
         Math.floor((rect.bottom - y) * canvas.height / rect.height) - side / 2, side, side, gl.RGBA, gl.UNSIGNED_BYTE, data);
       return data;
     };
+    // 同一镜头下，归属编辑不改变海陆。用原画面的深度样本独立测覆盖率，避免把抗锯齿陆地当成海水。
+    const program = gl.createProgram();
+    const previous = gl.getParameter(gl.CURRENT_PROGRAM);
+    const clear = gl.getParameter(gl.COLOR_CLEAR_VALUE);
+    const depth = gl.getParameter(gl.DEPTH_FUNC);
+    const enabled = gl.isEnabled(gl.DEPTH_TEST);
+    const blend = gl.isEnabled(gl.BLEND);
+    const vao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+    for (const [type, source] of [
+      [gl.VERTEX_SHADER, "void main(){gl_Position=vec4(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.,0.,1.);}"],
+      [gl.FRAGMENT_SHADER, "precision highp float; out vec4 frag; void main(){frag=vec4(1.);}"]
+    ]) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, "#version 300 es\n" + source);
+      gl.compileShader(shader);
+      gl.attachShader(program, shader);
+      gl.deleteShader(shader);
+    }
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+    try {
+      gl.useProgram(program);
+      gl.bindVertexArray(null);
+      gl.disable(gl.BLEND);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.GREATER);
+      gl.clearColor(0, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      const coverage = window.readPaintPixels();
+      window.checkOcean = (plain, painted, report) => {
+        let land = -1;
+        for (let i = 0; i < plain.length; i += 4) {
+          if (coverage[i] === 255 && sample.rgb.every((v, k) => Math.abs(v - plain[i + k]) <= 1)) { land = i; break; }
+        }
+        if (land < 0) throw new Error("没有纯陆地对照像素");
+        report.mixed = 0;
+        for (let i = 0; i < plain.length; i += 4) {
+          const delta = k => painted[i + k] - plain[i + k];
+          if (!coverage[i]) {
+            report.ocean++;
+            if ([0, 1, 2].some(k => delta(k) !== 0)) report.spilled++;
+          } else if (plain[i + 2] > plain[i] + 50 && plain[i + 1] > plain[i] + 20 && [0, 1, 2].some(k => Math.abs(delta(k)) > 2)) {
+            const fraction = coverage[i] / 255;
+            if (fraction === 1 || [0, 1, 2].some(k => Math.abs(delta(k) - fraction * (painted[land + k] - plain[land + k])) > 2)) report.spilled++;
+            else report.mixed++;
+          }
+        }
+      };
+    } finally {
+      gl.useProgram(previous);
+      gl.deleteProgram(program);
+      gl.bindVertexArray(vao);
+      gl.clearColor(...clear);
+      gl.depthFunc(depth);
+      if (!enabled) gl.disable(gl.DEPTH_TEST);
+      if (blend) gl.enable(gl.BLEND);
+      r.draw();
+    }
     window.paintSample = sample;
     window.firstPaintPixels = null;
     window.beforePaintPixels = window.readPaintPixels();
@@ -173,13 +233,13 @@ function checkPaintPixels({phase}) {
     const sea = plain[i + 2] > plain[i] + 50 && plain[i + 1] > plain[i] + 20;
     const changed = [0, 1, 2].some(k => Math.abs(plain[i + k] - painted[i + k]) > 2);
     if (owned) { report.land++; if (!changed) report.missed++; }
-    if (sea) { report.ocean++; if (changed) report.spilled++; }
     if (hard) {
       const hardOwned = rgb.every((v, k) => Math.abs(hard[i + k] - v) <= 1);
       if (owned && !hardOwned) report.extended++;
       if (sea && hardOwned) report.receded++;
     }
   }
+  window.checkOcean(plain, painted, report);
   report.glError = r.gl.getError();
   return report;
 }
@@ -211,15 +271,16 @@ async function checkHighlightExport() {
   ctx.drawImage(bitmap, left, top, side, side, 0, 0, side, side);
   bitmap.close();
   const png = ctx.getImageData(0, 0, side, side).data;
-  let highlightedLand = 0, ocean = 0, spilled = 0, pngMismatch = 0;
+  let highlightedLand = 0, pngMismatch = 0;
   for (let pixel = 0; pixel < multi.length / 4; pixel++) {
     const i = pixel * 4, j = ((side - 1 - Math.floor(pixel / side)) * side + pixel % side) * 4;
     const changed = [0, 1, 2].some(k => Math.abs(multi[i + k] - plain[i + k]) > 2);
     if (rgb.every((v, k) => Math.abs(v - plain[i + k]) <= 1) && changed) highlightedLand++;
-    if (plain[i + 2] > plain[i] + 50 && plain[i + 1] > plain[i] + 20) { ocean++; if (changed) spilled++; }
     if ([0, 1, 2].some(k => png[j + k] !== multi[i + k])) pngMismatch++;
   }
   r.clearObjectHighlights();
   r.setSelection({kind, id: target});
-  return {highlightedLand, ocean, spilled, pngMismatch};
+  const report = {highlightedLand, ocean: 0, spilled: 0, pngMismatch};
+  window.checkOcean(plain, multi, report);
+  return report;
 }

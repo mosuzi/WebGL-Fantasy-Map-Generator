@@ -1,5 +1,5 @@
 import {rebuildInheritanceTree, summarizeInheritanceTree} from "../generator/inheritance.js";
-import {reexpandSocietyCultures, reexpandSocietyReligions} from "../generator/society.js";
+import {reexpandSocietyCultures, reexpandSocietyReligions, refreshSocialCoverage} from "../generator/society.js";
 import {objectAffected, systemAffected} from "./edit-command-effects.js";
 import {captureLocalFields, restoreLocalFields} from "./local-edit-fields.js";
 import {OBJECT_KIND} from "./object-kinds.js";
@@ -133,14 +133,18 @@ export function createApplySocialExpansionCommand(request, {label = null} = {}) 
         hideLockedRegenerationSnapshots(context.map, locked.religions);
         if (!targetLocked) applyPatchToStores(context.map, config, inspection.id, inspection.next);
         failAt(initialRequest, "after-parameters");
-        const expansion = inspection.mode === SOCIAL_EXPANSION_MODE.REEXPAND
-          ? applyReexpansion(context.map, inspection, locked)
-          : {changedPackCells: 0, changedGridCells: 0, linkedReligionPackCells: 0};
+        const reexpand = inspection.mode === SOCIAL_EXPANSION_MODE.REEXPAND;
+        if (reexpand) applyReexpansion(context.map, inspection);
         failAt(initialRequest, "after-ownership");
-        appliedAt ??= new Date().toISOString();
-        repairSocialState(context.map, config.kind, inspection.mode, inspection.includeReligions, appliedAt);
         restoreLockedRegenerationSnapshots(context.map, locked.cultures);
         restoreLockedRegenerationSnapshots(context.map, locked.religions);
+        appliedAt ??= new Date().toISOString();
+        repairSocialState(context.map, inspection, appliedAt, locked);
+        const culture = config.kind === "culture";
+        const expansion = reexpand
+          ? measureExpansion(context.map, inspection, culture ? snapshot.packCulture : snapshot.packReligion,
+            culture ? snapshot.gridCulture : snapshot.gridReligion, snapshot.packReligion)
+          : {changedPackCells: 0, changedGridCells: 0, linkedReligionPackCells: 0};
         assertLockedRegenerationSnapshots(context.map, locked.cultures);
         assertLockedRegenerationSnapshots(context.map, locked.religions);
         failAt(initialRequest, "after-references");
@@ -356,28 +360,20 @@ function simulateReexpansion(map, request, patch) {
   hideLockedRegenerationSnapshots(shadow, locked.cultures);
   hideLockedRegenerationSnapshots(shadow, locked.religions);
   if (!targetLocked) applyPatchToStores(shadow, config, request.id, patch);
-  const beforePack = Array.from(map.pack.cells[config.field] || []);
-  const beforeGrid = Array.from(map.grid.cells[config.field] || []);
-  let linkedReligionPackCells = 0;
-  if (request.kind === "culture") {
-    reexpandSocietyCultures(shadow.grid, shadow.pack, shadow.society.cultures, {lockedCultures: []});
-    repairCenters(shadow, config);
-    if (request.includeReligions) {
-      const beforeReligion = Array.from(map.pack.cells.religion || []);
-      reexpandSocietyReligions(shadow.grid, shadow.pack, shadow.society.religions, shadow.settlements, {lockedReligions: []});
-      repairCenters(shadow, socialConfig("religion"));
-      linkedReligionPackCells = countChanged(beforeReligion, shadow.pack.cells.religion);
-    }
-  } else {
-    reexpandSocietyReligions(shadow.grid, shadow.pack, shadow.society.religions, shadow.settlements, {lockedReligions: []});
-    repairCenters(shadow, config);
-  }
+  applyReexpansion(shadow, request);
   restoreLockedRegenerationSnapshots(shadow, locked.cultures);
   restoreLockedRegenerationSnapshots(shadow, locked.religions);
+  return measureExpansion(shadow, request, map.pack.cells[config.field], map.grid.cells[config.field], map.pack.cells.religion);
+}
+
+function measureExpansion(map, {kind, includeReligions}, beforePack, beforeGrid, beforeReligion) {
+  const pack = map.pack.cells[kind], grid = map.grid.cells[kind];
   return {
-    changedPackCells: countChanged(beforePack, shadow.pack.cells[config.field]),
-    changedGridCells: countChanged(beforeGrid, shadow.grid.cells[config.field]),
-    linkedReligionPackCells
+    changedPackCells: countChanged(beforePack, pack),
+    changedGridCells: countChanged(beforeGrid, grid),
+    linkedReligionPackCells: kind === "culture" && includeReligions ? countChanged(beforeReligion, map.pack.cells.religion) : 0,
+    packCells: countPositive(pack),
+    gridCells: countPositive(grid)
   };
 }
 
@@ -417,17 +413,13 @@ function applyPatchToStores(map, config, id, patch) {
   }
 }
 
-function applyReexpansion(map, inspection, locked = captureSocialRegenerationState(map)) {
-  if (inspection.kind === "culture") {
-    const cultureResult = reexpandSocietyCultures(map.grid, map.pack, getPrimaryStore(map, socialConfig("culture")), {lockedCultures: []});
-    let linkedReligionPackCells = 0;
-    if (inspection.includeReligions) {
-      const religionResult = reexpandSocietyReligions(map.grid, map.pack, getPrimaryStore(map, socialConfig("religion")), map.settlements, {lockedReligions: []});
-      linkedReligionPackCells = religionResult.changedPackCells;
-    }
-    return {...cultureResult, linkedReligionPackCells};
+function applyReexpansion(map, {kind, includeReligions}) {
+  if (kind === "culture") {
+    reexpandSocietyCultures(map.grid, map.pack, getPrimaryStore(map, socialConfig("culture")), {lockedCultures: []});
   }
-  return {...reexpandSocietyReligions(map.grid, map.pack, getPrimaryStore(map, socialConfig("religion")), map.settlements, {lockedReligions: []}), linkedReligionPackCells: 0};
+  if (kind === "religion" || includeReligions) {
+    reexpandSocietyReligions(map.grid, map.pack, getPrimaryStore(map, socialConfig("religion")), map.settlements, {lockedReligions: []});
+  }
 }
 
 function captureSocialRegenerationState(map) {
@@ -437,13 +429,15 @@ function captureSocialRegenerationState(map) {
   };
 }
 
-function repairSocialState(map, kind, mode, includeReligions, updatedAt) {
+function repairSocialState(map, {kind, mode, includeReligions}, updatedAt, locked) {
   const reexpanded = mode === SOCIAL_EXPANSION_MODE.REEXPAND;
   const kinds = kind === "culture" && includeReligions ? ["culture", "religion"] : [kind];
   for (const currentKind of kinds) {
     const config = socialConfig(currentKind);
-    repairCenters(map, config);
-    repairTreePreservingOrigins(getPrimaryStore(map, config), []);
+    const fixedIds = new Set(Array.from(locked[config.plural].ids, Number));
+    if (reexpanded && fixedIds.size) refreshSocialCoverage(map, currentKind, fixedIds);
+    repairCenters(map, config, fixedIds);
+    repairTreePreservingOrigins(getPrimaryStore(map, config), fixedIds);
     syncStoreMirrors(map, config);
     syncReferences(map, config);
     refreshMetadata(map, config);
@@ -501,23 +495,13 @@ function compareCenterCandidates(cells, left, right) {
     || left - right;
 }
 
-function repairTreePreservingOrigins(store, fixedObjects = []) {
-  const origins = new Map((store || []).filter(Boolean).map(item => [Number(item.i ?? item.id), clonePlain(item.origins)]));
-  rebuildInheritanceTree(store || []);
-  for (const item of store || []) {
-    if (!item) continue;
-    const saved = origins.get(Number(item.i ?? item.id));
-    if (saved !== undefined) item.origins = saved;
-  }
-  for (const snapshot of fixedObjects) {
-    const id = Number(snapshot?.i ?? snapshot?.id);
-    const item = store?.[id];
-    if (!item) continue;
-    for (const key of ["center", "gridCenter", "parent", "origins", "culture"]) {
-      if (Object.prototype.hasOwnProperty.call(snapshot, key)) item[key] = clonePlain(snapshot[key]);
-      else delete item[key];
-    }
-  }
+function repairTreePreservingOrigins(store, fixedIds = new Set()) {
+  const items = store.map(item => item && fixedIds.has(Number(item.i ?? item.id)) ? {...item} : item);
+  const origins = items.map(item => item && clonePlain(item.origins));
+  rebuildInheritanceTree(items);
+  items.forEach((item, index) => {
+    if (item && origins[index] !== undefined) item.origins = origins[index];
+  });
 }
 
 function syncStoreMirrors(map, config) {

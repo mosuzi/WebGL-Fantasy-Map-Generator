@@ -1,7 +1,7 @@
 import {OBJECT_KIND} from "./object-kinds.js";
 import {objectAffected} from "./edit-command-effects.js";
 import {cloneObjectNote, deleteObjectNote, readObjectNote, restoreObjectNote} from "./object-notes.js";
-import {normalizeZoneContextPatch} from "./zone-context.js";
+import {normalizeZoneContextPatch, zoneTypeLabel} from "./zone-context.js";
 import {EVENT_ZONE_TYPES, NATURAL_ZONE_TYPES, normalizeZonePropertiesPatch, normalizeZoneTypeRecord, zoneCoverageConflicts, zoneTypeModel} from "./zone-types.js";
 
 const ZONE_STYLE_EFFECTS = Object.freeze({
@@ -358,9 +358,6 @@ function normalizeZoneName(value) {
   return typeof value === "string" ? value.trim().replace(/\s+/g, " ").slice(0, 64) : "";
 }
 
-function zoneTypeLabel(type) {
-  return ({Warzone: "战区", Invasion: "入侵区", Rebels: "叛乱区", Proselytism: "传教区", Crusade: "圣战区", Disease: "疫病区", Disaster: "灾害区", Eruption: "喷发区", Avalanche: "雪崩区", Fault: "断层区", Flood: "洪水区", Tsunami: "海啸区", Wilderness: "无人区", Desert: "沙漠", Swamp: "沼泽", DeepForest: "密林", Grassland: "草原", Tundra: "苔原 / 冰原", Highland: "高地 / 山地", Badlands: "荒地", VolcanicLand: "火山地带", Custom: "自定义地区"})[type] || type;
-}
 
 function defaultZonePattern(type) {
   if (["Warzone", "Rebels", "Crusade", "Eruption", "Tsunami"].includes(type)) return "cross";

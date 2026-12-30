@@ -74,7 +74,8 @@ export function placeHomelandLabel({item, screen, scale, sx, sy, sites, banks = 
   const key = [sx, sy, item.x, item.y, item.rotation, item.text, short].join("|");
   let cached = item.homelandLayout;
   if (!cached || cached.key !== key || cached.style !== item.resolvedStyle || cached.outline !== outline || cached.sites !== sites || cached.banks !== banks) {
-    const result = fitHomelandName({item, short, sx, sy, sites: sites ?? [item], banks, outline, fits});
+    const original = fitHomelandName({item, short, sx, sy, sites: sites ?? [item], banks, outline, fits});
+    const result = avoidSeatLabels(original, item, sites, sx, sy, fits);
     cached = item.homelandLayout = {key, style: item.resolvedStyle, outline, sites, banks, result};
   }
   if (!cached.result) return null;
@@ -101,6 +102,77 @@ export function placeHomelandLabel({item, screen, scale, sx, sy, sites, banks = 
   const peerCollides = overlapSummary(glyphs, box, peers, padding).count > 0;
   return {...layout, anchor, box, glyphs, fontSize: size, mapScale: scale, candidateIndex, rootSize: projected.rootSize,
     cityCollides, peerCollides, collides: cityCollides || peerCollides};
+}
+
+// 在固定的全图投影上一次排定。首都优先，省会按中景可见时的占地估计。
+// 优先保留原字形和折行。只有整组字仍在本土内、减少的遮挡足以抵偿偏移时才采用新位置。
+function avoidSeatLabels(result, item, sites, sx, sy, fits) {
+  const seats = item.homelandSeats;
+  if (!result || !seats?.length) return result;
+  const {layout, site, fontSize} = result;
+  const ink = layout.glyphs.filter(g => g.character.trim()).map(g => g.box);
+  const margin = Math.max(2, fontSize * 0.12);
+  const obstacles = seats.map(s => {
+    const scale = s.capital ? 1 : 1.8;
+    const x = (s.x - site.x) * sx, y = (s.y - site.y) * sy;
+    return {left: x - s.width / (2 * scale), right: x + s.width / (2 * scale),
+      top: y - (s.gap + s.height) / scale, bottom: y + 1, capital: s.capital};
+  });
+  const cost = (dx, dy, boxes = ink, capitalsOnly = false) => {
+    let sum = 0;
+    for (const rect of obstacles) for (const b of boxes) {
+      if (capitalsOnly && !rect.capital) continue;
+      const w = Math.min(rect.right, b.right + dx) - Math.max(rect.left, b.left + dx);
+      if (w <= 0) continue;
+      const h = Math.min(rect.bottom, b.bottom + dy) - Math.max(rect.top, b.top + dy);
+      if (h > 0) sum += w * h * (rect.capital ? 6 : 1);
+    }
+    return sum;
+  };
+  const start = cost(0, 0);
+  if (start < 10) return result;
+  let score = start, winner;
+  const sample = (x, y) => {
+    const distance = Math.hypot(x, y);
+    if (distance > fontSize * 3 || distance * 2 >= score) return;
+    const value = cost(x, y) + distance * 2;
+    if (value >= score) return;
+    const candidate = {x: site.x + x / sx, y: site.y + y / sy};
+    if (!ink.every(box => fits(box, margin, candidate))) return;
+    winner = candidate;
+    score = value;
+  };
+  for (const rect of obstacles) {
+    const b = layout.box;
+    if (!boxesOverlap(b, rect, 0)) continue;
+    for (const delta of [0, -1, 1, -2, 2, -4, 4]) {
+      const shift = delta * fontSize / 5;
+      sample(rect.left - b.right - 1, shift);
+      sample(rect.right - b.left + 1, shift);
+      sample(shift, rect.top - b.bottom - 1);
+      sample(shift, rect.bottom - b.top + 1);
+    }
+  }
+  const placed = winner ? {...result, site: winner} : result;
+  // 狭长国名可能只剩首都正上方这一条可用横带。仅在平移无解时试用同字号的完整双行国名。
+  if (layout.lines !== 1 || layout.rotation || !sites?.length || !/^[\p{Script=Han}]{4,}$/u.test(item.text)
+    || layout.glyphs.map(g => g.character).join("") !== item.text
+    || !cost((placed.site.x - site.x) * sx, (placed.site.y - site.y) * sy, ink, true)) return placed;
+  const rows = splitHomelandName(item.text, item.state?.name?.trim() || item.text);
+  if (!rows || rows.some(line => Array.from(line).length < 2)) return placed;
+  const wrapped = homelandLineLayout(rows, item.resolvedStyle, fontSize, 0, true);
+  const boxes = wrapped.glyphs.map(g => g.box);
+  let alternative;
+  for (const candidate of sites) {
+    const x = (candidate.x - site.x) * sx, y = (candidate.y - site.y) * sy;
+    const distance = Math.hypot(x, y);
+    if (distance > fontSize * 3 || cost(x, y, boxes, true)) continue;
+    const value = cost(x, y, boxes) + 2 * (distance + fontSize);
+    if (value >= score || !boxes.every(box => fits(box, margin, candidate))) continue;
+    alternative = {...result, layout: wrapped, site: candidate};
+    score = value;
+  }
+  return alternative || placed;
 }
 
 function scaleBox(box, scale) {
@@ -324,25 +396,123 @@ function bankLabelLayout({name, fontSize, style, sx, sy, rotation, banks, inside
   return null;
 }
 
-export function resolvePoliticalLabelPlacement({item, screen, obstacles = [], peers = [], viewport, padding = 0, locked = false, anchorAllowed = null, preferredCandidateIndex = null, retainPreferred = false} = {}) {
+// 先排的大省名不能独占邻省的落点。只查询附近尚未排版的中心，作为软约束。
+export function provinceLabelSites(items, project) {
+  const sites = [];
+  for (const [order, item] of items.entries()) {
+    if (item.targetKind !== "province" || item.manualPath || !Number(item.resolvedStyle?.opacity ?? 1)) continue;
+    const {x, y} = project(item);
+    const radius = positive(item.resolvedStyle?.fontSize, 18) * 0.8;
+    sites.push({order, x, y, left: x - radius, top: y - radius, right: x + radius, bottom: y + radius});
+  }
+  sites.sort((a, b) => a.x - b.x);
+  return (order, screen, reach) => {
+    let first = 0, end = sites.length;
+    while (first < end) {
+      const mid = (first + end) >>> 1;
+      if (sites[mid].x < screen.x - reach) first = mid + 1;
+      else end = mid;
+    }
+    const nearby = [];
+    for (let i = first; i < sites.length && sites[i].x <= screen.x + reach; i++) {
+      const site = sites[i];
+      if (site.order > order && Math.abs(site.y - screen.y) <= reach) nearby.push(site);
+    }
+    return nearby;
+  };
+}
+
+// 常规排版已经重叠或跑到邻省时，才在原有两字左右的半径内细找空位。
+const localOffsets = [];
+for (let x = -3; x <= 3; x++) {
+  for (let y = -3; y <= 3; y++) {
+    if ((!x && !y) || x * x + y * y > 10) continue;
+    localOffsets.push({x: x * 2 / 3, y: y * 2 / 3});
+  }
+}
+// 初轮仍有遮挡时，交错取相邻候选之间的空隙，搜索半径不变。
+for (let x = -5; x <= 5; x += 2) {
+  for (let y = -5; y <= 5; y += 2) {
+    if (x * x + y * y <= 40) localOffsets.push({x: x / 3, y: y / 3});
+  }
+}
+
+export function resolvePoliticalLabelPlacement({item, screen, obstacles = [], peers = [], provinceSites = null, order = 0, viewport, padding = 0, locked = false, anchorAllowed = null, provinceAnchorRank = null, preferredCandidateIndex = null, retainPreferred = false} = {}) {
   const targetKind = item?.targetKind === "state" ? "state" : "province";
   const fontSize = positive(item?.resolvedStyle?.fontSize, targetKind === "state" ? 30 : 18);
   const rotation = finite(item?.rotation);
   const candidates = politicalCandidateSpecs(fontSize, rotation, locked);
-  const candidateOrder = preferredCandidateOrder(candidates.length, preferredCandidateIndex);
+  const autoProvince = targetKind === "province" && !locked;
+  const vertical = autoProvince && !rotation && /^[\p{Script=Han}]+$/u.test(item?.text);
+  let reserved = [];
+  if (autoProvince) {
+    const style = item?.resolvedStyle;
+    const reach = fontSize * 4 + labelDecorationSize(style)
+      + String(item?.text || "").length * (fontSize + Math.max(1, finite(style?.letterSpacing)));
+    if (viewport && screen && !retainPreferred && (screen.x + reach < viewport.left || screen.y + reach < viewport.top
+      || screen.x - reach > viewport.right || screen.y - reach > viewport.bottom)) {
+      return fallbackPlacement(item, screen, targetKind, rotation);
+    }
+    if (screen) {
+      const nearby = {left: screen.x - reach, right: screen.x + reach, top: screen.y - reach, bottom: screen.y + reach};
+      const close = box => boxesOverlap(nearby, box, padding);
+      if (obstacles.length > 16) obstacles = obstacles.filter(close);
+      if (peers.length > 16) peers = peers.filter(close);
+      if (provinceSites) reserved = provinceSites(order, screen, reach);
+    }
+    for (const dx of [-fontSize, fontSize]) {
+      for (const dy of [-fontSize, fontSize]) candidates.push({x: dx, y: dy, bend: 0});
+    }
+    for (const offset of [-fontSize / 2, fontSize / 2]) {
+      candidates.push({x: offset, y: 0, bend: 0}, {x: 0, y: offset, bend: 0});
+    }
+    if (vertical) {
+      for (const x of [0, -fontSize, fontSize]) candidates.push({x, y: 0, bend: 0, upright: true});
+    }
+  }
+  const layouts = new Map();
+  const count = candidates.length + (autoProvince ? localOffsets.length * (vertical ? 2 : 1) : 0);
+  const candidateOrder = preferredCandidateIndex == null ? null : preferredCandidateOrder(count, preferredCandidateIndex);
   let best = null;
+  let refine = false;
 
-  for (const index of candidateOrder) {
-    const spec = candidates[index];
-    const layout = createPoliticalLabelGlyphLayout(item?.text, item?.resolvedStyle, {targetKind, rotation, bend: spec.bend});
+  for (let cursor = 0; cursor < count; cursor++) {
+    const index = candidateOrder ? candidateOrder[cursor] : cursor;
+    let spec = candidates[index];
+    if (!spec) {
+      if (!refine && !candidateOrder && best) break;
+      const local = index - candidates.length;
+      const offset = localOffsets[vertical ? local >> 1 : local];
+      spec = {x: offset.x * fontSize, y: offset.y * fontSize, bend: 0, upright: vertical && local % 2 === 1};
+    }
+    const key = spec.upright ? "vertical" : spec.bend;
+    if (!layouts.has(key)) layouts.set(key, createPoliticalLabelGlyphLayout(item?.text, item?.resolvedStyle, {
+      targetKind, rotation: spec.upright ? 90 : rotation, upright: spec.upright, bend: spec.bend
+    }));
+    const layout = layouts.get(key);
     const anchor = {x: finite(screen?.x) + spec.x, y: finite(screen?.y) + spec.y};
     if (!locked && typeof anchorAllowed === "function" && !anchorAllowed(anchor)) continue;
-    const glyphs = layout.glyphs.map(glyph => ({...glyph, box: translateBox(glyph.box, anchor.x, anchor.y)}));
     const box = translateBox(layout.box, anchor.x, anchor.y);
-    const obstacleOverlap = overlapSummary(glyphs, box, obstacles, padding);
-    const peerOverlap = overlapSummary(glyphs, box, peers, padding);
+    const limit = autoProvince && best && !retainPreferred ? best.score : Infinity;
+    // 只要已有遮挡超过最佳得分就无需再采样地块或分配整套字形。
+    const obstacleOverlap = overlapSummary(layout.glyphs, box, obstacles, padding, autoProvince, anchor, limit / 4);
+    const cityCost = obstacleOverlap.ink * 4;
+    if (cityCost >= limit) continue;
+    const peerOverlap = overlapSummary(layout.glyphs, box, peers, padding, autoProvince, anchor, (limit - cityCost) / 1.5);
+    const inkCost = cityCost + peerOverlap.ink * 1.5;
+    if (inkCost >= limit) continue;
     const overflow = viewportOverflow(box, viewport, 8);
-    const score = (obstacleOverlap.count + peerOverlap.count) * 1e7 + (obstacleOverlap.area + peerOverlap.area) * 100 + overflow * 1000 + index;
+    const reservedArea = reserved.length ? overlapSummary(layout.glyphs, box, reserved, 0, true, anchor).area : 0;
+    const overlapCost = inkCost + reservedArea * 0.45
+      + (obstacleOverlap.area + peerOverlap.area) * 0.007 + overflow * fontSize
+      + Math.min(index, candidates.length) * 0.1 + Math.hypot(spec.x, spec.y) * 0.2;
+    if (overlapCost >= limit) continue;
+    const glyphs = layout.glyphs.map(glyph => ({...glyph, box: translateBox(glyph.box, anchor.x, anchor.y)}));
+    const location = autoProvince && provinceAnchorRank ? provinceAnchorRank(box, glyphs) : 0;
+    // 省名必须保留。避让无解时优先减少字形实际遮挡，不能只数碰到了几个外框。
+    const score = autoProvince
+      ? location * fontSize ** 2 + overlapCost
+      : (obstacleOverlap.count + peerOverlap.count) * 1e7 + (obstacleOverlap.area + peerOverlap.area) * 100 + overflow * 1000 + index;
     const candidate = {
       anchor,
       glyphs,
@@ -359,8 +529,11 @@ export function resolvePoliticalLabelPlacement({item, screen, obstacles = [], pe
       score
     };
     if (retainPreferred && index === Number(preferredCandidateIndex)) return candidate;
-    if (!candidate.collides && candidate.onScreen) return candidate;
-    if (!best || candidate.score < best.score) best = candidate;
+    if (!candidate.collides && candidate.onScreen && !location && !reservedArea) return candidate;
+    if (!best || candidate.score < best.score) {
+      best = candidate;
+      refine = location >= 0.75 || obstacleOverlap.ink + peerOverlap.ink > 2;
+    }
   }
 
   return best || fallbackPlacement(item, screen, targetKind, rotation);
@@ -463,25 +636,44 @@ function candidateOffset(tangent, normal, along, across, bend) {
   };
 }
 
-function overlapSummary(glyphs, candidateBox, boxes, padding) {
+function overlapSummary(glyphs, candidateBox, boxes, padding, measureInk = false, anchor = null, inkLimit = Infinity) {
+  let ink = 0;
   let count = 0;
   let area = 0;
+  const dx = anchor?.x ?? 0, dy = anchor?.y ?? 0;
   const start = Math.max(0, boxes.length - 900);
   for (let index = start; index < boxes.length; index++) {
     const obstacle = boxes[index];
     if (!boxesOverlap(candidateBox, obstacle, padding)) continue;
     for (const glyph of glyphs) {
       if (!glyph.character.trim()) continue;
-      const overlap = obstacle.parts
-        ? obstacle.parts.reduce((sum, part) => sum + overlapArea(glyph.box, part, padding), 0)
-        : overlapArea(glyph.box, obstacle, padding);
+      const left = glyph.box.left + dx, right = glyph.box.right + dx;
+      const top = glyph.box.top + dy, bottom = glyph.box.bottom + dy;
+      let overlap = 0;
+      let covered = 0;
+      const parts = obstacle.parts;
+      for (let i = 0; i < (parts ? parts.length : 1); i++) {
+        const part = parts ? parts[i] : obstacle;
+        if (right + padding <= part.left || left - padding >= part.right
+          || bottom + padding <= part.top || top - padding >= part.bottom) continue;
+        const width = Math.min(right + padding, part.right) - Math.max(left - padding, part.left);
+        const height = Math.min(bottom + padding, part.bottom) - Math.max(top - padding, part.top);
+        overlap += width * height;
+        if (measureInk && padding) {
+          const w = Math.min(right, part.right) - Math.max(left, part.left);
+          const h = Math.min(bottom, part.bottom) - Math.max(top, part.top);
+          if (w > 0 && h > 0) covered += w * h;
+        }
+      }
       if (overlap <= 0) continue;
       count++;
       area += overlap;
-      break;
+      if (!measureInk) break;
+      ink += padding ? covered : overlap;
+      if (ink > inkLimit) return {count, area, ink};
     }
   }
-  return {count, area};
+  return {count, area, ink};
 }
 
 function viewportOverflow(box, viewport, margin) {
@@ -548,12 +740,6 @@ function translateBox(box, x, y) {
 
 function boxesOverlap(a, b, padding) {
   return a.left - padding < b.right && a.right + padding > b.left && a.top - padding < b.bottom && a.bottom + padding > b.top;
-}
-
-function overlapArea(a, b, padding) {
-  const width = Math.min(a.right + padding, b.right) - Math.max(a.left - padding, b.left);
-  const height = Math.min(a.bottom + padding, b.bottom) - Math.max(a.top - padding, b.top);
-  return width > 0 && height > 0 ? width * height : 0;
 }
 
 function emptyBox() {

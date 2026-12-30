@@ -1,5 +1,5 @@
 import {packCellsForGrid} from "./grid-pack-index.js";
-import {refreshPackFeatures} from "../generator/pack.js";
+import {createPackFeature, defineFeatureGroups, refreshPackFeatures} from "../generator/pack.js";
 import {inspectRelocatedSettlementPort} from "../generator/settlements.js";
 import {systemAffected} from "./edit-command-effects.js";
 
@@ -188,8 +188,9 @@ function rebuildFeatureTopologyInternal(map, locked, options = {}) {
   const gridTopology = buildComponents(map.grid.cells, null);
   const rawGridFeatures = createGridFeatures(gridTopology, map.grid);
   const rawGridCellFeatures = gridTopology.cellComponent.map(id => id + 1);
+  const entries = options.featureEntriesForMerge?.();
   const stableGrid = options.resetUnlockedIdentity === true
-    ? rebuildFeatureIdsFromEmpty(rawGridFeatures, rawGridCellFeatures, beforeGrid, {grid: true, locked: locked.grid})
+    ? rebuildFeatureIdsFromEmpty(rawGridFeatures, rawGridCellFeatures, beforeGrid, {grid: true, locked: locked.grid, map, entries})
     : stabilizeFeatureIds(rawGridFeatures, rawGridCellFeatures, beforeGrid, {grid: true, locked: locked.grid});
   map.grid.cells.f = stableGrid.cellFeatures;
   map.grid.cells.t = buildDistanceField(map.grid.cells);
@@ -200,7 +201,7 @@ function rebuildFeatureTopologyInternal(map, locked, options = {}) {
 
   refreshPackFeatures(map.pack, map.grid);
   const stablePack = options.resetUnlockedIdentity === true
-    ? rebuildFeatureIdsFromEmpty(map.pack.features, map.pack.cells.f, beforePack, {grid: false, locked: locked.pack})
+    ? rebuildFeatureIdsFromEmpty(map.pack.features, map.pack.cells.f, beforePack, {grid: false, locked: locked.pack, map, entries})
     : stabilizeFeatureIds(map.pack.features, map.pack.cells.f, beforePack, {grid: false, locked: locked.pack});
   map.pack.features = stablePack.features;
   map.pack.cells.f = stablePack.cellFeatures;
@@ -639,7 +640,87 @@ function stabilizeFeatureIds(rawFeatures, rawCellFeatures, before, {grid, locked
   return {features, cellFeatures, redirects, removedIds};
 }
 
-function rebuildFeatureIdsFromEmpty(rawFeatures, rawCellFeatures, before, {grid, locked = {entries: new Map(), ids: new Set()}}) {
+function rebuildFeatureIdsFromEmpty(rawFeatures, rawCellFeatures, before, {grid, locked, map, entries}) {
+  const {features, cellFeatures} = entries?.length
+    ? mergeGeneratedFeatures(map, grid, rawFeatures, rawCellFeatures, entries)
+    : assignGeneratedFeatureIds(rawFeatures, rawCellFeatures, grid, locked);
+  const redirects = new Map();
+  const activeIds = new Set(activeFeatures(features).map(featureId));
+  const removedIds = [];
+  const oldCellsById = cellsByFeature(before.cellFeatures);
+  for (const old of activeFeatures(before.features)) {
+    const oldId = featureId(old);
+    const target = overlapCandidates(oldCellsById.get(oldId) || [], cellFeatures)[0] || 0;
+    if (target && target !== oldId) redirects.set(oldId, target);
+    if (!activeIds.has(oldId)) removedIds.push(oldId);
+  }
+  return {features, cellFeatures, redirects, removedIds};
+}
+
+// 新连通分量已计算完毕。逐层归还锁对象的实际成员，不能用 Pack 编号覆盖同号的另一座 Grid 岛。
+function mergeGeneratedFeatures(map, grid, rawFeatures, rawCellFeatures, entries) {
+  const {cells} = grid ? map.grid : map.pack;
+  const reserved = new Map();
+  for (const {snapshot, related} of entries) {
+    const id = grid ? related.gridId : featureId(snapshot);
+    const feature = grid ? related.gridFeature : snapshot;
+    if (id > 0 && feature && !reserved.has(id)) {
+      reserved.set(id, {feature, members: grid ? related.gridCells : related.packCells});
+    }
+  }
+  const features = [null];
+  const cellFeatures = cloneCellFeatureArray(rawCellFeatures, Math.max(rawFeatures.length + reserved.size, ...reserved.keys()));
+  const affected = new Set();
+  for (const [id, {feature, members}] of reserved) {
+    features[id] = clonePlain(feature);
+    for (const cell of members) {
+      cellFeatures[cell] = id;
+      affected.add(rawCellFeatures[cell]);
+    }
+  }
+  let next = 1;
+  const rebuilt = [];
+  for (const [rawId, members] of cellsByFeature(rawCellFeatures)) {
+    for (const start of members) {
+      if (cellFeatures[start]) continue;
+      while (reserved.has(next)) next++;
+      const id = next++;
+      const raw = rawFeatures[rawId];
+      if (!affected.has(rawId)) {
+        for (const cell of members) cellFeatures[cell] = id;
+        features[id] = mergeFeatureIdentity(null, raw, id, grid);
+        break;
+      }
+      // 高度曾被手动修改时，归还的旧格可能把新岛分成数块。只重算被切开的分量。
+      const part = [start];
+      cellFeatures[start] = id;
+      let border = false;
+      for (let i = 0; i < part.length; i++) {
+        const cell = part[i];
+        if (cells.b?.[cell]) border = true;
+        for (const n of cells.c[cell] || []) {
+          if (cellFeatures[n] || rawCellFeatures[n] !== rawId) continue;
+          cellFeatures[n] = id;
+          part.push(n);
+        }
+      }
+      const land = raw.land;
+      if (grid) {
+        const type = land ? "island" : border ? "ocean" : "lake";
+        features[id] = {id, i: id, type, land, border, cells: part, firstCell: start};
+      } else {
+        features[id] = createPackFeature({pack: map.pack, grid: map.grid, featureIds: cellFeatures, featureCells: part,
+          firstCell: start, featureId: id, land, border, totalCells: part.length});
+        rebuilt.push(features[id]);
+      }
+    }
+  }
+  for (let i = 1; i < features.length; i++) features[i] ??= null;
+  if (rebuilt.length) defineFeatureGroups({...map.pack, features, cells: {...cells, f: cellFeatures}}, map.grid, rebuilt);
+  return {features, cellFeatures};
+}
+
+function assignGeneratedFeatureIds(rawFeatures, rawCellFeatures, grid, locked) {
   const rawIds = activeFeatures(rawFeatures).map(featureId);
   const rawCellsById = cellsByFeature(rawCellFeatures);
   const assignments = new Map();
@@ -672,17 +753,7 @@ function rebuildFeatureIdsFromEmpty(rawFeatures, rawCellFeatures, before, {grid,
     features[id] = lockedEntry ? clonePlain(lockedEntry.feature) : mergeFeatureIdentity(null, rawFeatures[rawId], id, grid);
   }
 
-  const redirects = new Map();
-  const activeIds = new Set(activeFeatures(features).map(featureId));
-  const removedIds = [];
-  const oldCellsById = cellsByFeature(before.cellFeatures);
-  for (const old of activeFeatures(before.features)) {
-    const oldId = featureId(old);
-    const target = overlapCandidates(oldCellsById.get(oldId) || [], cellFeatures)[0] || 0;
-    if (target && target !== oldId) redirects.set(oldId, target);
-    if (!activeIds.has(oldId)) removedIds.push(oldId);
-  }
-  return {features, cellFeatures, redirects, removedIds};
+  return {features, cellFeatures};
 }
 
 function chooseSurvivor(rawFeature, candidates, oldFeatures, oldCellsById, openFeatureIds = new Set(), featureAreas = new Map()) {

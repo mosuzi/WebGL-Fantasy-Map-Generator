@@ -262,7 +262,13 @@ export async function gunzipWebfmgV3Bytes(source, view = globalThis) {
   if (typeof view.DecompressionStream !== "function") throw containerError("webfmg_v3_gzip_unavailable", "当前环境不支持 gzip 解压");
   const bytes = source instanceof Uint8Array ? source : new Uint8Array(source);
   const stream = new view.Blob([bytes]).stream().pipeThrough(new view.DecompressionStream("gzip"));
-  return new Uint8Array(await new view.Response(stream).arrayBuffer());
+  try {
+    return new Uint8Array(await new view.Response(stream).arrayBuffer());
+  } catch (cause) {
+    // Chrome 读取截断的本地压缩流也会抛出 Failed to fetch，此处并没有网络请求。
+    if (cause?.name === "AbortError") throw cause;
+    throw new Error("压缩地图读取失败，文件可能损坏或不完整。请重新获取存档。", {cause});
+  }
 }
 
 function prepareSectionForEncoding(name, value, aliases) {

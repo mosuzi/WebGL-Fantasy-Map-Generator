@@ -134,6 +134,7 @@
 </template>
 
 <script setup>
+import {cultureTypeLabel, cultureNameStyleLabel} from "../../map-value-labels.js";
 import {Aim, Brush, Delete, MagicStick, Plus, Reading, Refresh, RefreshLeft} from "@element-plus/icons-vue";
 import {computed, nextTick, ref, watch} from "vue";
 import UiActionDock from "./base/UiActionDock.vue";
@@ -520,31 +521,6 @@ function buildTreeFields(rows, rootLabel) {
   }));
 }
 
-function cultureTypeLabel(type) {
-  return {
-    Generic: "通用",
-    Nomadic: "游牧",
-    Highland: "高地",
-    Lake: "湖泽",
-    Naval: "海洋",
-    River: "河流",
-    Hunting: "林猎",
-    Desert: "沙漠"
-  }[type] || type || "通用";
-}
-
-function cultureNameStyleLabel(style) {
-  return {
-    default: "默认",
-    oriental: "东方",
-    european: "欧陆",
-    European: "欧陆",
-    english: "英伦",
-    antique: "古典",
-    highFantasy: "高幻想",
-    darkFantasy: "暗黑幻想"
-  }[style] || style || "默认";
-}
 
 function buildParentOptions(rows, selectedRow, rootLabel) {
   if (!selectedRow) return [];

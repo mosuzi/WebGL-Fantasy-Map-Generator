@@ -5,10 +5,12 @@ import {readFile} from "node:fs/promises";
 import {
   PROVINCE_COLLISION_OPACITY,
   automaticPoliticalLabelOrder,
+  provinceLabelSites,
   createPoliticalLabelGlyphLayout,
   resolvePoliticalLabelPlacement,
   restorePoliticalLabelPlacementSnapshot
 } from "../app/webgl-generator/src/renderer/political-label-layout.js";
+import {gridCellForLabel, locateGridPoint} from "../app/webgl-generator/src/geometry/grid-point.js";
 import {estimateLabelTextBox, resolveLabelStyle} from "../app/webgl-generator/src/runtime/label-style-registry.js";
 
 const stateStyle = {fontSize: 30, letterSpacing: 2, strokeWidth: 0, shadowOffsetX: 0, shadowOffsetY: 0, shadowBlur: 0};
@@ -97,6 +99,56 @@ for (const [name, mutate] of [
 const provinceItem = {targetKind: "province", targetId: 2, text: "霜原行省", rotation: 0, resolvedStyle: provinceStyle};
 const provinceStraight = createPoliticalLabelGlyphLayout(provinceItem.text, provinceStyle, {targetKind: "province", rotation: 0, bend: 0});
 assert.equal(provinceStraight.spacing, 0.7, "省份名称必须保留不少于 0.7px 的稳定字距");
+const future = {...provinceItem, targetId: 3};
+const sites = provinceLabelSites([provinceItem, stateItem, future, {...future, manualPath: {}}], item =>
+  item === provinceItem ? screen : {x: screen.x + 32, y: screen.y});
+const [reserved] = sites(0, screen, 100);
+assert.deepEqual(sites(0, screen, 100).map(site => site.order), [2], "只为尚未排版的自动省名预留位置");
+assert.deepEqual(sites(2, screen, 100), []);
+assert.deepEqual(sites(0, screen, 16), []);
+const considerate = resolvePoliticalLabelPlacement({item: provinceItem, screen, viewport, provinceSites: sites});
+assert(considerate.box.right <= reserved.left, "前一个省名须避让邻近的小省中心");
+const tight = [
+  {left: 0, right: 640, top: 0, bottom: 180}, {left: 0, right: 640, top: 204, bottom: 360},
+  {left: 0, right: 295.5, top: 0, bottom: 360}, {left: 368.5, right: 640, top: 0, bottom: 360}
+];
+const compact = resolvePoliticalLabelPlacement({item: provinceItem, screen, viewport, obstacles: tight});
+assert.equal(compact.collides, false, "斜向两格间隙可容纳完整省名");
+assert.deepEqual(compact.anchor, {x: 332, y: 192});
+assert.equal(compact.glyphs.map(g => g.character).join(""), provinceItem.text);
+assert.deepEqual(resolvePoliticalLabelPlacement({
+  item: provinceItem, screen, viewport, preferredCandidateIndex: compact.candidateIndex, retainPreferred: true
+}).anchor, compact.anchor, "拖动保留细排位置");
+const coastalRank = box => (box.left + box.right) / 2 < screen.x + 12 ? 16 : 0;
+const coastal = resolvePoliticalLabelPlacement({item: provinceItem, screen, viewport, provinceAnchorRank: coastalRank});
+assert.equal(coastalRank(coastal.box), 0, "自动省名不能在紧邻陆地时优先落入水面");
+const fixed = resolvePoliticalLabelPlacement({
+  item: provinceItem, screen, viewport, locked: true, provinceAnchorRank: () => assert.fail("手动定位不得自行移位")
+});
+assert.deepEqual(fixed.anchor, screen);
+const corridor = [
+  {left: 0, top: 0, right: 308, bottom: 360},
+  {left: 332, top: 0, right: 640, bottom: 360}
+];
+const upright = resolvePoliticalLabelPlacement({item: provinceItem, screen, viewport, obstacles: corridor});
+assert(!upright.collides && upright.glyphs.every((g, i, all) => g.angle === 0 && (!i || g.y > all[i - 1].y)),
+  "狭长留白中须使用竖排且保持字形直立");
+assert.equal(upright.glyphs.map(g => g.character).join(""), provinceItem.text);
+const obstacleParts = {left: 200, right: 440, top: 0, bottom: 360, parts: corridor};
+assert.deepEqual(resolvePoliticalLabelPlacement({item: provinceItem, screen, viewport, peers: [obstacleParts]}).anchor,
+  upright.anchor, "避让政治标签应使用逐字区域，允许标签穿过空白");
+const grid = {
+  metadata: {columns: 2, rows: 1, graphWidth: 100, graphHeight: 60},
+  points: [[10, 30], [40, 30], [80, 30]],
+  cells: {v: [[0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6]], c: [[1], [0, 2], [1]]},
+  vertices: {p: [[0,0],[25,0],[60,0],[100,0],[0,60],[25,60],[60,60],[100,60]]},
+  refinement: {children: [[0, 1], [2]]}
+};
+for (let x = 0; x <= 100; x += 0.5) {
+  assert.equal(gridCellForLabel(grid, x, 30), locateGridPoint(grid, x, 30).cell, "细分格标签定位须与地图拾取一致");
+}
+grid.cells.c = [];
+assert.equal(gridCellForLabel(grid, 55, 30), 1, "缺少邻接时必须回退到多边形定位");
 const impossibleObstacle = {left: -1000, right: 1000, top: -1000, bottom: 1000};
 const fallback = resolvePoliticalLabelPlacement({item: provinceItem, screen, obstacles: [impossibleObstacle], viewport, padding: 6});
 assert.equal(fallback.collides, true, "无解样本必须返回最佳碰撞候选供省份降级显示");

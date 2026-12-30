@@ -1,4 +1,5 @@
 import {repairSettlementLandPoints} from "../generator/settlement-land-point.js";
+import {currentGeometryJson} from "./map-json-geometry.js";
 import {readObjectNote} from "./object-notes.js";
 import {markerPresentationCount, markerPresentationRecords} from "../domains/markers/presentation.js";
 import {normalizeVisualThemeDocument} from "../renderer/themes.js";
@@ -7,7 +8,8 @@ import {normalizeLabelStyleStore, validateLabelStyleStore} from "./label-style-r
 import {LABEL_LAYOUT_VERSION, migrateLabelLayoutStore, normalizeLabelLayoutStore, validateLabelLayoutStore} from "./label-layout-registry.js";
 import {PNG_FIXED_TEXT_ELEMENT_IDS, PNG_MILITARY_TEXT_SELECTOR, PNG_SEMANTIC_LABEL_SELECTORS} from "./canvas-text-contract.js";
 import {pngOutputSize, assertPngBudget} from "./png-export-size.js";
-import {preparePngDrawingResolution} from "./png-export-resolution.js";
+import {pngDrawingDimensions, preparePngDrawingResolution} from "./png-export-resolution.js";
+import {viewportBufferTransform} from "../renderer/viewport-buffer-transform.js";
 import {normalizeSocialExpansionMap} from "./social-expansion-edit-commands.js";
 import {backfillEconomyDisplayProperties, normalizeEconomyDisplayMap} from "../generator/economy-display-properties.js";
 import {resolveBiomeDescriptor} from "../generator/biome-registry.js";
@@ -152,11 +154,64 @@ function cloneVisualThemeDocument(document) {
 }
 
 export function stringifyMapDocument(document) {
-  return JSON.stringify(document, typedArrayReplacer);
+  const map = document?.map;
+  if (!(map?.grid?.cells?.i?.length >= 20000)) return JSON.stringify(document, typedArrayReplacer);
+  // 按列交给原生 JSON 编码，避免数百万个数值逐个进入 replacer。仅本次调用内复用共享表。
+  const sections = new Set([document, map, map.grid, map.pack, map.grid.cells, map.pack?.cells, map.grid.vertices, map.pack?.vertices,
+    map.economy, map.society, map.politics, map.markers, map.rivers, map.settlements]);
+  const encoded = new Map();
+  function encode(value) {
+    if (!value || typeof value !== "object") return JSON.stringify(value);
+    if (encoded.has(value)) return encoded.get(value);
+    const geometry = currentGeometryJson(value);
+    if (geometry !== null) return geometry;
+    let text;
+    if (sections.has(value) && !value.toJSON && !Array.isArray(value) && !ArrayBuffer.isView(value)) {
+      sections.delete(value);
+      text = "{";
+      for (const key of Object.keys(value)) {
+        const part = encode(value[key]);
+        if (part !== undefined) text += (text.length > 1 ? "," : "") + JSON.stringify(key) + ":" + part;
+      }
+      text += "}";
+    } else {
+      text = needsTypedArrayEncoding(value) ? JSON.stringify(value, typedArrayReplacer) : JSON.stringify(value);
+    }
+    encoded.set(value, text);
+    return text;
+  }
+  return encode(document);
+}
+
+function needsTypedArrayEncoding(value, depth = 0) {
+  if (ArrayBuffer.isView(value) || typeof value.toJSON === "function" || depth > 32) return true;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i];
+      if (item && typeof item === "object" && needsTypedArrayEncoding(item, depth + 1)) return true;
+    }
+  } else {
+    for (const key in value) {
+      const item = value[key];
+      if (item && typeof item === "object" && Object.hasOwn(value, key) && needsTypedArrayEncoding(item, depth + 1)) return true;
+    }
+  }
+  return false;
 }
 
 export function parseMapDocument(text, options = {}) {
-  const document = JSON.parse(text, typedArrayReviver);
+  let document;
+  try {
+    document = JSON.parse(text, typedArrayReviver);
+  } catch (error) {
+    // 跨线程传递后 SyntaxError 只保留名称，需在解析边界标记输入错误。
+    if (error instanceof SyntaxError) {
+      error.code = "invalid-json";
+      error.stage = "parse-json";
+      error.suggestion = "请检查文件是否为完整的地图 JSON。";
+    }
+    throw error;
+  }
   return migrateMapDocument(document, options);
 }
 
@@ -731,7 +786,7 @@ export function createMapFeatureGeoJson(map, options = {}) {
       dissolvedPolitical: dissolvePolitical,
       states: layers.state ? countValidPoliticalObjects(map.politics?.states) : 0,
       provinces: layers.province ? countValidPoliticalObjects(map.politics?.provinces) : 0,
-      cities: layers.city ? map.settlements?.cities?.length || 0 : 0,
+      cities: layers.city ? map.settlements?.cities?.filter(city => city && !city.removed).length || 0 : 0,
       routes: layers.route ? map.settlements?.routes?.length || 0 : 0,
       rivers: layers.river ? map.rivers?.rivers?.length || 0 : 0,
       markers: layers.marker ? markerPresentationCount(map) : 0,
@@ -1614,8 +1669,7 @@ export async function decompressGzipBase64Bytes(documentRef, data) {
     throw new Error("当前浏览器不支持读取压缩地图文件");
   }
   const bytes = base64ToUint8Array(view, data);
-  const stream = new view.Blob([bytes], {type: "application/gzip"}).stream().pipeThrough(new view.DecompressionStream("gzip"));
-  return new Uint8Array(await new view.Response(stream).arrayBuffer());
+  return gunzipWebfmgV3Bytes(bytes, view);
 }
 
 async function createGzipTextBlob(documentRef, text) {
@@ -1949,7 +2003,7 @@ function provinceFeatures(map, options = {}) {
 }
 
 function cityFeatures(map) {
-  return (map.settlements?.cities || []).filter(Boolean).map(city => {
+  return (map.settlements?.cities || []).filter(city => city && !city.removed).map(city => {
     const burg = findCityBurg(map, city);
     const coordinate = projectWorldPoint([city.x ?? burg?.x, city.y ?? burg?.y], map);
     if (!coordinate) return null;
@@ -2575,47 +2629,102 @@ export function downloadBlob(documentRef, blob, filename) {
 }
 
 async function composeMapExportCanvas(documentRef, canvas, options = {}) {
-  const exportFrame = preparePngExportFrame(canvas, options.renderer, options.crop);
-  let restoreResolution = null;
+  const {renderer} = options;
+  const exportFrame = preparePngExportFrame(canvas, renderer, options.crop);
+  const pixelScale = normalizePngPixelScale(options.pixelScale);
+  const ratioRect = exportFrame.camera ? exportFrame.crop.rect : exportFrame.cssRect;
+  const size = options.outputWidth != null ? pngOutputSize(options.outputWidth, options.outputHeight, ratioRect.width / ratioRect.height)
+    : {width: Math.max(1, Math.round(exportFrame.sourceRect.width * pixelScale)), height: Math.max(1, Math.round(exportFrame.sourceRect.height * pixelScale))};
+  assertPngBudget(size.width, size.height);
+  const dimensions = options.outputWidth != null && pngDrawingDimensions(canvas, renderer, exportFrame.sourceRect, size);
+  const temporaryView = Boolean(exportFrame.camera || dimensions);
+  const previous = renderer?.camera && {...renderer.camera};
+  const target = exportFrame.camera || previous;
+  const output = documentRef.createElement("canvas");
+  output.width = size.width;
+  output.height = size.height;
+  // PNG starts with CPU pixels and ends with readback. Avoid a second GPU upload and synchronous readback at toBlob.
+  const context = output.getContext("2d", {willReadFrequently: true});
+  if (!context) throw new Error("无法创建 PNG 输出画布，请缩小输出尺寸。");
+  const {width, height} = canvas;
+  const map = renderer?.map;
+  const updateScale = exportFrame.camera && options.includeMapOverlays && options.overlays?.scaleBar !== false && options.updateScaleBar;
+  let restoreResolution, lineLayers, changedView = false;
   try {
-    const output = documentRef.createElement("canvas");
-    const pixelScale = normalizePngPixelScale(options.pixelScale);
-    const world = ["map", "world"].includes(exportFrame.crop.mode);
-    const ratioRect = world ? exportFrame.crop.rect : exportFrame.cssRect;
-    const size = options.outputWidth != null ? pngOutputSize(options.outputWidth, options.outputHeight, ratioRect.width / ratioRect.height)
-      : {width: Math.max(1, Math.round(exportFrame.sourceRect.width * pixelScale)), height: Math.max(1, Math.round(exportFrame.sourceRect.height * pixelScale))};
-    assertPngBudget(size.width, size.height);
-    if (options.outputWidth != null) {
-      restoreResolution = preparePngDrawingResolution(canvas, options.renderer, exportFrame.sourceRect, size);
-      exportFrame.sourceRect = cssRectToBackingRect(exportFrame.cssRect, exportFrame.fullDomRect, canvas);
+    if (temporaryView) {
+      // 所有可跨帧的准备都在切换视口前完成，避免玩家看见裁剪相机或临时分辨率。
+      if (options.includeMapOverlays) options.images = await preparePngOverlayImages(renderer, target, options.overlays);
+      lineLayers = await renderer.preparePngLines?.(target, dimensions);
+      if (renderer.map !== map || canvas.width !== width || canvas.height !== height
+        || renderer.camera.scale !== previous.scale || renderer.camera.offsetX !== previous.offsetX || renderer.camera.offsetY !== previous.offsetY) {
+        throw new Error("地图视图已变化，请重新导出图片。");
+      }
+      changedView = true;
+      Object.assign(renderer.camera, target);
+      if (dimensions) {
+        restoreResolution = preparePngDrawingResolution(canvas, renderer, exportFrame.sourceRect, size, {deferDraw: true});
+        exportFrame.sourceRect = cssRectToBackingRect(exportFrame.cssRect, exportFrame.fullDomRect, canvas);
+      }
+      if (lineLayers) renderer.dynamicBuffersDirty.selection = true;
+      else renderer.markViewportBuffersDirty?.();
+      options.measurementTransform = viewportBufferTransform(previous, target);
+      if (updateScale) updateScale();
     }
-    output.width = size.width;
-    output.height = size.height;
-    const context = output.getContext("2d");
-    if (!context) throw new Error("无法创建 PNG 输出画布，请缩小输出尺寸。");
-    if (!copyWebglCanvasTo2d(context, canvas, options.renderer, exportFrame.sourceRect, options.overlays?.cityIcons !== false)) {
+    if (!copyWebglCanvasTo2d(context, canvas, renderer, exportFrame.sourceRect, options.overlays?.cityIcons !== false, lineLayers)) {
       context.drawImage(canvas, exportFrame.sourceRect.x, exportFrame.sourceRect.y, exportFrame.sourceRect.width, exportFrame.sourceRect.height, 0, 0, output.width, output.height);
     }
     applyCanvasCssFilterToExport(documentRef, output, canvas);
-
     const canvasRect = exportFrame.domRect;
-    const scale = {
-      x: output.width / canvasRect.width,
-      y: output.height / canvasRect.height
-    };
-
+    const scale = {x: output.width / canvasRect.width, y: output.height / canvasRect.height};
     if (options.includeMapOverlays) {
       await drawMapOverlayElements(documentRef, context, canvasRect, scale, options);
       await drawMeasurementOverlay(documentRef, context, canvasRect, scale, options);
       drawFixedMapUiElements(documentRef, context, canvasRect, scale, options);
     }
-    if (options.transparentBackground) clearOutsideMapBounds(context, options.renderer, exportFrame.fullDomRect, scale, exportFrame.cssRect);
+    if (options.transparentBackground) clearOutsideMapBounds(context, renderer, exportFrame.fullDomRect, scale, exportFrame.cssRect);
     return {canvas: output, crop: exportFrame.crop};
   } finally {
-    restoreResolution?.();
-    exportFrame.restore();
-    if (restoreResolution) options.renderer.draw({updateDynamicBuffers: true, updateOverlay: true});
+    lineLayers?.dispose();
+    if (changedView) {
+      Object.assign(renderer.camera, previous);
+      restoreResolution?.();
+      if (updateScale) updateScale();
+      if (lineLayers) renderer.dynamicBuffersDirty.selection = true;
+      else renderer.markViewportBuffersDirty?.();
+      renderer.draw({updateDynamicBuffers: true, updateOverlay: true});
+    }
   }
+}
+
+
+async function preparePngOverlayImages(renderer, camera, overlays) {
+  const {overlay, layerVisibility} = renderer;
+  const markers = overlays.markers !== false && (layerVisibility?.markers || layerVisibility?.resources);
+  const military = overlays.military !== false && layerVisibility?.military !== false;
+  if (!overlay || !renderer.updateLabels || (!markers && !military)) return null;
+  const previous = {...renderer.camera};
+  const images = new Map();
+  const requests = new Map();
+  const add = (element, url) => {
+    if (!url) return;
+    if (!requests.has(url)) requests.set(url, loadImage(element.ownerDocument, url));
+    images.set(element, requests.get(url));
+  };
+  try {
+    Object.assign(renderer.camera, camera);
+    renderer.updateLabels();
+    if (markers) for (const svg of overlay.querySelectorAll(".marker-map-icon.visible svg")) {
+      add(svg, svgElementDataUrl(svg));
+    }
+    if (military) for (const img of overlay.querySelectorAll(".military-map-icon.visible .military-map-icon-image")) {
+      add(img, img.currentSrc || img.src || img.getAttribute("src"));
+    }
+  } finally {
+    Object.assign(renderer.camera, previous);
+    renderer.updateLabels();
+  }
+  await Promise.all(requests.values());
+  return images;
 }
 
 export function resolvePngCropRect(crop, bounds) {
@@ -2643,38 +2752,18 @@ function preparePngExportFrame(canvas, renderer, crop) {
   const mapHeight = Number(renderer?.map?.metadata?.graphHeight);
   const resolved = resolvePngCropRect(crop, {width: fullDomRect.width, height: fullDomRect.height, mapWidth, mapHeight});
   let cssRect = resolved.rect;
-  let restore = () => {};
-
+  let camera;
   if (resolved.mode === "map" || resolved.mode === "world") {
     if (!renderer?.camera || typeof renderer?.worldToScreen !== "function" || typeof renderer?.draw !== "function") {
       throw new Error("PNG 世界坐标裁剪需要可用的地图渲染器");
     }
-    const previousCamera = {...renderer.camera};
-    const camera = pngCameraForWorldRect(resolved.rect, mapWidth, mapHeight);
-    const restoreCamera = () => {
-      Object.assign(renderer.camera, previousCamera);
-      renderer.markViewportBuffersDirty?.();
-      renderer.draw({updateDynamicBuffers: true, updateOverlay: true});
+    camera = pngCameraForWorldRect(resolved.rect, mapWidth, mapHeight);
+    const start = renderer.worldToScreen(resolved.rect.x, resolved.rect.y, fullDomRect, camera);
+    const end = renderer.worldToScreen(resolved.rect.x + resolved.rect.width, resolved.rect.y + resolved.rect.height, fullDomRect, camera);
+    cssRect = {
+      x: Math.min(start.x, end.x), y: Math.min(start.y, end.y),
+      width: Math.abs(end.x - start.x), height: Math.abs(end.y - start.y)
     };
-    restore = restoreCamera;
-    try {
-      Object.assign(renderer.camera, camera);
-      renderer.markViewportBuffersDirty?.();
-      renderer.draw({updateDynamicBuffers: true, updateOverlay: true});
-      const start = renderer.worldToScreen(resolved.rect.x, resolved.rect.y, fullDomRect);
-      const end = renderer.worldToScreen(resolved.rect.x + resolved.rect.width, resolved.rect.y + resolved.rect.height, fullDomRect);
-      cssRect = {
-        x: Math.min(start.x, end.x),
-        y: Math.min(start.y, end.y),
-        width: Math.abs(end.x - start.x),
-        height: Math.abs(end.y - start.y)
-      };
-    } catch (error) {
-      try {
-        restoreCamera();
-      } catch {}
-      throw error;
-    }
   }
 
   const sourceRect = cssRectToBackingRect(cssRect, fullDomRect, canvas);
@@ -2696,7 +2785,7 @@ function preparePngExportFrame(canvas, renderer, crop) {
       rect: {...resolved.rect},
       pixelRect: {...sourceRect}
     },
-    restore
+    camera
   };
 }
 
@@ -2773,17 +2862,21 @@ async function canvasToBlob(canvas) {
   });
 }
 
-function copyWebglCanvasTo2d(context, canvas, renderer, sourceRect = null, includeCityIcons = true) {
+function copyWebglCanvasTo2d(context, canvas, renderer, sourceRect = null, includeCityIcons = true, lineLayers = null) {
   if (!renderer?.draw) return false;
   const gl = canvas.getContext("webgl2") || canvas.getContext("webgl");
   if (!gl?.readPixels) return false;
   try {
-    renderer.draw({drawCityIcons: includeCityIcons});
+    if (gl.isContextLost?.()) throw new Error("画布暂时不可用，请稍后重新导出图片。");
+    if (!lineLayers) renderer.draw({drawCityIcons: includeCityIcons});
+    else renderer.draw({drawCityIcons: includeCityIcons, lineLayers});
+    if (renderer.lastDraw?.glError) throw new Error("地图绘制失败，请重新导出图片。");
     const width = gl.drawingBufferWidth || canvas.width;
     const height = gl.drawingBufferHeight || canvas.height;
     if (!width || !height) return false;
     const pixels = new Uint8Array(width * height * 4);
     gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    if (gl.isContextLost?.() || gl.getError?.()) throw new Error("地图画面读取失败，请重新导出图片。");
     const imageData = context.createImageData(width, height);
     const rowBytes = width * 4;
     for (let y = 0; y < height; y += 1) {
@@ -2799,15 +2892,13 @@ function copyWebglCanvasTo2d(context, canvas, renderer, sourceRect = null, inclu
     const scratch = canvas.ownerDocument.createElement("canvas");
     scratch.width = width;
     scratch.height = height;
-    const scratchContext = scratch.getContext("2d");
+    const scratchContext = scratch.getContext("2d", {willReadFrequently: true});
     if (!scratchContext) return false;
     scratchContext.putImageData(imageData, 0, 0);
     context.drawImage(scratch, crop.x, crop.y, crop.width, crop.height, 0, 0, context.canvas.width, context.canvas.height);
     return true;
-  } catch {
-    return false;
   } finally {
-    if (!includeCityIcons) renderer.draw({updateDynamicBuffers: false, updateOverlay: false, drawDirtyDynamicBuffers: false, drawCityIcons: true});
+    if (!lineLayers && !includeCityIcons) renderer.draw({updateDynamicBuffers: false, updateOverlay: false, drawDirtyDynamicBuffers: false, drawCityIcons: true});
   }
 }
 
@@ -2847,9 +2938,9 @@ async function drawMapOverlayElements(documentRef, context, canvasRect, scale, o
 
   for (const element of elements) {
     if (element.matches(".marker-map-icon")) {
-      await drawSvgOverlayElement(context, element, canvasRect, scale);
+      await drawSvgOverlayElement(context, element, canvasRect, scale, options.images);
     } else if (element.matches(".military-map-icon")) {
-      await drawMilitaryOverlayElement(context, element, canvasRect, scale);
+      await drawMilitaryOverlayElement(context, element, canvasRect, scale, options.images);
     } else {
       drawTextOverlayElement(context, element, canvasRect, scale);
     }
@@ -2866,7 +2957,12 @@ async function drawMeasurementOverlay(documentRef, context, canvasRect, scale, o
   const viewBox = svg.viewBox?.baseVal;
   const viewWidth = Number(viewBox?.width) || svg.getBoundingClientRect().width || 1;
   const viewHeight = Number(viewBox?.height) || svg.getBoundingClientRect().height || 1;
-  const point = value => ({x: box.x + value.x / viewWidth * box.width, y: box.y + value.y / viewHeight * box.height});
+  // 测量 SVG 的点仍在玩家原视口。只投影位置，笔宽和端点半径仍用输出像素。
+  const {scale: zoom, offsetX, offsetY} = options.measurementTransform || {scale: 1, offsetX: 0, offsetY: 0};
+  const point = value => ({
+    x: box.x + ((value.x / viewWidth - 0.5) * zoom + (1 + offsetX) / 2) * box.width,
+    y: box.y + ((value.y / viewHeight - 0.5) * zoom + (1 - offsetY) / 2) * box.height
+  });
   for (const shape of svg.querySelectorAll("polygon, polyline, circle")) {
     const style = shape.ownerDocument.defaultView.getComputedStyle(shape);
     context.save();
@@ -3100,14 +3196,19 @@ function drawTextOverlayElement(context, element, canvasRect, scale) {
   context.restore();
 }
 
-async function drawSvgOverlayElement(context, element, canvasRect, scale) {
+function overlayImage(element, images, source) {
+  if (!images) return loadImage(element.ownerDocument, source());
+  // 临时相机生效时不能再发起异步取图，否则玩家会在等待期间看到导出视角。
+  if (!images.has(element)) throw new Error("地图图标已变化，请重新导出图片。");
+  return images.get(element);
+}
+
+async function drawSvgOverlayElement(context, element, canvasRect, scale, images) {
   const box = elementBox(element, canvasRect, scale);
   if (!box || !boxIntersectsCanvas(box, context.canvas)) return;
   const svg = element.querySelector("svg");
   if (!svg) return;
-  const dataUrl = svgElementDataUrl(svg);
-  if (!dataUrl) return;
-  const image = await loadImage(element.ownerDocument, dataUrl);
+  const image = await overlayImage(svg, images, () => svgElementDataUrl(svg));
   if (!image) return;
   const style = element.ownerDocument.defaultView.getComputedStyle(element);
   context.save();
@@ -3119,7 +3220,7 @@ async function drawSvgOverlayElement(context, element, canvasRect, scale) {
   context.restore();
 }
 
-async function drawMilitaryOverlayElement(context, element, canvasRect, scale) {
+async function drawMilitaryOverlayElement(context, element, canvasRect, scale, images) {
   const box = elementBox(element, canvasRect, scale);
   if (!box || !boxIntersectsCanvas(box, context.canvas)) return;
   const style = element.ownerDocument.defaultView.getComputedStyle(element);
@@ -3152,7 +3253,7 @@ async function drawMilitaryOverlayElement(context, element, canvasRect, scale) {
   context.shadowOffsetY = 0;
 
   if (iconNode) {
-    const image = await loadImage(element.ownerDocument, iconNode.currentSrc || iconNode.src || iconNode.getAttribute("src"));
+    const image = await overlayImage(iconNode, images, () => iconNode.currentSrc || iconNode.src || iconNode.getAttribute("src"));
     const iconBox = elementBox(iconNode, canvasRect, scale);
     if (image && iconBox) {
       context.shadowColor = "rgba(1, 4, 4, 0.5)";

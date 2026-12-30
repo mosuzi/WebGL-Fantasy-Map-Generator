@@ -59,6 +59,9 @@ async function verifyState({browser, mode}) {
   if (mode === "official" && !localDevelopmentBase) {
     const configuration = panel.locator('[data-cloud-state="unconfigured"]');
     await configuration.waitFor();
+    assert.doesNotMatch(await configuration.textContent(), /同源|redirect URI|providers\./);
+    assert.match(await configuration.textContent(), /保存到当前浏览器/);
+    await showDebugConfiguration(page);
     assert.match(await configuration.textContent(), /同源/);
     await panel.getByRole("tab", {name: "Google Drive", exact: true}).click();
     await panel.getByRole("button", {name: "连接 Google Drive", exact: true}).waitFor();
@@ -71,6 +74,10 @@ async function verifyState({browser, mode}) {
     await assertIdentifiersHidden(page, panel);
   } else {
     await panel.locator('[data-cloud-state="unconfigured"]').waitFor();
+    assert.doesNotMatch(await panel.textContent(), /providers\.|redirect URI/);
+    assert.equal(await panel.getByRole("link", {name: "查看自部署配置说明"}).getAttribute("href"),
+      "https://github.com/mosuzi/WebGL-Fantasy-Map-Generator/blob/main/docs/deployment/cloud-storage.md");
+    await showDebugConfiguration(page);
     assert.match(await panel.textContent(), /providers\.dropbox\.appKey/);
   }
 
@@ -82,6 +89,14 @@ async function verifyState({browser, mode}) {
   await context.close();
   if (mode === "official") return localDevelopmentBase ? "official-local-development-ready" : "official-config-loaded-local-origin-guarded";
   return mode === "override" ? "private-override-ready" : "providers-disabled";
+}
+
+async function showDebugConfiguration(page) {
+  await page.evaluate(() => {
+    window.__webglGeneratorDebug.open();
+    window.__webglGeneratorDebug.collapse();
+  });
+  await page.locator(".cloud-storage-live-boundary").waitFor();
 }
 
 async function assertIdentifiersHidden(page, panel) {

@@ -1,3 +1,4 @@
+import {isActiveLake} from "../geometry/lake-feature.js";
 import {OBJECT_KIND} from "./object-kinds.js";
 import {listRegenerationLocks, lockError, normalizeRegenerationLockReference} from "./regeneration-locks.js";
 import {
@@ -120,8 +121,8 @@ export function hideRegenerationLocks(map) {
   };
 }
 
-export function restoreLockedRegenerationSnapshots(map, capture) {
-  for (const entry of capture?.entries || []) restoreLockedRegenerationEntry(map, entry);
+export function restoreLockedRegenerationSnapshots(map, capture, rebuiltPolitics = null) {
+  for (const entry of capture?.entries || []) restoreLockedRegenerationEntry(map, entry, rebuiltPolitics);
   return map;
 }
 
@@ -234,7 +235,7 @@ function captureMilitaryRegimentSnapshotLoose(map, reference) {
   };
 }
 
-function restoreLockedRegenerationEntry(map, entry) {
+function restoreLockedRegenerationEntry(map, entry, rebuiltPolitics) {
   const {reference, snapshot, related} = entry;
   if (reference.kind === OBJECT_KIND.STATE) {
     restoreIndexedObject(map?.politics?.states, snapshot);
@@ -255,7 +256,7 @@ function restoreLockedRegenerationEntry(map, entry) {
     if (related?.packBurg) restoreIndexedObject(map?.pack?.burgs, related.packBurg);
     restoreCellValue(map?.pack?.cells?.burg, Number(snapshot?.packCell), related?.packCellBurg);
     restoreCellValue(map?.grid?.cells?.burg, Number(snapshot?.cell), related?.gridCellBurg);
-    restorePoliticalAnchor(map, snapshot, related);
+    restorePoliticalAnchor(map, snapshot, related, rebuiltPolitics);
     return;
   }
   if (reference.kind === OBJECT_KIND.ROUTE) {
@@ -295,7 +296,7 @@ function restoreLockedRegenerationEntry(map, entry) {
     return;
   }
   if (reference.kind === OBJECT_KIND.FEATURE) {
-    const id = Number(snapshot?.i ?? snapshot?.id);
+    // 快照已经包含原始岸线，旧档缺省该字段时不可额外补入 null。
     restoreIndexedObject(map?.pack?.features, snapshot);
     if (related?.gridId > 0 && related?.gridFeature) {
       restoreIndexedObject(map?.features?.features, related.gridFeature, related.gridId);
@@ -303,7 +304,6 @@ function restoreLockedRegenerationEntry(map, entry) {
     }
     restoreCellAssignments(map?.pack?.cells, related?.packCells, related?.packAssignments);
     restoreCellAssignments(map?.grid?.cells, related?.gridCells, related?.gridAssignments);
-    if (map?.pack?.features?.[id] && related?.shore?.pack !== undefined) map.pack.features[id].shoreline = clone(related.shore.pack);
     return;
   }
   if (reference.kind === OBJECT_KIND.MARKER) {
@@ -567,14 +567,15 @@ function restoreAnchorFields(row, snapshot, fields) {
   }
 }
 
-function restorePoliticalAnchor(map, snapshot, related) {
+function restorePoliticalAnchor(map, snapshot, related, rebuiltPolitics) {
   const stateId = Number(snapshot?.state);
   const provinceId = Number(snapshot?.province);
-  if (related?.stateAnchor) for (const states of [map?.politics?.states, map?.pack?.states]) {
+  // 同编号政区可能已在别处重建，锁城的旧首府指针不能重写新政区中心。
+  if (related?.stateAnchor && (rebuiltPolitics !== "states" || map.pack.cells.state[snapshot.packCell] === stateId)) for (const states of [map?.politics?.states, map?.pack?.states]) {
     const state = states?.[stateId];
     if (state) restoreAnchorFields(state, related.stateAnchor, STATE_ANCHOR_FIELDS);
   }
-  if (related?.provinceAnchor) for (const provinces of [map?.politics?.provinces, map?.pack?.provinces]) {
+  if (related?.provinceAnchor && (!rebuiltPolitics || map.pack.cells.province[snapshot.packCell] === provinceId)) for (const provinces of [map?.politics?.provinces, map?.pack?.provinces]) {
     const province = provinces?.[provinceId];
     if (province) restoreAnchorFields(province, related.provinceAnchor, PROVINCE_ANCHOR_FIELDS);
   }
@@ -590,7 +591,9 @@ function replacePairRecords(current, snapshots, leftId, rightId) {
 function replacePairCollection(collection, snapshots, leftId, rightId) {
   if (!Array.isArray(collection)) return;
   // 新战区可能复用旧战区编号。外交锁和地区锁必须合并到同一条记录。
-  const next = replacePairRecords(collection, [], leftId, rightId);
+  // 入侵等历史事件也有攻守双方，外交重建只拥有实时战区。
+  const key = diplomacyPairKey(leftId, rightId);
+  const next = collection.filter(zone => zone?.type !== "Warzone" || diplomacyPairKey(zone.attacker, zone.defender) !== key);
   for (const zone of snapshots || []) restoreCollectionObject(next, zone, OBJECT_KIND.ZONE);
   collection.splice(0, collection.length, ...next);
 }
@@ -1215,7 +1218,7 @@ function captureRiverMirrors(map, river) {
   const id = Number(river.id ?? river.i);
   const memberCells = (Array.isArray(river.cells) ? river.cells : []).filter(cell => Number.isInteger(cell) && cell >= 0);
   const notes = (map?.notes?.notes || []).filter(note => note?.kind === OBJECT_KIND.RIVER && String(note.objectId) === String(id));
-  const lakeEdges = (map?.pack?.features || []).filter(feature => feature?.type === "lake" && (
+  const lakeEdges = (map?.pack?.features || []).filter(feature => isActiveLake(feature) && (
     Number(feature.river) === id || Number(feature.outlet) === id || (feature.inlets || []).map(Number).includes(id)
   )).map(feature => ({
     id: Number(feature.i ?? feature.id),
@@ -1274,20 +1277,17 @@ function captureRouteMirrors(map, route) {
   for (let index = 0; index < packCells.length - 1; index++) {
     const from = packCells[index];
     const to = packCells[index + 1];
-    links.push([from, to, map?.pack?.cells?.routes?.[from]?.[to] ?? null]);
+    const owners = map?.pack?.cells?.routes;
+    links.push([from, to, owners?.[from]?.[to] ?? null], [to, from, owners?.[to]?.[from] ?? null]);
   }
   const notes = (map?.notes?.notes || []).filter(note => note?.kind === OBJECT_KIND.ROUTE && String(note.objectId) === String(id));
   return {
-    packRoute: captureRoutePackMirror(map?.pack?.routes?.[id]),
+    packRoute: clone(map?.pack?.routes?.[id] ?? null),
     links,
     notes: clone(notes)
   };
 }
 
-function captureRoutePackMirror(route) {
-  if (!route) return null;
-  return pickFields(route, ["i", "points"]);
-}
 
 function pickFields(source, fields) {
   return Object.fromEntries(fields.map(field => [field, clone(source?.[field])]));

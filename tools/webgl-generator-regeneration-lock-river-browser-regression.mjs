@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import {installRegenerationChecks} from "./webgl-generator-regeneration-lock-browser-checks.mjs";
 import {createReadStream, existsSync, statSync} from "node:fs";
 import {createServer} from "node:http";
 import {createRequire} from "node:module";
@@ -24,6 +25,7 @@ try {
   browser = await playwright.chromium.launch({headless: true, channel: "chrome"});
   context = await browser.newContext({viewport: {width: 1280, height: 820}, deviceScaleFactor: 1});
   await context.addInitScript(() => localStorage.clear());
+  await context.addInitScript(installRegenerationChecks);
   const page = await context.newPage();
   page.setDefaultTimeout(timeoutMs);
   const consoleErrors = [];
@@ -59,7 +61,8 @@ try {
     if (!regenerated.executed) throw new Error("河流正式入口未执行");
     assertDeepEqual(riverEnvelope(branch.i), riverBefore, "锁定河流完整镜像");
     assertDeepEqual(routeEnvelope(route.id), routeBefore, "河流下游锁路完整镜像");
-    assertRouteIdentity(routeIdentityBefore, "河流重生成");
+    assertRenderedRoutes(routeIdentityBefore, "河流重生成");
+    const committedRoutes = routeBufferFingerprint();
     assertLockIdentity(lockIdentityBefore, "河流重生成");
     assertDeepEqual(routeDomainSnapshot(), routeDomainBefore, "河流重生成道路领域");
     assertRiverRefreshProbe(partialProbe, "河流重生成");
@@ -68,11 +71,12 @@ try {
     const parent = activeRivers().find(river => river.i === lockedBranch.parent);
     const basin = activeRivers().find(river => river.i === lockedBranch.basin);
     if (!parent || !basin || !parent.cells.includes(lockedBranch.confluence)) throw new Error("锁定支流的父链支撑失效");
+    assertOwnership();
     const txAfter = transactionSnapshot("rivers");
     assertSingleHistory(txBefore, txAfter, "河流重生成");
     await settleRenderer();
     const undoProbe = installRendererProbe();
-    const undone = unwrap(api.history.undo(), "undo river regeneration");
+    const undone = unwrap(await api.history.undo(), "undo river regeneration");
     undoProbe.restore();
     if (!undone.executed) throw new Error("河流重生成撤销未执行");
     const undoAfter = transactionSnapshot("rivers");
@@ -80,14 +84,15 @@ try {
       || undoAfter.history.undo !== txBefore.history.undo || undoAfter.history.redo !== txBefore.history.redo + 1) {
       throw new Error("河流重生成撤销没有恢复 A 域或历史游标");
     }
-    assertRouteIdentity(routeIdentityBefore, "河流重生成撤销");
+    assertRenderedRoutes(routeIdentityBefore, "河流重生成撤销");
+    assertDeepEqual(routeBufferFingerprint(), routeIdentityBefore.bufferFingerprint, "撤销还原原始道路 GPU 内容");
     assertLockIdentity(lockIdentityBefore, "河流重生成撤销");
     assertDeepEqual(routeDomainSnapshot(), routeDomainBefore, "河流重生成撤销道路领域");
     assertRiverRefreshProbe(undoProbe, "河流重生成撤销");
 
     await settleRenderer();
     const redoProbe = installRendererProbe();
-    const redone = unwrap(api.history.redo(), "redo river regeneration");
+    const redone = unwrap(await api.history.redo(), "redo river regeneration");
     redoProbe.restore();
     if (!redone.executed) throw new Error("河流重生成重做未执行");
     const redoAfter = transactionSnapshot("rivers");
@@ -95,7 +100,8 @@ try {
       || redoAfter.history.undo !== txAfter.history.undo || redoAfter.history.redo !== txAfter.history.redo) {
       throw new Error("河流重生成重做没有恢复 B 域或历史游标");
     }
-    assertRouteIdentity(routeIdentityBefore, "河流重生成重做");
+    assertRenderedRoutes(routeIdentityBefore, "河流重生成重做");
+    assertDeepEqual(routeBufferFingerprint(), committedRoutes, "重做还原提交道路 GPU 内容");
     assertLockIdentity(lockIdentityBefore, "河流重生成重做");
     assertDeepEqual(routeDomainSnapshot(), routeDomainBefore, "河流重生成重做道路领域");
     assertRiverRefreshProbe(redoProbe, "河流重生成重做");
@@ -120,7 +126,7 @@ try {
     const mixedRegenerated = unwrap(await api.generate.regenerate("rivers", {confirm: true}), "regenerate rivers with mixed highlight");
     mixedProbe.restore();
     if (!mixedRegenerated.executed) throw new Error("组合高亮河流重生成未执行");
-    assertRouteIdentity(mixedIdentityBefore, "组合高亮河流重生成");
+    assertRenderedRoutes(mixedIdentityBefore, "组合高亮河流重生成");
     assertDeepEqual(routeDomainSnapshot(), mixedDomainBefore, "组合高亮河流重生成道路领域");
     assertRiverRefreshProbe(mixedProbe, "组合高亮河流重生成");
     const mixedTxAfter = transactionSnapshot("rivers");
@@ -140,16 +146,18 @@ try {
     const allLockIdentityBefore = captureLockIdentity();
     const allRouteDomainBefore = routeDomainSnapshot();
     const allLockedProbe = installRendererProbe();
-    const noOp = unwrap(await api.generate.regenerate("rivers", {confirm: true}), "regenerate all locked rivers");
+    const rejected = await api.generate.regenerate("rivers", {confirm: false});
     allLockedProbe.restore();
-    const allAfter = transactionSnapshot("rivers");
-    if (noOp.executed !== false) throw new Error("全部锁河没有返回 no-op");
-    assertSameTransaction(allBefore, allAfter, "全部锁河 no-op");
-    assertRouteIdentity(allRouteIdentityBefore, "全部锁河 no-op");
-    assertLockIdentity(allLockIdentityBefore, "全部锁河 no-op");
-    assertDeepEqual(routeDomainSnapshot(), allRouteDomainBefore, "全部锁河 no-op 道路领域");
-    assertUntouchedProbe(allLockedProbe, "全部锁河 no-op");
-    result.allLocked = {rivers: allRivers.length, routeId: allRoute.id, salt: allAfter.salt, history: allAfter.history.undo, routeSync: 0};
+    if (rejected.ok || !/confirm/.test(rejected.error?.message)) throw Error("全部锁河仍必须确认");
+    assertSameTransaction(allBefore, transactionSnapshot("rivers"), "全锁未确认");
+    assertUntouchedProbe(allLockedProbe, "全锁未确认");
+    const ids = allRivers.map(r => r.i);
+    const allAfter = await window.checkRegeneration("rivers", () => ids.map(riverEnvelope), () => app.map);
+    assertRenderedRoutes(allRouteIdentityBefore, "全部锁河");
+    assertLockIdentity(allLockIdentityBefore, "全部锁河");
+    assertDeepEqual(routeDomainSnapshot(), allRouteDomainBefore, "全部锁河道路领域");
+    assertOwnership();
+    result.allLocked = {rivers: allRivers.length, routeId: allRoute.id, ...allAfter};
 
     await newMap("lock-river-post-build-failure", 1000);
     await settleRenderer();
@@ -243,23 +251,22 @@ try {
     const from = conflictRiver.cells[0];
     conflictRiver.cells[1] = app.map.pack.cells.i.find(cell => cell !== from && !(app.map.pack.cells.c[from] || []).includes(cell));
     await settleRenderer();
+    app.workerTaskCoordinator.invalidateSession("fixture-disconnected-locked-river");
     const conflictBefore = transactionSnapshot("rivers");
     const conflictRouteIdentityBefore = captureRouteIdentity();
     const conflictLockIdentityBefore = captureLockIdentity();
     const conflictRouteDomainBefore = routeDomainSnapshot();
     const conflictProbe = installRendererProbe();
-    const failed = await api.generate.regenerate("rivers", {confirm: true});
+    const failed = await api.generate.regenerate("rivers", {confirm: false});
     conflictProbe.restore();
-    if (failed?.ok !== false || failed?.error?.code !== "regeneration_lock_conflict") {
-      throw new Error(`河流冲突没有稳定拒绝：${JSON.stringify(failed)}`);
-    }
-    const conflictAfter = transactionSnapshot("rivers");
-    assertSameTransaction(conflictBefore, conflictAfter, "河流冲突回滚");
-    assertRouteIdentity(conflictRouteIdentityBefore, "河流冲突回滚");
-    assertLockIdentity(conflictLockIdentityBefore, "河流冲突回滚");
-    assertDeepEqual(routeDomainSnapshot(), conflictRouteDomainBefore, "河流冲突回滚道路领域");
-    assertUntouchedProbe(conflictProbe, "河流冲突回滚");
-    result.conflict = {code: failed.error.code, salt: conflictAfter.salt, history: conflictAfter.history.undo, routeSync: 0};
+    if (failed?.ok !== false || !/confirm/.test(failed.error?.message)) throw Error("异常锁河未确认时仍可提交");
+    assertSameTransaction(conflictBefore, transactionSnapshot("rivers"), "异常锁河未确认");
+    assertUntouchedProbe(conflictProbe, "异常锁河未确认");
+    // 第 365 项只校验新生成的河道，旧锁即便在中段断开也必须原样并回。
+    result.conflict = await window.checkRegeneration("rivers", () => riverEnvelope(conflictRiver.i), () => app.map);
+    assertRenderedRoutes(conflictRouteIdentityBefore, "异常锁河");
+    assertLockIdentity(conflictLockIdentityBefore, "异常锁河");
+    assertDeepEqual(routeDomainSnapshot(), conflictRouteDomainBefore, "异常锁河道路领域");
 
     return result;
 
@@ -288,11 +295,20 @@ try {
       const renderer = app.renderer;
       const counts = {routeSync: 0, routeAsync: 0, objectIndex: 0, riverPartial: 0, draw: 0};
       const originals = new Map();
+      // 当前正式安装直接更新原有索引内的河段和计数，回滚也必须对称写回。
+      const index = renderer.objectPickingIndex;
+      const field = Object.getOwnPropertyDescriptor(index, "riverSegmentCount");
+      let segments = field.value;
+      Object.defineProperty(index, "riverSegmentCount", {
+        configurable: true, enumerable: field.enumerable,
+        get: () => segments,
+        set(value) { segments = value; counts.riverPartial++; }
+      });
       for (const [name, key] of [
         ["updateRouteBuffer", "routeSync"],
         ["updateRouteBufferAsync", "routeAsync"],
         ["refreshObjectPickingIndex", "objectIndex"],
-        ["refreshRiverPickingIndex", "riverPartial"],
+        ["refreshRiverPickingIndex", "objectIndex"],
         ["draw", "draw"]
       ]) {
         const original = renderer[name];
@@ -306,6 +322,7 @@ try {
       return {
         counts,
         restore() {
+          Object.defineProperty(index, "riverSegmentCount", {...field, value: segments});
           for (const [name, original] of originals) renderer[name] = original;
         }
       };
@@ -368,14 +385,41 @@ try {
       }
     }
 
+    // 贴河段必须随新河道提交。以独立缓冲重算完整道路，与实际首帧逐字节核对；
+    // 失败回滚仍须使用原来的缓冲对象，不能用相同内容的替身。
+    function assertRenderedRoutes(before, label) {
+      const renderer = app.renderer, {gl} = renderer;
+      if (renderer.routeRefreshTimer || renderer.routeRefreshActiveVersion) throw Error(label + " 提交后仍在重绘道路");
+      const probe = Object.create(renderer);
+      probe.dynamicBuffersDirty = {...renderer.dynamicBuffersDirty};
+      probe.routeBuffer = gl.createBuffer();
+      const binding = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+      try {
+        probe.updateRouteBuffer();
+        const actual = routeBufferBytes(renderer), expected = routeBufferBytes(probe);
+        if (actual.length !== expected.length || actual.some((v, i) => v !== expected[i])) throw Error(label + " 贴河段与当前河道不同步");
+        assertRouteData(before, label);
+        assertDeepEqual(routeBufferFingerprint(), routeBufferFingerprint(probe), label + " 道路绘制区间与相机");
+        if (!gl.isBuffer(renderer.routeBuffer) || gl.isBuffer(before.routeBuffer)) throw Error(label + " 道路缓冲未原子更换");
+      } finally {
+        gl.bindBuffer(gl.ARRAY_BUFFER, binding);
+        gl.deleteBuffer(probe.routeBuffer);
+      }
+    }
+
     function assertRouteIdentity(before, label) {
+      assertRouteData(before, label);
+      if (app.renderer.routeBuffer !== before.routeBuffer) throw Error(label + " 回滚改变道路缓冲身份");
+      assertDeepEqual(routeBufferFingerprint(), before.bufferFingerprint, label + " route buffer checksum");
+    }
+
+    function assertRouteData(before, label) {
       if (app.map.settlements.routes !== before.settlementRoutes
         || app.map.pack.routes !== before.packRoutes
         || app.map.pack.cells.routes !== before.packCellRoutes
         || activeRoutes()[0] !== before.route
         || app.map.pack.routes[before.route.id] !== before.packRoute
-        || app.renderer.objectPickingIndex !== before.pickingIndex
-        || app.renderer.routeBuffer !== before.routeBuffer) {
+        || app.renderer.objectPickingIndex !== before.pickingIndex) {
         throw new Error(`${label} 替换了道路三镜像、对象、picking index 或 route buffer identity`);
       }
       for (const [key, expected] of before.buckets) {
@@ -387,11 +431,9 @@ try {
           if (current.routeSegments[index] !== expected.segments[index]) throw new Error(`${label} 替换了道路 picking segment #${key}:${index}`);
         }
       }
-      assertDeepEqual(routeBufferFingerprint(), before.bufferFingerprint, `${label} route buffer checksum`);
     }
 
-    function routeBufferFingerprint() {
-      const renderer = app.renderer;
+    function routeBufferBytes(renderer) {
       const gl = renderer.gl;
       const previous = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
       gl.bindBuffer(gl.ARRAY_BUFFER, renderer.routeBuffer);
@@ -399,6 +441,12 @@ try {
       const bytes = new Uint8Array(byteLength);
       if (byteLength) gl.getBufferSubData(gl.ARRAY_BUFFER, 0, bytes);
       gl.bindBuffer(gl.ARRAY_BUFFER, previous);
+      return bytes;
+    }
+
+    function routeBufferFingerprint(renderer = app.renderer) {
+      const bytes = routeBufferBytes(renderer);
+      const byteLength = bytes.byteLength;
       let checksum = 2166136261;
       for (const byte of bytes) checksum = Math.imul(checksum ^ byte, 16777619) >>> 0;
       return {
@@ -448,6 +496,21 @@ try {
 
     function assertUntouchedProbe(probe, label) {
       if (Object.values(probe.counts).some(Boolean)) throw new Error(`${label} 仍触发 renderer：${JSON.stringify(probe.counts)}`);
+    }
+
+    function assertOwnership() {
+      const {rivers, pack} = app.map;
+      const byId = new Map(activeRivers().map(r => [r.i, r]));
+      if (byId.size !== activeRivers().length || byId.size !== rivers.metadata.rivers) throw Error("河流数量或编号异常");
+      let members = 0;
+      for (const c of pack.cells.i) {
+        const id = pack.cells.r[c];
+        if (!id) continue;
+        members++;
+        if (!byId.get(id)?.cells.includes(c)) throw Error("河流归属错位 #" + c);
+      }
+      if (members !== rivers.metadata.cellsWithRiver) throw Error("河流格统计未回填");
+      assertNonRoutePickingCurrent("河道重建");
     }
 
     function riverEnvelope(id) {

@@ -401,7 +401,7 @@ async function exerciseProtection(page, cases, cellsTarget) {
           }[kind];
           response = await api.generate.regenerate(regenerationKind, {confirm: true});
         }
-        return unwrap(response, `${kind} narrow action`);
+        return unwrap(await response, `${kind} narrow action`);
       }
 
       function unwrap(result, label) {
@@ -463,13 +463,34 @@ async function exercisePanelUi(page, item) {
     return {kind: item.kind, listSize};
   }
 
+  const markerLayers = () => page.evaluate(() => {
+    const layers = window.__webglGeneratorApp.renderer.layerVisibility;
+    return [layers.markers, layers.resources];
+  });
+  const previousLayers = item.kind === "marker" ? await markerLayers() : null;
   const locate = rows.first().getByRole("button", {name: "定位", exact: true});
   if (await locate.count()) await locate.click();
   await toolbar.getByRole("button", {name: "在地图多选", exact: true}).click();
+  if (previousLayers) assert.deepEqual(await markerLayers(), [true, true], "多选时暂显两类标记");
+  if (item.kind === "trade-flow") {
+    assert.equal(await page.evaluate(() => {
+      const r = window.__webglGeneratorApp.renderer;
+      const {from, to, id} = r.selection;
+      const rect = r.canvas.getBoundingClientRect();
+      const mid = r.worldToScreen((from[0] + to[0]) / 2, (from[1] + to[1]) / 2, rect);
+      const x = mid.x + rect.left, y = mid.y + rect.top;
+      return !r.layerVisibility.tradeFlows && document.elementFromPoint(x, y) === r.canvas
+        && r.pickClientPoint(x, y)?.tradeFlow?.id === id;
+    }), true, "定位后的交易连线中心须可见可选，保留关闭的全量连线");
+  }
   const point = await findCanvasPickPoint(page, item.kind);
   assert.ok(point, `${item.panelId}/${item.kind} 找不到可点击的真实画布命中样本`);
   await page.mouse.click(point.x, point.y);
   await expectSelectionCount(toolbar, 1);
+  await toolbar.getByRole("button", {name: "地图多选中", exact: true}).click();
+  await toolbar.getByRole("button", {name: "在地图多选", exact: true}).waitFor({state: "visible"});
+  await expectSelectionCount(toolbar, 1);
+  if (previousLayers) assert.deepEqual(await markerLayers(), previousLayers, "结束多选后恢复原图层");
   await lockAll.click();
   await expectLockCount(page, item.kind, listSize);
   await unlockAll.click();

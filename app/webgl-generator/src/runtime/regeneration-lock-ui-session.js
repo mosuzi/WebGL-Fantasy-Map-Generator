@@ -146,6 +146,14 @@ export function createRegenerationLockUiSession({
     setMany,
     setOne,
     beginMapSelection,
+    toggleMapSelection(nextPanelId, nextKind, context) {
+      if (!mapSelectionActive || panelId !== nextPanelId || kind !== nextKind) {
+        return beginMapSelection(nextPanelId, nextKind, context);
+      }
+      stopMapSelection("selection-pause");
+      finishMapSelection("selection-pause", {clearSelection: false});
+      return false;
+    },
     finishMapSelection,
     closePanel(closedPanelId) {
       if (panelId !== closedPanelId) return false;

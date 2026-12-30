@@ -123,7 +123,7 @@ const sortOptions = Object.freeze([
   {key: "bodyLength", label: "字数"}
 ]);
 const importModeOptions = Object.freeze([
-  {value: "append", label: "追加并更新同 id"},
+  {value: "append", label: "追加并更新同编号备注"},
   {value: "replace", label: "替换全部备注"}
 ]);
 const notesImportActions = Object.freeze([
@@ -183,9 +183,9 @@ const importPreviewMetrics = computed(() => {
   return [
     {label: "可导入", value: formatNumber(preview.valid)},
     {label: "无效", value: formatNumber(preview.invalid)},
-    {label: "重复 id", value: formatNumber(preview.duplicateIds)},
+    {label: "重复编号", value: formatNumber(preview.duplicateIds)},
     {label: "孤儿", value: formatNumber(preview.missingObjects)},
-    {label: "同 id 更新", value: formatNumber(preview.existingConflicts)},
+    {label: "同编号更新", value: formatNumber(preview.existingConflicts)},
     {label: "将替换", value: formatNumber(preview.replaceCount)}
   ];
 });
@@ -195,7 +195,7 @@ const importPreviewNote = computed(() => {
   if (!preview.validDocument) return preview.diagnostics?.[0]?.message || "文档不可导入";
   const parts = [preview.mode === "replace"
     ? `确认后替换当前 ${formatNumber(preview.replaceCount)} 条备注`
-    : "确认后追加新备注，并用导入内容更新同 id 备注"];
+    : "确认后追加新备注，并更新同编号的备注"];
   if (preview.invalid) parts.push(`${formatNumber(preview.invalid)} 条无效记录会跳过`);
   if (preview.missingObjects) parts.push(`${formatNumber(preview.missingObjects)} 条对象缺失记录会作为孤儿备注保留`);
   return parts.join("；");

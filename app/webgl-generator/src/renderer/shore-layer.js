@@ -2133,7 +2133,10 @@ function lakeShoreBuildOptions(map, options) {
 
 function createShoreVisualBuildOptions(map, algorithmOptions = {}) {
   const sideSafetyCache = new Map();
+  const spacing = map?.grid?.metadata?.spacing;
   return {
+    // 固定面积门槛在密图上可抹掉一串小格。替代弦最多跨一格的对角及少量抖动。
+    maxSimplifiedSegmentWorld: spacing > 0 ? spacing * 1.5 : Infinity,
     ...algorithmOptions,
     gates: {
       ...algorithmOptions.gates,

@@ -2,12 +2,37 @@ import {installWebglGeneratorHealthMonitor, recordStartupFailure} from "./runtim
 import {initializeVueStateBridge} from "./ui/vue/state-bridge.js";
 import {failStartupLoading, startupFailureMessage, updateStartupLoadingStatus} from "./ui/startup-loading.js";
 import {loadUserVisualThemes} from "./runtime/visual-theme-storage.js";
+import WebGlStartupWorker from "./renderer/webgl-startup-worker.js?worker&inline";
 import "./styles.css";
 import "./panel-theme.css";
 
 const healthMonitor = installWebglGeneratorHealthMonitor(document);
 
+function startWebGlWarmup() {
+  if (typeof OffscreenCanvas !== "function" || typeof Worker !== "function" || !globalThis.AbortSignal?.timeout) return;
+  try {
+    const worker = new WebGlStartupWorker();
+    const ready = new Promise(resolve => {
+      const deadline = AbortSignal.timeout(1200);
+      const finish = () => {
+        deadline.removeEventListener("abort", finish);
+        resolve();
+      };
+      worker.onmessage = finish;
+      worker.onerror = event => {
+        event.preventDefault();
+        finish();
+      };
+      deadline.addEventListener("abort", finish, {once: true});
+    });
+    return {worker, ready};
+  } catch {
+    // 浏览器可能禁用离屏画布或内联脚本；正式画布仍按原路径初始化。
+  }
+}
+
 async function startGenerator() {
+  const warmup = startWebGlWarmup();
   try {
     updateStartupLoadingStatus(document, "正在展开地图画卷");
     loadUserVisualThemes(window.localStorage);
@@ -28,6 +53,7 @@ async function startGenerator() {
       };
       throw error;
     }
+    if (warmup) await warmup.ready;
     await createGeneratorApp(document, {healthMonitor});
   } catch (error) {
     const moduleFailureMessage = window.__webglGeneratorModuleFailure
@@ -44,6 +70,8 @@ async function startGenerator() {
     if (loadingText) loadingText.textContent = "星图失序";
     if (loading) loading.hidden = false;
     console.error(error);
+  } finally {
+    warmup?.worker.terminate();
   }
 }
 

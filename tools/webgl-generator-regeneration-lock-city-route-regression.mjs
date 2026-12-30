@@ -27,6 +27,7 @@ testScopedRegeneration();
 testRouteRegenerationPreservesLockedCity();
 testLockedCapitalKeepsLandFeatureConnected();
 testOverlappingLockedRoutes();
+testRestoredRoadOwners();
 await testFormalEntryContract();
 
 console.log(JSON.stringify(report, null, 2));
@@ -238,7 +239,8 @@ function testLockedCapitalKeepsLandFeatureConnected() {
     access: roadCells.has(Number(burg.cell)) ? "trunk" : reachable.has(Number(burg.cell)) ? "branch" : "unreachable"
   }));
   console.log(JSON.stringify({capitalCoverage: coverage}));
-  // 第 365 项关系规则：锁对象生成时不可见，原样后置合并；只要求未锁候选连通。
+  // 生成时锁城不可见。归还后这张图上的锁首都与干道之间有可达的陆路。
+  assert.notEqual(coverage.find(item => item.locked)?.access, "unreachable", "并回后锁定首都没有接入路网");
   assert.equal(coverage.filter(item => !item.locked && item.currentCapital && item.access === "unreachable").length, 0,
     `陆地要素 ${target.feature} 的未锁首都必须接入当前路网`);
   report.geographicCoverage = {
@@ -248,6 +250,47 @@ function testLockedCapitalKeepsLandFeatureConnected() {
     featureRoads: featureRoads.length,
     untouchedCapitals: untouchedCapitals.length
   };
+}
+
+function testRestoredRoadOwners() {
+  const map = generatePlaceholderMap({...options, seed: "stage-2-1", cellsTarget: 10000});
+  const control = clone(map);
+  const locked = activeRoutes(map).filter(r => r.type === "road").slice(0, 3);
+  assert.equal(locked.length, 3);
+  assert.equal(locked[0].id, 0);
+  const mirrors = locked.map(route => clone(map.pack.routes[route.id]));
+  map.regenerationLocks = {version: 1, entries: locked.map(({id}) => ({kind: "route", id}))};
+  const capture = captureLockedRegenerationObjects(map, "route");
+  regenerateMapAttributeForWorker(control, "routes");
+  regenerateMapAttributeForWorker(map, "routes");
+  assertLockedRegenerationSnapshots(map, capture);
+  const routes = activeRoutes(map);
+  assert.deepEqual(locked.map(route => map.pack.routes[route.id]), mirrors);
+  const paths = new Set(routes.map(route => JSON.stringify([route.type, route.packCells])));
+  for (const route of activeRoutes(control)) {
+    assert(paths.has(JSON.stringify([route.type, route.packCells])), "归还锁路意外覆盖了刚生成的路段");
+  }
+  const edges = new Set();
+  for (const r of routes) {
+    assert.equal(map.settlements.routes[r.id], r);
+    assert.equal(map.pack.routes[r.id].i, r.id);
+    assert.deepEqual(map.pack.routes[r.id].points.map(p => p[2]), r.packCells);
+    for (let i = 1; i < r.packCells.length; i++) {
+      const a = r.packCells[i - 1], b = r.packCells[i];
+      edges.add([a, b, r.id].join());
+      edges.add([b, a, r.id].join());
+      assert.notEqual(map.pack.cells.routes[a]?.[b], undefined);
+    }
+  }
+  for (const [a, links] of Object.entries(map.pack.cells.routes)) {
+    for (const [b, id] of Object.entries(links)) {
+      assert(edges.has([a, b, id].join()), `边 ${a}-${b} 错指道路 #${id}`);
+      assert.equal(map.pack.cells.routes[b][a], id);
+    }
+  }
+  assert.equal(map.settlements.metadata.routes, routes.length);
+  assert.equal(map.summary.settlements.routeCount, routes.length);
+  assert.equal(map.settlements.metadata.routeSegments, routes.reduce((n, route) => n + route.packCells.length - 1, 0));
 }
 
 function testOverlappingLockedRoutes() {

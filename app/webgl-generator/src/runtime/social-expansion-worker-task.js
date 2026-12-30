@@ -7,7 +7,7 @@ import {
 } from "./social-expansion-edit-commands.js";
 import {collectWorkerTransferables} from "./worker-snapshot.js";
 import {captureRegenerationConstraintBundle} from "./regeneration-constraint-bundle.js";
-import {hideRegenerationLocks} from "./regeneration-lock-protection.js";
+import {refreshSocialCoverage} from "../generator/society.js";
 
 export const SOCIAL_EXPANSION_WORKER_TASK = "social-expansion.compute";
 export const SOCIAL_EXPANSION_WORKER_PLAN_VERSION = 1;
@@ -40,9 +40,9 @@ export async function runSocialExpansionWorkerTask(payload = {}, context = {}) {
   if (preserved.ids(request.kind).includes(String(request.id))) {
     return emptyResult(binding, plan, lockedTargetInspection(request), "regeneration-locked-noop");
   }
-  const restoreLockStore = hideRegenerationLocks(map);
   try {
-    preserved.hide(map);
+    // 扩张命令自己在模拟和执行中隔离这两类对象，先归还锁再统计实际变化。
+    preserved.hide(map, {except: ["culture", "religion"]});
     const inspection = inspectSocialExpansion(map, request);
     if (!inspection.valid) return emptyResult(binding, plan, inspection, "inspection-rejected");
     if (!inspection.changed) {
@@ -69,6 +69,10 @@ export async function runSocialExpansionWorkerTask(payload = {}, context = {}) {
       failAt(payload.faultAt, "after-apply");
       await taskCheckpoint(context, "patch");
       preserved.restore(map);
+      if (request.mode === "reexpand" && preserved.lockedCities.length) {
+        const kinds = request.includeReligions ? ["culture", "religion"] : [request.kind];
+        for (const kind of kinds) refreshSocialCoverage(map, kind, new Set(preserved.ids(kind).map(Number)));
+      }
       preserved.assertDomain(map, "world", "after");
 
       const changedPaths = changedPathValues(map, before);
@@ -100,7 +104,6 @@ export async function runSocialExpansionWorkerTask(payload = {}, context = {}) {
     }
   } finally {
     preserved.restore(map);
-    restoreLockStore();
   }
 }
 

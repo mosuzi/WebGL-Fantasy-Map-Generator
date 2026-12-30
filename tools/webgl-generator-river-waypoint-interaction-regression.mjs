@@ -206,9 +206,11 @@ assert.match(appSource, /function clearRiverWaypointDraft[\s\S]*clearRiverWaypoi
 assert.match(appSource, /onExit: \(\{reason\}\) => \{[\s\S]*controlPointDrag\?\.cancel\(reason \|\| "mode-exit"\)[\s\S]*session\?\.end/);
 assert.match(appSource, /target-switch|target-deleted|map-replace/);
 assert.match(panelAdapterSource, /onApplyWaypoint[\s\S]*onReselectWaypoint[\s\S]*onCancelWaypoint/);
-for (const label of ["调整河道折线", "单击河流非控制点处新增", "双击已有控制点删除", "同一 cell 可放置多个点", "应用控制点", "重新选择", "退出模式"]) assert.match(panelSource, new RegExp(label));
-assert.equal((panelSource.match(/\{key: "path"/g) || []).length, 1, "河流面板只能保留一个河道折线入口");
-assert.match(panelSource, /icon:\s*"折"/);
+for (const label of ["调整河道曲线", "单击加点", "拖动调整", "双击控制点删除", "同一地块可放多个点", "应用控制点", "重新选择", "退出模式"]) assert.match(panelSource, new RegExp(label));
+assert.equal((panelSource.match(/\{key: "path"/g) || []).length, 1, "河流面板只能保留一个河道曲线入口");
+assert.match(panelSource, /key: "path", resultClass: "toggle-canvas-mode", [^\n]*icon: Share, panel: false/);
+assert.equal((panelSource.match(/<UiActionDock v-if="selected" host-id="RiverPanel" :actions="riverActions" @select="handleRiverActionSelect"/g) || []).length, 1);
+assert.match(panelSource, /key === "path" && selected\.value\) props\.callbacks\.onWaypointMode\?\.\(!props\.state\.waypointMode, selected\.value\)/);
 assert.match(panelSource, /position:\s*sticky/);
 assert.match(panelSource, /waypointErrorMessage \? 'assertive' : 'polite'/);
 assert.match(panelSource, /feedback\?\.tone === "error" \? feedback\.message/);

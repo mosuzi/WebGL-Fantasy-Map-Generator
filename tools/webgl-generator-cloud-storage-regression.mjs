@@ -782,7 +782,8 @@ function verifyRegistryAndUiContract() {
   const cloudStyleEnd = styles.indexOf("@media (max-width: 560px)", cloudStyleStart);
   assert.ok(cloudStyleStart >= 0 && cloudStyleEnd > cloudStyleStart, "必须存在完整的云存储样式区段");
   const cloudStyles = styles.slice(cloudStyleStart, cloudStyleEnd);
-  assert.match(cloudStyles, /background:\s*var\(--el-fill-color-light,\s*var\(--panel-surface\)\)/);
+  assert.match(cloudStyles, /\.cloud-storage-live-boundary\s*\{[^}]*background:\s*var\(--el-bg-color,\s*var\(--panel-surface\)\)/);
+  assert.match(cloudStyles, /\.cloud-storage-configuration a:hover\s*\{[^}]*var\(--el-color-primary-dark-2,/);
   assert.match(cloudStyles, /color:\s*var\(--el-text-color-secondary,\s*var\(--panel-text\)\)/);
   assert.match(cloudStyles, /\.cloud-storage-configuration code[\s\S]*background:\s*var\(--el-fill-color,\s*var\(--panel-surface\)\)/);
   assert.match(cloudStyles, /\.cloud-storage-file[\s\S]*background:\s*var\(--el-bg-color-overlay,\s*var\(--panel-surface\)\)/);

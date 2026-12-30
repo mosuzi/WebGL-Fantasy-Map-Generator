@@ -62,7 +62,7 @@
 </template>
 
 <script setup>
-import {Plus, RefreshLeft, SetUp} from "@element-plus/icons-vue";
+import {Delete, Plus, RefreshLeft, SetUp} from "@element-plus/icons-vue";
 import {computed, nextTick, ref, watch} from "vue";
 import UiActionDock from "./base/UiActionDock.vue";
 import UiButton from "./base/UiButton.vue";
@@ -132,7 +132,7 @@ const labelEmptyAction = computed(() => filterEmptyAction.value || defaultLabelE
 const selected = computed(() => rows.value.find(row => row.key === props.state.selectedLabelKey) || null);
 const labelManagementActions = computed(() => [
   defaultLabelEmptyAction,
-  {key: selected.value?.hidden ? "restore" : "delete", label: selected.value?.hidden ? "恢复标签" : "删除标签", icon: selected.value?.hidden ? "↺" : "×", disabled: !selected.value}
+  {key: selected.value?.hidden ? "restore" : "delete", label: selected.value?.hidden ? "恢复标签" : "删除标签", icon: selected.value?.hidden ? RefreshLeft : Delete, disabled: !selected.value}
 ]);
 
 const summaryMetrics = computed(() => [
@@ -154,7 +154,7 @@ const detailRows = computed(() => selected.value ? [
     editor: {type: "number", min: 0, max: 100, step: 1, value: selected.value.priority, apply: value => props.callbacks.onPriorityChange(selected.value, value)}},
   {label: "位置", value: selected.value.positionLocked ? `已锁定 ${formatPoint(selected.value.x, selected.value.y)}` : "自动世界锚点"},
   {label: "中心", value: selected.value.center},
-  {label: "目标 id", value: selected.value.targetId},
+  {label: "目标编号", value: selected.value.targetId},
   {label: "备注", value: selected.value.noteBody || "无",
     editor: {type: "note", value: selected.value.noteBody, maxLength: 1000, apply: body => props.callbacks.onNoteChange(selected.value, body)}}
 ] : []);
@@ -229,7 +229,7 @@ function customLabelRows(map) {
 
 function cityLabelRows(map) {
   return (map?.settlements?.cities || [])
-    .filter(city => city && Number.isInteger(city.id))
+    .filter(city => city && !city.removed && Number.isInteger(city.id))
     .map(city => {
       const state = map?.politics?.states?.[city.state];
       const population = Number(city.population) || 0;

@@ -102,7 +102,11 @@ export function buildHoverRowEntries(pick, unitPreferences = {}, options = {}) {
   }
   if (colorMode !== "biomes") {
     const objectText = formatHoverObjectLine(pick, unitPreferences, debugEnabled);
-    if (objectText && !duplicatesPrimaryObject(pick, colorMode)) rows.unshift({label: "对象", value: objectText});
+    if (objectText && !duplicatesPrimaryObject(pick, colorMode)) {
+      // 地形与气候属于指针下方的格子，城市热区可能延伸到邻格。
+      const nearby = pick.object?.kind === OBJECT_KIND.CITY && pick.city !== pick.object.name;
+      rows.unshift({label: nearby ? "附近" : "对象", value: objectText});
+    }
   }
   if (debugEnabled) rows.push(
     {label: "诊断·位置", value: `grid ${pick.gridCell} / pack ${pick.packCell ?? "none"}`},
@@ -256,6 +260,9 @@ function formatHoverDebugLine(pick, unitPreferences) {
 
 function formatHoverObjectLine(pick, unitPreferences, debugEnabled) {
   if (pick.label) return debugEnabled ? `${pick.label.text} / ${pick.label.targetKind}` : pick.label.text;
+  if ((pick.object?.kind === OBJECT_KIND.CITY && pick.object.name !== pick.city) || pick.object?.kind === OBJECT_KIND.LAKE) {
+    return debugEnabled ? formatDebugHoverObjectTitle(pick.object) : formatHoverObjectTitle(pick.object);
+  }
   if (pick.city && pick.city !== "none") return pick.city;
   if (pick.marker) return formatHoverMarkerSummary(pick.marker, unitPreferences, debugEnabled);
   if (pick.tradeFlow) return `${pick.tradeFlow.goodName} / ${pick.tradeFlow.sellerName} -> ${pick.tradeFlow.buyerName} / ${pick.tradeFlow.priceSignalLabel || "平稳"} ${formatSignedDisplayNumber(pick.tradeFlow.priceDelta, unitPreferences)}`;

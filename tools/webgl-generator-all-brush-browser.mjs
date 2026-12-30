@@ -86,7 +86,7 @@ try {
       );
       const panel = page.locator('.floating-panel[data-panel-id="' + panelName + '-panel"]');
       await panel.locator("button").last().waitFor({state: "attached"});
-      if (mode === "biome")
+      if (mode === "biome" || mode === "culture")
         await panel.locator('tr[data-row-key^="n:"]:not([data-row-key="n:0"]) td[data-column-key="name"]').first().click();
       if (mode === "market")
         await page.evaluate(() => {

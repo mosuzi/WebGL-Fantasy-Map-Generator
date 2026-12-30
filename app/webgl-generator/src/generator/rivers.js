@@ -1,3 +1,4 @@
+import {isActiveLake} from "../geometry/lake-feature.js";
 import {defineFeatureGroups} from "./pack.js";
 import {createChineseNameGenerator} from "./names.js";
 import {createStageProfile} from "./profile.js";
@@ -183,6 +184,118 @@ export function buildRivers(grid, features, pack, options = {}) {
   };
 }
 
+// 河网已经生成。按实有河段解决重叠，不能把锁支流的父河编号交给异地新河。
+export function reserveMergedRiverSlots({rivers, pack}, entries) {
+  const locked = new Map(), reserved = new Set(), sources = new Set(), downstream = new Map();
+  const edge = (a, b) => a * pack.cells.i.length + b;
+  const reaches = new Set();
+  for (const {snapshot: river} of entries) {
+    const id = Number(river.i ?? river.id);
+    locked.set(id, river);
+    reserved.add(id);
+    if (river.parent) reserved.add(Number(river.parent));
+    if (river.basin) reserved.add(Number(river.basin));
+    const path = Array.isArray(river.cells) ? river.cells : [];
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1], b = path[i];
+      if (!(a >= 0 && pack.cells.h[a] >= WATER_LEVEL) || b !== -1 && !pack.cells.c[a]?.includes(b)) continue;
+      if (i === 1) sources.add(a);
+      downstream.set(a, id);
+      if (b >= 0 && pack.cells.h[b] >= WATER_LEVEL) reaches.add(edge(a, b));
+    }
+  }
+  // 同一河源或同一段下游只保留一条线。汇入被替换河段的新支流仅在实际相交处接回。
+  const candidates = new Map();
+  for (const r of rivers.rivers) {
+    if (sources.has(r.source) || r.cells.some((c, i) => i && c >= 0 && reaches.has(edge(r.cells[i - 1], c)))) continue;
+    candidates.set(r.i, r);
+  }
+  const joins = new Map();
+  for (const r of candidates.values()) {
+    const chain = [];
+    let cur = r;
+    while (cur?.parent && !joins.has(cur.i)) {
+      chain.push(cur);
+      if (!candidates.has(cur.parent)) {
+        const receiver = downstream.get(cur.confluence);
+        if (receiver) joins.set(cur.i, receiver);
+        else for (const member of chain) candidates.delete(member.i);
+        break;
+      }
+      cur = candidates.get(cur.parent);
+    }
+  }
+
+  const byCell = new Map();
+  for (const r of candidates.values()) for (let i = 0; i + 1 < r.cells.length; i++) byCell.set(r.cells[i], r);
+  const used = new Set(locked.keys()), assigned = new Map();
+  const give = (r, id) => {
+    if (!r || !Number.isInteger(id) || id <= 0 || id > 65535 || assigned.has(r.i) || used.has(id)) return;
+    assigned.set(r.i, id);
+    used.add(id);
+  };
+  for (const {snapshot: r} of entries) {
+    if (!r.parent || locked.has(r.parent)) continue;
+    const parent = byCell.get(r.confluence);
+    give(parent, r.parent);
+    if (parent) give(candidates.get(parent.basin), r.basin);
+  }
+  for (const r of candidates.values()) if (!reserved.has(r.i)) give(r, r.i);
+  for (const id of reserved) used.add(id);
+  let next = 1;
+  for (const id of candidates.keys()) {
+    if (assigned.has(id)) continue;
+    next = nextAvailableRiverId(used, next);
+    assigned.set(id, next);
+  }
+  const rows = [...candidates.values()];
+  for (const r of rows) {
+    r.parent = joins.get(r.i) || assigned.get(r.parent) || 0;
+    r.i = r.id = assigned.get(r.i);
+    r.basin = assigned.get(r.basin) || r.i;
+  }
+  const byId = new Map(rows.map(r => [r.i, r]));
+  for (const r of rows) {
+    let parent = r;
+    while (byId.has(parent.parent)) parent = byId.get(parent.parent);
+    if (parent.parent) r.basin = locked.get(parent.parent)?.basin || parent.parent;
+  }
+  for (const lake of pack.features || []) {
+    if (!isActiveLake(lake)) continue;
+    for (const field of ["river", "outlet"]) {
+      if (!lake[field]) continue;
+      if (assigned.has(lake[field])) lake[field] = assigned.get(lake[field]);
+      else delete lake[field];
+    }
+    if (Array.isArray(lake.inlets)) lake.inlets = lake.inlets.map(id => assigned.get(id)).filter(Boolean);
+  }
+  pack.rivers = rivers.rivers = rows;
+  const {cells} = pack;
+  for (const cell of cells.i) {
+    const id = cells.r[cell];
+    if (!id) continue;
+    cells.r[cell] = assigned.get(id) || 0;
+    if (!cells.r[cell]) cells.conf[cell] = 0;
+  }
+  for (const r of rows) for (const c of r.cells) if (cells.h[c] >= WATER_LEVEL && !cells.r[c]) cells.r[c] = r.i;
+}
+
+export function refreshMergedRivers({rivers, pack}) {
+  const {cells} = pack, rows = rivers.rivers;
+  const owners = new Map();
+  for (const r of rows) for (const c of Array.isArray(r.cells) ? r.cells : []) {
+    if (cells.h[c] >= WATER_LEVEL && (!owners.has(c) || r.i === cells.r[c])) owners.set(c, r.i);
+  }
+  // 汇流格旧主河可能已消失，不能把该格悬挂到无关的同号河流。
+  for (const cell of cells.i) if (cells.r[cell]) cells.r[cell] = owners.get(cell) || 0;
+  Object.assign(rivers.metadata, {
+    rivers: rows.length, sources: rows.length,
+    segments: rows.reduce((n, r) => n + Math.max(0, (r.points?.length || 0) - 1), 0),
+    longest: rows.reduce((n, r) => Math.max(n, r.cells?.length || 0), 0),
+    cellsWithRiver: countPositive(cells.r), confluences: countPositive(cells.conf), maxFlux: maxValue(cells.fl)
+  });
+}
+
 export function prepareRiverTerrain(pack, options = {}, profile = null) {
   const stage = (id, label, task) => profile?.stage ? profile.stage(id, label, task) : task();
   const variation = stage("variation", "生成河流扰动", () => createRiverVariation(pack.cells, options));
@@ -232,7 +345,7 @@ function collectRiverLakeDrainageExpectations(expectationPack, drainage, effecti
   }
   const lakes = new Map();
   for (const lake of expectationPack.features || []) {
-    if (!lake || lake.type !== "lake") continue;
+    if (!isActiveLake(lake)) continue;
     const lakeId = Number(lake.i ?? lake.id);
     const entry = entriesByLakeId.get(lakeId) || null;
     lakes.set(lakeId, {
@@ -262,7 +375,7 @@ function summarizeLakeOverflow(features) {
     noEscape: 0
   };
   for (const feature of features || []) {
-    if (!feature || feature.type !== "lake") continue;
+    if (!isActiveLake(feature)) continue;
     summary.lakes++;
     if (feature.overflow?.status === "natural-outlet") summary.naturalOutlets++;
     else if (feature.overflow?.status === "overflow-channel") summary.overflowChannels++;
@@ -520,7 +633,7 @@ function detectCloseLakes(pack, heights) {
   const {cells, features} = pack;
 
   for (const feature of features || []) {
-    if (!feature || feature.type !== "lake") continue;
+    if (!isActiveLake(feature)) continue;
     delete feature.closed;
     if (!feature.shoreline?.length) {
       feature.closed = false;
@@ -592,7 +705,7 @@ function resolveDepressions(pack, heights, variation = null, options = {}) {
 
     if (iteration < checkLakeMaxIteration) {
       for (const lake of features || []) {
-        if (!lake || lake.type !== "lake" || lake.closed || !lake.shoreline?.length) continue;
+        if (!isActiveLake(lake) || lake.closed || !lake.shoreline?.length) continue;
         const minHeight = minHeightValue(lake.shoreline, heights);
         if (minHeight >= 100 || lake.height > minHeight) continue;
 
@@ -644,7 +757,7 @@ function resolveDepressionsSourceLike(pack, heights, variation = null) {
 
     if (iteration < checkLakeMaxIteration) {
       for (const lake of features || []) {
-        if (!lake || lake.type !== "lake" || lake.closed || !lake.shoreline?.length) continue;
+        if (!isActiveLake(lake) || lake.closed || !lake.shoreline?.length) continue;
         const minHeight = minHeightValue(lake.shoreline, heights);
         if (minHeight >= 100 || lake.height > minHeight) continue;
 
@@ -734,7 +847,7 @@ function defineLakeClimateData(grid, pack, heights, options = {}, variation = nu
   const escapeField = buildLakeEscapeField(pack, heights);
 
   for (const feature of features || []) {
-    if (!feature || feature.type !== "lake") continue;
+    if (!isActiveLake(feature)) continue;
 
     feature.flux = getLakeFlux(grid, cells, feature, variation);
     feature.temp = getLakeTemperature(grid, cells, feature);
@@ -887,7 +1000,7 @@ function flowDown(pack, riverPaths, riverParents, toCell, fromFlux, riverId, hyd
 
   if (!toLand) {
     const waterBody = features[cells.f[toCell]];
-    if (waterBody?.type === "lake") {
+    if (isActiveLake(waterBody)) {
       const lakeGuard = frozenLakeGuard(lockContext, waterBody);
       if (!lakeGuard?.river && (!waterBody.river || fromFlux > (waterBody.enteringFlux || 0))) {
         waterBody.river = riverId;
@@ -963,12 +1076,12 @@ function defineRivers({grid, pack, riverPaths, riverParents, options, nameGenera
 }
 
 function isLakeOutletRiver(pack, riverId) {
-  return (pack.features || []).some(feature => feature?.type === "lake" && Number(feature.outlet) === Number(riverId));
+  return (pack.features || []).some(feature => isActiveLake(feature) && Number(feature.outlet) === Number(riverId));
 }
 
 function defineLakeNames(pack, nameGenerator) {
   for (const feature of pack.features || []) {
-    if (!feature || feature.type !== "lake") continue;
+    if (!isActiveLake(feature)) continue;
     const cultureId = pack.cells.culture?.[feature.firstCell] || 0;
     const culture = pack.cultures?.[cultureId];
     feature.name = nameGenerator.makeLakeName({
@@ -1008,7 +1121,7 @@ function calculateConfluenceFlux(cells, heights, lockContext = null) {
 
 function cleanupLakeData(pack, lockContext = null) {
   const lakesById = new Map((pack.features || [])
-    .filter(feature => feature?.type === "lake")
+    .filter(isActiveLake)
     .map(feature => [Number(feature.i ?? feature.id), feature]));
   const validInletsByLake = new Map();
   for (const river of pack.rivers || []) {
@@ -1019,7 +1132,7 @@ function cleanupLakeData(pack, lockContext = null) {
     validInletsByLake.get(lakeId).push(Number(river.i ?? river.id));
   }
   for (const feature of pack.features || []) {
-    if (!feature || feature.type !== "lake") continue;
+    if (!isActiveLake(feature)) continue;
     const guard = frozenLakeGuard(lockContext, feature);
     if (!guard?.river) delete feature.river;
     delete feature.enteringFlux;

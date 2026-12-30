@@ -92,6 +92,10 @@ export function zoneParticipant(role, kind, id, nameSnapshot = "") {
   return normalizeZoneParticipant({role, ref: {kind, id, nameSnapshot}});
 }
 
+export function zoneTypeLabel(type) {
+  return ({Warzone: "战区", Invasion: "入侵区", Rebels: "叛乱区", Proselytism: "传教区", Crusade: "圣战区", Disease: "疫病区", Disaster: "灾害区", Eruption: "喷发区", Avalanche: "雪崩区", Fault: "断层区", Flood: "洪水区", Tsunami: "海啸区", Wilderness: "无人区", Desert: "沙漠", Swamp: "沼泽", DeepForest: "密林", Grassland: "草原", Tundra: "苔原 / 冰原", Highland: "高地 / 山地", Badlands: "荒地", VolcanicLand: "火山地带", Custom: "自定义地区"})[type] || type;
+}
+
 export function zoneStatusLabel(status) {
   return ({active: "进行中", planned: "筹备中", resolved: "已结束", incomplete: "参与方待补充", invalid: "参与方引用已失效"})[status] || "参与方待补充";
 }

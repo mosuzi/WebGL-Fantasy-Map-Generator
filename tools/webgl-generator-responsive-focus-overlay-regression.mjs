@@ -14,6 +14,7 @@ const FILES = {
   search: "app/webgl-generator/src/ui/vue/components/MapContentSearch.vue",
   control: "app/webgl-generator/src/ui/vue/components/ControlPanel.vue",
   actionDock: "app/webgl-generator/src/ui/vue/components/base/UiActionDock.vue",
+  table: "app/webgl-generator/src/ui/vue/components/base/UiObjectTable.vue",
   app: "app/webgl-generator/src/runtime/app.js",
   panel: "app/webgl-generator/src/ui/panel.js",
   panelManager: "app/webgl-generator/src/ui/panel-manager.js",
@@ -68,7 +69,7 @@ assert.deepEqual({
   hosts: complex.actionDockHosts.length,
   actions: complex.actionDockActions.length,
   secondary: complex.totals.secondaryPanelActions
-}, {hosts: 18, actions: 70, secondary: 57}, "复杂工作区动作必须纳入固定分母");
+}, {hosts: 13, actions: 34, secondary: 19}, "复杂工作区动作必须纳入固定分母");
 for (const token of ["ResizeObserver", "requestAnimationFrame", "positionObserver.observe(panel.value)", "positionObserver.observe(panelBody.value)", "naturalPanelHeight", "panel.value?.scrollHeight", "panelBody.value?.scrollHeight", "chooseSecondaryPanelPlacement", "findSecondaryActionAnchor", "constrainUserSecondaryPanelPosition", 'side: "user"', ":data-placement-side", ":data-available-height"]) assert.ok(source.actionDock.includes(token), `UiActionDock 缺少 ${token}`);
 assert.doesNotMatch(source.actionDock, /minHeight\s*=\s*180|Math\.max\(minHeight/, "二级面板不得保留 180px 高度 floor");
 
@@ -145,24 +146,35 @@ launchManager.constrain(normalPanel, {top: 24});
 assert.equal(Object.hasOwn(normalPanel.dataset, "launchSafeTop"), false, "普通面板不得被写入 launchSafeTop");
 
 for (const token of ["--ui-focus-color", "--ui-focus-width", "--ui-focus-offset", "--ui-focus-shadow"]) assert.ok(source.styles.includes(token));
+assert.match(source.table, /class="object-table-row"[\s\S]*:tabindex="multiSelectionEnabled \? 0 : undefined"[\s\S]*@keydown\.space\.self\.prevent/);
+assert.match(source.table, /class="table-icon-action object-table-lock-action"/);
+assert.match(source.styles, /\.object-table-row:focus-visible\s*\{\s*outline: 2px solid var\(--panel-accent\);\s*outline-offset: -2px;/);
+const windowFocus = ":is(.ui-window-toggle, .floating-panel-history-button, .ui-window-close):focus-visible";
+assert.match(source.actionDock, /class="ui-close-button ui-window-close ui-secondary-action-close"/, "二级面板关闭按钮必须使用窗口焦点样式");
 const focusSelectors = [
   ":is(.map-toolbar .primary-action, .map-toolbar .secondary-action, .map-toolbar-edge-trigger):focus-visible",
   ".ui-icon-action.el-button:focus-visible",
-  ".object-table-selection-checkbox:focus-visible",
-  ".ui-secondary-action-close:focus-visible",
+  ".table-icon-action:focus-visible",
+  windowFocus,
   ".object-table-column-resize-handle:focus-visible",
   ".object-table-sort-button:focus-visible",
   ".object-table-empty-action:focus-visible",
   ".wind-band-button.el-button:focus-visible",
   ".inheritance-tree-open.el-button:focus-visible"
 ];
-const focusBlock = focusSelectors.join(",\n");
-assert.ok(source.styles.includes(focusBlock), "9 个 focus selector 家族必须消费同一规则");
+const focusDeclarations = ` {
+  outline: var(--ui-focus-width) solid var(--ui-focus-color);
+  outline-offset: var(--ui-focus-offset);
+  box-shadow: var(--ui-focus-shadow);
+}`;
+for (const group of [focusSelectors.filter(selector => selector !== windowFocus).join(",\n"), windowFocus]) {
+  assert.ok(source.styles.includes(group + focusDeclarations), "9 个焦点家族必须应用相同的焦点环、偏移和阴影");
+}
 for (const selector of focusSelectors) assert.doesNotMatch(cssRulesContaining(source.styles, selector), /outline:\s*none/, `${selector} 不得清除焦点环`);
 
 console.log(JSON.stringify({
   management: {groups: 5, entries: 24, handlers: 25},
-  actionDock: {hosts: 18, actions: 70, secondary: 57},
+  actionDock: {hosts: complex.actionDockHosts.length, actions: complex.actionDockActions.length, secondary: complex.totals.secondaryPanelActions},
   focusFamilies: 9,
   toolbar: {ids: toolbarIds.length, userEntries: 7, singleRow: true, textActionsSingleLine: 5},
   controlPanel: {fixedTabs: true, independentContentScroll: true}

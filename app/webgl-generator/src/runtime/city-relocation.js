@@ -36,16 +36,16 @@ export function inspectCityMoveFast(map, cityId, target = {}) {
   const city = findCity(map, id);
   if (!Number.isInteger(id) || id < 0 || !city) return invalidPreview(id, "missing-city", `找不到城市 #${cityId}`);
   const burg = findBurg(map, city);
-  if (!burg) return invalidPreview(id, "missing-burg", `城市 #${id} 缺少 burg 镜像`);
+  if (!burg) return invalidPreview(id, "missing-burg", `城市 #${id} 的城镇资料不完整`);
   const source = {
     gridCell: normalizeCell(city.cell ?? map?.pack?.cells?.g?.[city.packCell]),
     packCell: normalizeCell(city.packCell ?? burg.cell),
     point: [finiteCoordinate(city.x ?? burg.x), finiteCoordinate(city.y ?? burg.y)]
   };
   const destination = resolveTarget(map, target);
-  if (!destination) return invalidPreview(id, "missing-cell-mapping", "目标缺少完整的 grid / pack cell 映射", {source});
+  if (!destination) return invalidPreview(id, "missing-cell-mapping", "此处无法放置城镇，请选择陆地。", {source});
   const gridHeight = Number(map?.grid?.cells?.h?.[destination.gridCell]);
-  if (!Number.isFinite(gridHeight) || gridHeight < 20) reasons.push("目标必须是陆地 cell");
+  if (!Number.isFinite(gridHeight) || gridHeight < 20) reasons.push("城镇只能移到陆地上。");
 
   const owners = readTargetOwners(map, destination);
   const oldOwners = {
@@ -83,7 +83,7 @@ export function inspectCityMoveFast(map, cityId, target = {}) {
     reason: portPlacement.reason
   };
   if (port.status === "cleared") warnings.push("原港口在目标失效，港口将清除并删除关联海路");
-  if (port.status === "changed-feature") warnings.push(`港口将改连水体 feature #${port.feature}`);
+  if (port.status === "changed-feature") warnings.push(`港口将改连水域 #${port.feature}`);
   const changed = source.gridCell !== destination.gridCell
     || source.packCell !== destination.packCell
     || source.point[0] !== anchor[0]
@@ -114,7 +114,7 @@ export function inspectCityMoveFast(map, cityId, target = {}) {
       staleSystems: ["economy", "diplomacy", "military", "zones", "population-points"]
     },
     summary: valid
-      ? changed ? `城市 #${id} 可移动至 grid #${destination.gridCell} / pack #${destination.packCell}` : `城市 #${id} 已位于目标位置`
+      ? changed ? `${city.name || burg.name || "城镇"}可移到这里。` : `城市 #${id} 已位于目标位置`
       : reasons.join("；")
   };
 }
@@ -389,6 +389,31 @@ function syncPoliticalRoles(map, preview) {
   else if (plan.movedCapital && preview.owners.after.state > 0) applyStateCapitalPlan(map, {id: preview.owners.after.state, replacementCityId: preview.city.id});
   if (plan.targetProvince) applyProvinceCapitalPlan(map, {id: plan.targetProvince.id, replacementCityId: preview.city.id});
   else if (plan.movedProvincial && preview.owners.after.province > 0) applyProvinceCapitalPlan(map, {id: preview.owners.after.province, replacementCityId: preview.city.id});
+}
+
+// 同一城镇既可为首都也可为省会。删除与迁移沿用同一套候选资格、排序和双表写入。
+export function replaceDeletedCityRoles(map, city, burg, snapshot) {
+  const changes = new Set([city.id]);
+  for (const [kind, role, pointer, key, choose, apply, valid] of [
+    ["states", "capital", "capital", "state", chooseStateCapitalCandidate, applyStateCapitalPlan, validStateCapitalCity],
+    ["provinces", "provincial", "burg", "province", chooseProvinceCapitalCandidate, applyProvinceCapitalPlan, validProvinceCapitalCity]
+  ]) {
+    for (const id of new Set([ownerId(city[key]), ownerId(burg?.[key])])) {
+      const owner = readPolitical(map, kind, id);
+      if (!id || !owner || owner.removed) continue;
+      const pointsHere = [owner, map.pack?.[kind]?.[id]].some(row => Number(row?.[pointer]) === Number(city.burgId));
+      if (!pointsHere && (!(city[role] || burg?.[role]) || valid(map, id, city.id))) continue;
+      const replacement = choose(map, id, city.id);
+      snapshot.watch("politics." + kind, id);
+      snapshot.watch("pack." + kind, id);
+      if (replacement) {
+        snapshot.watchCity(replacement);
+        changes.add(replacement.id);
+      }
+      apply(map, {id, replacementCityId: replacement?.id, fallbackPackCell: owner.center, fallbackGridCell: owner.gridCenter});
+    }
+  }
+  return changes;
 }
 
 function applyStateCapitalPlan(map, plan) {

@@ -29,7 +29,7 @@ export function pushPoliticalBoundaryStrokes(vertices, paths, context, color, wi
   for (const path of paths?.boundaries || []) {
     pushWorldPolylineMesh(vertices, context, path.points, color, widthWorld, {
       closed: pointsNear(path.points?.[0], path.points?.[path.points.length - 1]),
-      joinMode: "none",
+      joinMode: "connected",
       dashWorld
     });
   }

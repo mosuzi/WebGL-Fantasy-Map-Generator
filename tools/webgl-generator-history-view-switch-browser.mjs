@@ -41,7 +41,8 @@ try {
   await page.locator('[data-control-tab="themes"]').click();
   const controls = page.locator(".view-mode-segmented");
   const modes = await controls.locator("[data-mode]").evaluateAll(nodes => nodes.map(node => node.dataset.mode));
-  assert.equal(new Set(modes).size, 12);
+  assert.deepEqual(modes, ["height", "temperature", "precipitation", "biomes", "cultures", "religions",
+    "diplomacy", "governments", "states", "provinces", "regions", "population", "terrain"]);
   async function switchView(mode) {
     await controls.locator(".el-segmented__item").nth(modes.indexOf(mode)).click();
     await page.waitForFunction(expected => window.__webglGeneratorApp.renderer.colorMode === expected, mode, {timeout:30000});
@@ -61,6 +62,24 @@ try {
   const waitName = name => page.waitForFunction(([id, expected]) => window.__webglGeneratorApp.map.politics.states[id].name === expected, [setup.stateId, name]);
   await waitName(edited);
   await statePanel.locator(".floating-panel-close").click();
+  for (const panelId of ["climate", "feature", "economy"]) {
+    if (!await page.locator('[data-control-tab="management"]').isVisible()) await page.locator("#open-generation-panel").click();
+    await page.locator('[data-control-tab="management"]').click();
+    await page.locator(`#open-${panelId}-panel`).click();
+    const panel = page.locator(`[data-panel-id="${panelId}-panel"]`);
+    for (const [button, name] of [["撤销", setup.original], ["重做", edited]]) {
+      await panel.getByRole("button", {name:button, exact:true}).click();
+      await waitName(name);
+      await waitForApiReady(page, 30000);
+      const current = await page.evaluate(id => {
+        const {map, editHistory} = window.__webglGeneratorApp;
+        const {undo, redo} = editHistory.getStats();
+        return [map.pack.states[id].name, undo, redo];
+      }, setup.stateId);
+      assert.deepEqual(current, [name, setup.history + Number(button === "重做"), Number(button === "撤销")], panelId);
+    }
+    await panel.locator(".floating-panel-close").click();
+  }
   if (!await page.locator('[data-control-tab="themes"]').isVisible()) await page.locator("#open-generation-panel").click();
   await page.locator('[data-control-tab="themes"]').click();
   await page.evaluate(() => {

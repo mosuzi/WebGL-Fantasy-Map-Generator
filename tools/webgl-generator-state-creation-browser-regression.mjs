@@ -106,20 +106,38 @@ try {
     };
   }, profile.result.data?.result?.cityId);
   assert.deepEqual(newCapitalOverlay, {icon: true, label: true}, "新建国家补建的首都城市应立即出现在地图图标和标签中");
-  const labelStyles = await page.evaluate(({createdId, originalId}) => {
+  const labelStyles = await page.evaluate(async ({createdId, originalId}) => {
     const read = id => {
       const node = document.querySelector(`.state-label[data-label-target-id="${id}"]`);
       if (!node) return null;
       const style = getComputedStyle(node);
+      const item = window.__webglGeneratorApp.renderer.labelItems.find(item => item.node === node);
       return {selected: node.classList.contains("selected"), color: style.color, textShadow: style.textShadow,
-        fontFamily: style.fontFamily, fontSize: style.fontSize, fontWeight: style.fontWeight, stroke: style.webkitTextStroke};
+        fontFamily: style.fontFamily, fontSize: style.fontSize, fontWeight: style.fontWeight,
+        stroke: style.webkitTextStroke, strokeColor: style.webkitTextStrokeColor, baseStroke: item.resolvedStyle.strokeWidth};
     };
-    return {created: read(createdId), original: read(originalId)};
+    const select = async id => {
+      const result = await window.webglGeneratorApi.selection.select({kind: "state", id});
+      if (!result.ok) throw new Error(JSON.stringify(result.error));
+      await new Promise(resolve => requestAnimationFrame(resolve));
+    };
+    const created = read(createdId), original = read(originalId);
+    await select(originalId);
+    const unselected = read(createdId), selectedOriginal = read(originalId);
+    await select(createdId);
+    return {created, original, unselected, selectedOriginal, restored: read(createdId)};
   }, {createdId: profile.result.data?.result?.stateId, originalId: sample.oldStateId});
   assert.ok(labelStyles.created?.selected && labelStyles.original && !labelStyles.original.selected,
     `新增国家应已选中且旧国未选中：${JSON.stringify(labelStyles)}`);
   const textStyle = ({selected, ...style}) => style;
-  assert.deepEqual(textStyle(labelStyles.created), textStyle(labelStyles.original),
+  assert.equal(labelStyles.unselected.selected, false);
+  assert.equal(labelStyles.selectedOriginal.selected, true);
+  assert.deepEqual(textStyle(labelStyles.created), textStyle(labelStyles.unselected), "选中不能改变新国家的实际描边与文字样式");
+  assert.deepEqual(textStyle(labelStyles.original), textStyle(labelStyles.selectedOriginal), "选中不能改变原国家的实际描边与文字样式");
+  assert.deepEqual(labelStyles.restored, labelStyles.created);
+  // 两国按各自领土适配字形，最终线宽随实际字号缩放。基础描边和颜色必须一致。
+  const baseStyle = ({stroke, ...style}) => textStyle(style);
+  assert.deepEqual(baseStyle(labelStyles.created), baseStyle(labelStyles.original),
     "新增国家选中态应沿用统一国家标签的文字样式");
   const capitalProfile = await page.evaluate(gridCell => {
     const app = window.__webglGeneratorApp;
@@ -257,11 +275,15 @@ try {
   if (cellsTarget === 3000 || cellsTarget === 100000) {
     await page.evaluate(stateId => {
       const app = window.__webglGeneratorApp;
+      window.__webglGeneratorDebug?.collapse?.();
       app.panels.state.setTargetStateId(stateId);
       app.panels.state.open(app.map, app.editHistory.getStats());
     }, sample.oldStateId);
     const panel = page.locator('.floating-panel[data-panel-id="state-panel"]:not(.hidden)');
     await panel.waitFor({state: "visible"});
+    const located = await page.evaluate(id => window.webglGeneratorApi.selection.locate({kind: "state", id}), sample.oldStateId);
+    assert.equal(located.ok, true, JSON.stringify(located.error));
+    await waitForApiReady(page, 120000);
     await panel.locator('[data-action-id="StatePanel:delete"]').click();
     const target = await page.evaluate(stateId => {
       const app = window.__webglGeneratorApp;
@@ -348,6 +370,13 @@ try {
     health, dialogs, errors}, null, 2));
   assert.ok(health.every(event => Number(event.detail?.durationMs || 0) <= 200), "建国与删除不应出现超过 200ms 的 LongTask");
   if (cellsTarget === 3000) {
+    // Compare shadow dimensions at the same map scale used after loading the file.
+    const fit = async () => {
+      await page.locator("#fit-view").click();
+      await page.waitForFunction(() => window.__webglGeneratorApp.renderer.camera.scale === 1);
+      await waitForApiReady(page, 120000);
+    };
+    await fit();
     const customStyle = await page.evaluate(({createdId, originalId}) => {
       const api = window.webglGeneratorApi;
       const updated = api.edit.labels.setStyle("state", {color: "#943b57", shadowColor: "#293038", shadowOffsetX: 1, shadowOffsetY: 2, shadowBlur: 3});
@@ -373,6 +402,7 @@ try {
     await page.evaluate(() => window.__webglGeneratorApp.panelManager.close("state-panel"));
     await page.waitForTimeout(250);
     await page.screenshot({path: join(root, "docs/generated/screenshots/task-408-state-label-selection.png")});
+    await fit();
     const styleRoundtrip = await page.evaluate(async ({createdId, originalId}) => {
       const api = window.webglGeneratorApi;
       const read = id => {

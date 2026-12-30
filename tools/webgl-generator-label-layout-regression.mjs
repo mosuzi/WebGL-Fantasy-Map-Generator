@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 
 import {EditHistory} from "../app/webgl-generator/src/runtime/edit-history.js";
+import {collectLabelLayoutItems} from "../app/webgl-generator/src/renderer/placeholder-renderer.js";
 import {manualLabelPlacement} from "../app/webgl-generator/src/renderer/manual-label-path.js";
-import {createDeleteLabelCommand, createMoveCustomLabelCommand, ensureLabelStore} from "../app/webgl-generator/src/runtime/label-edit-commands.js";
+import {createAddCustomLabelCommand, createDeleteLabelCommand, createMoveCustomLabelCommand, ensureLabelStore} from "../app/webgl-generator/src/runtime/label-edit-commands.js";
 import {createPatchLabelLayoutCommand} from "../app/webgl-generator/src/runtime/label-layout-edit-commands.js";
 import {
   ensureLabelLayoutStore,
@@ -102,6 +103,20 @@ const lockedMove = createMoveCustomLabelCommand(1, {x: 60, y: 70});
 assert.equal(lockedMove.isNoop(context), true, "锁定手工标签仍允许拖动");
 assert.throws(() => lockedMove.apply(context), /已锁定位置/);
 const customDelete = createDeleteLabelCommand({targetKind: "custom", targetId: 1});
+{
+  const old = {id: "label:custom:1", kind: "label", objectId: "custom:1", body: "旧地名说明"};
+  const isolated = {map: {labels: structuredClone(map.labels), notes: {notes: [old]}}};
+  const remove = createDeleteLabelCommand({targetKind: "custom", targetId: 1});
+  remove.apply(isolated);
+  const add = createAddCustomLabelCommand({text: "另一地点", x: 17, y: 23});
+  add.apply(isolated);
+  assert.equal(add.getCreatedLabel().id, 2, "新增标签冒领了旧备注");
+  assert.deepEqual(isolated.map.notes.notes, [old]);
+  add.revert(isolated);
+  remove.revert(isolated);
+  assert.equal(isolated.map.labels.custom[0].id, 1);
+  assert.deepEqual(isolated.map.notes.notes, [old]);
+}
 history.execute(customDelete, context);
 assert.deepEqual(readLabelLayoutOverride(map, "custom", 1), {}, "删除手工标签没有清理布局覆盖");
 history.undo(context);
@@ -154,7 +169,17 @@ const [rendererSource, panelSource, mapIoSource, appSource] = await Promise.all(
   readFile(new URL("../app/webgl-generator/src/runtime/app.js", import.meta.url), "utf8")
 ]);
 assert.match(rendererSource, /hasManualLabelPriorities\(map\) \? sortLabelItemsByPriority\(labels\) : labels/, "旧图自动顺序与手工优先级排序没有明确分流");
-assert.match(rendererSource, /const ranked = hasManualLabelPriorities\(map\)[\s\S]*sortLabelItemsByPriority\(candidates\)[\s\S]*\.slice\(0, maxCityLabels\)/, "手工优先级没有在城市 LOD 截断前参与排序");
+assert.match(rendererSource, /const manualPriorities = hasManualLabelPriorities\(map\)[\s\S]*const ranked = manualPriorities[\s\S]*sortLabelItemsByPriority\(candidates\)[\s\S]*\.slice\(0, maxCityLabels\)/, "手工优先级没有在城市 LOD 截断前参与排序");
+const rankedMap = {
+  settlements: {cities: Array.from({length: 9}, (_, id) => ({
+    id, name: "城" + id, x: 10 + id, y: 20, population: 90 - id * 10
+  }))}
+};
+ensureLabelStore(rankedMap);
+const rankedIds = () => collectLabelLayoutItems(rankedMap, {labelOptions: {maxCityLabels: 8}}).map(row => row.targetId);
+assert.deepEqual(rankedIds(), [0, 1, 2, 3, 4, 5, 6, 7]);
+patchLabelLayout(rankedMap, "city", 8, {priority: 100});
+assert.deepEqual(rankedIds(), [8, 0, 1, 2, 3, 4, 5, 6], "排名末位的手工标签须先排序再截取");
 assert.match(rendererSource, /priorityLayout[\s\S]*boxesOverlapAny\(occupiedByPriority/, "手工优先级没有进入统一碰撞顺序");
 assert.match(rendererSource, /x: layout\.position\.x, y: layout\.position\.y/, "锁定世界锚点没有进入实时标签模型");
 assert.match(panelSource, /显示优先级[\s\S]*恢复自动优先级[\s\S]*锁定当前位置/, "标签面板缺少优先级或位置锁定入口");

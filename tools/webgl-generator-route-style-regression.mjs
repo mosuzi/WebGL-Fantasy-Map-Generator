@@ -34,6 +34,14 @@ const distant = routeVisualPath(trunk, routeCurveTolerance(0.5));
 assert.deepEqual(distant.points[distant.spans[0][1]], junction);
 assert.ok(distant.points.length < path.points.length, "远景应减少采样并保留路口");
 
+{
+  const hairpin = {type: "road", points: [[1142.5, 607.55], [1150.23, 608.81], [1138.29, 614.01]]};
+  const sharp = routeVisualPath(hairpin, routeCurveTolerance(12)), corner = sharp.spans[0][1];
+  const [before, tip, after] = sharp.points.slice(corner - 1, corner + 2);
+  assert.deepEqual(tip, hairpin.points[1], "急转路口不可漂移");
+  assert.ok((tip[0] - before[0]) * (after[0] - tip[0]) + (tip[1] - before[1]) * (after[1] - tip[1]) > 0, "不等长路段不能在锚点消掉两侧切线");
+}
+
 const offsetPoint = path.points.slice(1, crossing).find(point => Math.abs(point[1] - junction[1]) > 0.45);
 assert.ok(offsetPoint, "夹具应命中偏离旧折线的可见曲线");
 const routeMap = {metadata: {graphWidth: 1024, graphHeight: 768}, settlements: {routes: [trunk, branch], cities: []}};
@@ -86,6 +94,36 @@ assert.ok(sparseBend.slice(1).every(([x, y], index) => (x - sparseBend[index][0]
 assert.deepEqual(sparseTrail, sparseBefore);
 const dryPath = routeVisualPath(enclosedTrail, undefined, landMap);
 assert.deepEqual(dryPath.points.slice(dryPath.spans[1][0]), routeVisualPath(enclosedTrail).points.slice(routeVisualPath(enclosedTrail).spans[1][0]), "原折线过水时不得为平滑新增路径");
+{
+  const road = {id: 216, type: "road", cells: [8, 10, 12], points: [[15, 15], [35, 15], [55, 15]]};
+  const grid = structuredClone(landGrid);
+  grid.cells.h[10] = 45;
+  grid.cells.h[17] = 18;
+  road.points[1] = [35, 25];
+  const map = {metadata: waterBounds, grid, settlements: {routes: [road], cities: []}};
+  const saved = structuredClone(road), index = buildObjectPickingIndex(map);
+  const atlas = seaRouteWater(map);
+  for (const tolerance of [undefined, routeCurveTolerance(0.5)]) {
+    const dry = routeVisualPath(road, tolerance, map);
+    assert.deepEqual([dry.points[0], dry.points.at(-1)], [road.points[0], road.points.at(-1)]);
+    assert.ok(dry.points.every(p => !atlas.isWater(atlas.locate(p))));
+    assert.ok(dry.points.slice(1).every((p, i) => atlas.clearLand(dry.points[i], p, 0)), "陆路与错位的中间点必须避开水面");
+    assert.equal(dry.spans[1][0], dry.spans[0][1]);
+  }
+  const dry = routeVisualPath(road, undefined, map);
+  assert.equal(pickRoute(map, index, ...dry.points[dry.spans[0][1]], 0.05)?.id, road.id);
+  assert.equal(pickRoute(map, index, 35, 25, 0.05), null);
+  grid.cells.h[17] = 30;
+  invalidateSeaRouteWater(map, [17]);
+  const inland = routeVisualPath(road, undefined, map);
+  assert.deepEqual(inland.points[inland.spans[0][1]], road.points[1], "岸线撤销后应使用原路点");
+  const water = new Float32Array(18);
+  [[30, 27], [35, 20], [40, 27]].forEach(([x, y], i) => water.set([x / waterBounds.graphWidth * 2 - 1, 1 - y / waterBounds.graphHeight * 2], i * 6));
+  setSeaRouteShoreSurface(map, null, new Float32Array(), null, water);
+  const curved = routeVisualPath(road, undefined, map);
+  assert.ok(curved.points.slice(1).every((p, i) => atlas.clearLand(curved.points[i], p, 0)), "平滑新增的水面在无海路地图上也必须避开");
+  assert.deepEqual(road, saved);
+}
 const backtrack = {type: "road", points: [[6, 7], [8, 9], [6, 7], [5, 9]]};
 assert.ok(routeVisualPath(backtrack).points.every(point => point.every(Number.isFinite)), "原路折返不得产生非有限的绘制坐标");
 const coastMap = {metadata: waterBounds, grid: waterGrid, settlements: {routes: [coastalRoute], cities: []}};

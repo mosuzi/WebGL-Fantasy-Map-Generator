@@ -316,7 +316,19 @@ export function fingerprintGridStructure(grid) {
   feed(grid.vertices?.p?.length || 0);
   for (let cell = 0; cell < grid.points.length; cell++) {
     const point = grid.points[cell];
-    feed(`${round(point?.[0] || 0, 4)},${round(point?.[1] || 0, 4)}:${Number(grid.cells.h?.[cell])}:${(grid.cells.c?.[cell] || []).join(",")}|`);
+    // Preserve the joined row's encoding without allocating the entire row and neighbor string.
+    feed(round(point?.[0] || 0, 4));
+    feed(",");
+    feed(round(point?.[1] || 0, 4));
+    feed(":");
+    feed(Number(grid.cells.h?.[cell]));
+    feed(":");
+    const neighbors = grid.cells.c?.[cell];
+    for (let i = 0; i < (neighbors?.length || 0); i++) {
+      if (i) feed(",");
+      if (neighbors[i] != null) feed(neighbors[i]);
+    }
+    feed("|");
   }
   return (hash >>> 0).toString(16).padStart(8, "0");
 }

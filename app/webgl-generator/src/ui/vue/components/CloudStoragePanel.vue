@@ -1,8 +1,8 @@
 <template>
   <div class="cloud-storage-panel" :aria-busy="state.busy ? 'true' : 'false'">
     <div class="cloud-storage-notice">
-      <strong>在自己的云盘保存或导入完整地图</strong>
-      <span>短期授权保留在当前标签页；刷新后自动恢复，关闭标签页或令牌到期后需要重新连接。</span>
+      <strong>在云盘保存或导入完整地图</strong>
+      <span>刷新页面会自动恢复连接。关闭标签页或授权到期后需重新连接。</span>
     </div>
 
     <div class="cloud-storage-provider-tabs" role="tablist" aria-label="云存储服务">
@@ -23,15 +23,15 @@
     <template v-if="selectedProvider">
       <div v-if="!selectedProvider.configured" class="cloud-storage-configuration" data-cloud-state="unconfigured">
         <strong>{{ selectedProvider.label }} 尚未配置</strong>
-        <p>当前站点尚未配置此云端存储服务。你仍可在“简介”页保存到当前浏览器，或导出完整地图文件；如需连接云盘，请联系站点部署者。</p>
+        <p>请联系站点部署者开通。你也可以在“简介”页保存到当前浏览器，或导出完整地图。</p>
         <p v-if="selectedProvider.configurationError && debugEnabled">{{ selectedProvider.configurationError }}</p>
         <code v-for="field in debugEnabled ? missingConfiguration : []" :key="field">{{ field }}</code>
-        <a href="https://github.com/mosuzi/fmg-gl/blob/main/docs/deployment/cloud-storage.md" target="_blank" rel="noreferrer">查看自部署配置说明</a>
+        <a href="https://github.com/mosuzi/WebGL-Fantasy-Map-Generator/blob/main/docs/deployment/cloud-storage.md" target="_blank" rel="noreferrer">查看自部署配置说明</a>
       </div>
 
       <template v-else>
         <div class="cloud-storage-connection" :data-cloud-state="selectedProvider.connected ? 'connected' : 'disconnected'">
-          <span>{{ selectedProvider.connected ? "已连接；短期令牌保留在当前标签页" : "尚未连接账号" }}</span>
+          <span>{{ selectedProvider.connected ? "已连接当前标签页" : "尚未连接账号" }}</span>
           <UiButton v-if="selectedProvider.connected" variant="secondary" :disabled="state.busy" @click="callbacks.onDisconnect">断开连接</UiButton>
           <UiButton v-else :disabled="state.busy" @click="callbacks.onConnect">连接 {{ selectedProvider.label }}</UiButton>
         </div>

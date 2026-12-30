@@ -82,6 +82,14 @@ const checksumDecoder = createWorkerGraphDecoder({streamId: "checksum", checksum
 for (const packet of checksumPackets) checksumDecoder.push(packet);
 assert.deepEqual(checksumDecoder.finish(), {map: {cells: [1, 2, 3]}, kind: "zones"});
 assert.match(checksumDecoder.checksum, /^s1:[0-9a-f]{16}$/u, "完整输入流必须生成稳定 s1 checksum");
+assert.equal(checksumDecoder.checksum, "s1:f288a87432f80868", "沿用旧版传输校验值");
+const mixed = {text: "山河🧭水\u0000", array: [null, -0, 0, NaN, {}, []], bytes: new Uint16Array([3, 1024, 65100])};
+const mixedDecoder = createWorkerGraphDecoder({streamId: "checksum", checksum: true});
+for await (const packet of encodeWorkerGraph(mixed, {streamId: "checksum", checksum: true, yieldToMain: async () => {}})) {
+  mixedDecoder.push(structuredClone(packet.message));
+}
+assert.deepEqual(mixedDecoder.finish(), mixed);
+assert.equal(mixedDecoder.checksum, "s1:fbf2c2bdfee1ca69", "高位字符、代理对和类型数组须保留旧校验值");
 const poisonedChecksumDecoder = createWorkerGraphDecoder({streamId: "checksum", checksum: true});
 assert.throws(() => {
   for (const packet of checksumPackets) poisonedChecksumDecoder.push(packet.done ? {...packet, checksum: "s1:0000000000000000"} : packet);

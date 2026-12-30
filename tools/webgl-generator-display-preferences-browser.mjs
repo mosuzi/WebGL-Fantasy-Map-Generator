@@ -50,7 +50,7 @@ try {
     return {revision: app.mapRevision.getSnapshot(), history: app.editHistory.getStats(), checksum: app.map.metadata.checksum};
   });
   // 只读取正式画布，像素留在隔离页面中比较，避免传回整帧。
-  const pixels = (reset = false) => page.evaluate(reset => {
+  const pixels = (reset = false, stable = false) => page.evaluate(({reset, stable}) => {
     const renderer = window.__webglGeneratorApp.renderer;
     const {gl, canvas} = renderer;
     const data = new Uint8Array(canvas.width * canvas.height * 4);
@@ -59,10 +59,17 @@ try {
     if (gl.getError() !== gl.NO_ERROR) throw new Error("画布像素读取失败");
     const current = new Uint32Array(data.buffer);
     if (reset) window.baseline = current;
+    if (stable) {
+      const prior = window.lastFrame;
+      for (let i = 0; i < current.length; i++) {
+        if (prior[i] !== current[i]) throw new Error(`静止视图像素发生变化（${i % canvas.width}, ${Math.floor(i / canvas.width)}）`);
+      }
+    }
+    window.lastFrame = current;
     let different = 0;
     for (let i = 0; i < current.length; i++) if (window.baseline[i] !== current[i]) different++;
     return different;
-  }, reset);
+  }, {reset, stable});
 
   const before = await facts();
   const coverage = await page.evaluate(() => window.webglGeneratorApi.info.capabilities().data.methodMetadataCoverage);
@@ -81,20 +88,52 @@ try {
 
   await page.getByRole("tab", {name: "样式", exact: true}).click();
   await page.locator(".style-scope-segmented .ui-segmented-el").getByText("国界效果", {exact: true}).click();
+  await page.evaluate(() => {
+    const renderer = window.__webglGeneratorApp.renderer;
+    const compositor = renderer.stateBorderHazeCompositor;
+    const calls = window.__blendCalls = [];
+    renderer.stateBorderHazeCompositor = {
+      ...compositor,
+      prepare() {
+        const created = compositor.prepare();
+        calls.push(["prepare", created]);
+        return created;
+      },
+      render(options) {
+        const result = compositor.render(options);
+        if (result.enabled) calls.push(["render", result.segmentCount]);
+        return result;
+      }
+    };
+    window.__restoreBlend = () => { renderer.stateBorderHazeCompositor = compositor; };
+  });
   const enabled = await set("setStateBorderBlend", {enabled: true});
+  const calls = await page.evaluate(() => {
+    window.__restoreBlend();
+    delete window.__restoreBlend;
+    return window.__blendCalls;
+  });
+  assert.deepEqual(calls[0], ["prepare", true], "冷启国界晕染应先准备所需尺寸的合成表面");
+  assert.ok(calls[1]?.[0] === "render" && calls[1][1] > 0, "准备完成后应绘出实际国界");
+  assert.equal(await page.evaluate(() => window.__webglGeneratorApp.renderer.stateBorderHazeCompositor.prepare()), false,
+    "相同画幅不应重设晕染表面");
   assert.deepEqual(enabled.stateBorderBlend, {enabled: true, widthWorld: 14, strength: 0.65});
   assert.equal(await page.locator("#state-border-blend-enabled").isChecked(), true);
   assert.equal(await page.locator("#state-border-blend-width").inputValue(), "14");
   assert.equal(await page.locator("#state-border-blend-strength").inputValue(), "0.65");
   const blend = await pixels();
   assert.ok(blend > 0, "国家视图未显示晕染");
+  for (let i = 0; i < 12; i++) {
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.equal(await pixels(false, true), blend);
+  }
   const invalid = await page.evaluate(async () => Promise.all([
     window.webglGeneratorApi.layers.setMapEdgeFade("false"),
     window.webglGeneratorApi.layers.setStateBorderBlend({enabled: false, strength: 2})
   ]));
   assert.deepEqual(invalid.map(result => result.error?.code), ["invalid_argument", "invalid_argument"]);
   assert.deepEqual(await display(), enabled);
-  assert.equal(await pixels(), blend);
+  assert.equal(await pixels(false, true), blend);
   await page.locator("#state-border-blend-enabled ~ .ui-switch-label").click();
   await page.waitForFunction(() => !window.webglGeneratorApi.layers.get().data.display.stateBorderBlend.enabled && !window.__webglGeneratorApp.runtimeOperationSnapshot?.busy);
   assert.equal(await pixels(), 0, "国界颜色未恢复");

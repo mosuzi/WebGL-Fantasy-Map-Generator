@@ -29,8 +29,10 @@ assert(MARKER_SYMBOL_OPTIONS.every(option => !option.value.startsWith("type:")),
 assert.match(panelSource, /const visual = resolveMarkerIconVisual\(marker\.type, storedVisual\);/, "面板读面必须使用 renderer 同一解析器");
 assert.match(panelSource, /startsWith\("type:"\)/, "面板必须识别自动图形键");
 assert.match(panelSource, /`自动：\$\{markerTypeLabel\(String\(value\)\.slice\(5\)\)\}`/, "自动图形必须显示具体 Marker 类型");
-assert.match(panelSource, /:disabled="isAutomaticVisualDraft"/, "自动图形未转换为手工键前不得提交");
-assert.match(panelSource, /if \(!selected\.value \|\| isAutomaticVisualDraft\.value\) return;/, "写面必须阻止 type:* 回写存档");
+assert.match(panelSource, /options: paletteOptions, disabled: isAutomaticVisualDraft\.value, apply: palette => applyVisual\(\{palette\}\)/, "自动图形未转换为手工键前不得提交配色");
+assert.match(panelSource, /if \(!selected\.value \|\| isAutomaticVisualDraft\.value && !patch\.symbol\) return;/, "自动图形必须先显式切换手工图形");
+assert.match(panelSource, /Object\.assign\(visualDraft, patch\);\s+if \(isAutomaticVisualDraft\.value\) return;[^}]*onVisualChange/, "合并补丁后仍须阻止 type:* 回写存档");
+assert.equal(MARKER_SYMBOL_OPTIONS.length, 16);
 assert.match(panelSource, /const symbolOptions = MARKER_SYMBOL_OPTIONS;/, "手工选项必须继续由旧 16 symbol 注册表派生");
 
 console.log(JSON.stringify({

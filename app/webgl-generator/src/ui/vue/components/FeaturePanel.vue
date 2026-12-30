@@ -64,6 +64,7 @@
 </template>
 
 <script setup>
+import {featureTypeLabel, featureGroupLabel} from "../../map-value-labels.js";
 import {RefreshLeft} from "@element-plus/icons-vue";
 import {computed} from "vue";
 import UiButton from "./base/UiButton.vue";
@@ -201,9 +202,9 @@ function featureRow(feature) {
   return {
     id,
     type,
-    typeLabel: typeLabel(type),
+    typeLabel: featureTypeLabel(type),
     group,
-    groupLabel: groupLabel(group),
+    groupLabel: featureGroupLabel(group),
     land: Boolean(feature.land),
     border: Boolean(feature.border),
     cells: Number(feature.cells || 0),
@@ -272,32 +273,6 @@ function handleEmptyAction(key) {
   if (key === "clear-filter") props.callbacks.onFilter?.("");
 }
 
-function typeLabel(type) {
-  return {
-    island: "陆地",
-    ocean: "海洋",
-    lake: "湖泊"
-  }[type] || type || "未知";
-}
-
-function groupLabel(group) {
-  return {
-    continent: "大陆",
-    island: "岛屿",
-    isle: "小岛",
-    lake_island: "湖中岛",
-    ocean: "大洋",
-    sea: "海",
-    gulf: "湾",
-    freshwater: "淡水湖",
-    salt: "盐湖",
-    frozen: "冻湖",
-    lava: "熔岩湖",
-    dry: "干湖",
-    sinkhole: "陷穴湖",
-    none: "未分组"
-  }[group] || group || "未分组";
-}
 
 function playerTopologyError(code) {
   if (["empty-selection", "invalid-cell"].includes(code)) return "请重新在地图上选择需要修改的连续范围。";

@@ -1,7 +1,6 @@
 import {riverShorePoints, sharedShore} from "./river-shores.js";
 import {pointInGridCell} from "./grid-point.js";
-import {isSharedCubicCurve, sampleCentripetalCatmullRom} from "./cubic-path.js";
-import {smoothWorldPath} from "../renderer/geometry.js";
+import {sampleRiverCenterline} from "./river-centerline.js";
 
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const cross = (a, b, p) => (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
@@ -68,8 +67,7 @@ function coastalPlain(map, river, land, water, mouth, spacing) {
   if (riverIds.size) {
     for (const other of map.rivers?.rivers || []) {
       if (!riverIds.has(other?.id ?? other?.i) || !other.points?.length) continue;
-      const points = isSharedCubicCurve(other.visualCurve) ? sampleCentripetalCatmullRom(other.points).points :
-        smoothWorldPath(riverShorePoints(map, other));
+      const {points} = sampleRiverCenterline(other, riverShorePoints(map, other));
       const range = 5 * spacing;
       for (let i = 1; i < points.length; i++) {
         const a = points[i - 1], b = points[i];

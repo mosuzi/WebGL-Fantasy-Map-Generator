@@ -393,6 +393,7 @@ async function importFullMap(page, filePath, before) {
     if (located.selectionKind !== "measurement") failures.push(`定位后 selection 类型异常：${located.selectionKind || "none"}`);
     if (!located.selectionExists) failures.push(`定位后 selection id 未匹配测量对象：${located.selectionId || "none"}`);
     if (located.selectedRows !== 1) failures.push(`定位后测量面板选中行数量异常：${located.selectedRows ?? "none"}`);
+    if (located.checkedRows !== 0) failures.push("测量定位改变了批量勾选");
     if (located.objectDetailsOpen) failures.push("测量定位不应打开通用对象详情面板");
     if (!interaction.updateExecuted || !interaction.undoRestored || !interaction.redoRestored || !interaction.finalUndoRestored) failures.push("测量编辑撤销重做链路不完整");
     if (!interaction.layerHidden || !interaction.layerRestored) failures.push("测量图层显隐未保持 overlay 一致");
@@ -483,17 +484,21 @@ async function waitForMeasurementPoint(page, id, expected) {
 async function locateFirstMeasurement(page) {
   const measurementCount = await page.evaluate(() => window.__webglGeneratorApp?.map?.measurements?.items?.length || 0);
   if (!measurementCount) throw new Error("没有可定位的测量对象");
-  await page.locator('[data-panel-id="measurement-panel"] .table-icon-action[aria-label="定位"]').first().click();
+  const panel = page.locator('[data-panel-id="measurement-panel"]');
+  const row = panel.locator(".object-table-row").filter({has: page.locator('.table-icon-action[aria-label="定位"]')}).first();
+  const expectedId = (await row.getAttribute("data-row-key"))?.match(/^s:(.+)$/)?.[1];
+  if (!expectedId || await panel.locator(".object-table-row.selected-row").count()) throw new Error("定位前目标缺失或已有批量勾选");
+  await row.locator('.table-icon-action[aria-label="定位"]').click();
   await page.waitForFunction(
-    () => {
+    id => {
       const app = window.__webglGeneratorApp;
-      const selectedRows = document.querySelectorAll('[data-panel-id="measurement-panel"] .object-table-row.selected-row').length;
+      const current = document.querySelectorAll('[data-panel-id="measurement-panel"] .object-table-row.current-row');
       return app?.selection?.object?.kind === "measurement" &&
-        app.map?.measurements?.items?.some(item => item?.id === app.selection.object.id) &&
-        selectedRows === 1 &&
+        app.selection.object.id === id && app.map?.measurements?.items?.some(item => item?.id === id) &&
+        current.length === 1 && current[0].dataset.rowKey === `s:${id}` && current[0].getAttribute("aria-current") === "true" &&
         app.renderer?.getStats?.()?.draw?.glError === 0;
     },
-    null,
+    expectedId,
     {timeout: timeoutMs}
   );
   return page.evaluate(() => {
@@ -504,7 +509,8 @@ async function locateFirstMeasurement(page) {
       selectionKind: app.selection?.object?.kind || "",
       selectionId,
       selectionExists: app.map?.measurements?.items?.some(item => item?.id === selectionId) || false,
-      selectedRows: document.querySelectorAll('[data-panel-id="measurement-panel"] .object-table-row.selected-row').length,
+      selectedRows: document.querySelectorAll('[data-panel-id="measurement-panel"] .object-table-row.current-row').length,
+      checkedRows: document.querySelectorAll('[data-panel-id="measurement-panel"] .object-table-row.selected-row').length,
       locateStatus: app.renderer?.locateStatus || "",
       objectDetailsOpen: Boolean(objectDetails && !objectDetails.hidden && objectDetails.offsetParent !== null),
       glError: app.renderer?.getStats?.()?.draw?.glError || 0

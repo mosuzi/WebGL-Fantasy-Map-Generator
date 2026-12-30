@@ -321,7 +321,7 @@ export function defineFeatureGroups(pack, grid, features = pack.features) {
   const islandMinSize = gridCellsNumber / 1000;
 
   for (const feature of features) {
-    if (!feature) continue;
+    if (!feature || feature.removed || feature.tombstone) continue;
     if (feature.type === "island") {
       const previousFeature = pack.features[pack.cells.f[feature.firstCell - 1]];
       feature.group = previousFeature?.type === "lake" ? "lake_island" : feature.cells > continentMinSize ? "continent" : feature.cells > islandMinSize ? "island" : "isle";

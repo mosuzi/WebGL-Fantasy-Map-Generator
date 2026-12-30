@@ -105,6 +105,15 @@ function auditPairedGroupSelection() {
   assert.deepEqual(selectedSea.map(burg => burg.port), [20, 20, 30, 30], "海路预算不足时必须按角色优先整组配对，不得留下单港水体");
   assert.deepEqual(selectSeaRouteNetworkBurgs(seaBurgs, 6).map(burg => burg.port).sort((a, b) => a - b), [10, 10, 20, 20, 30, 30], "海路预算足够时必须覆盖全部双港水体");
 
+  const coast = [0, 2, 4, 20, 50, 60].map((x, index) => ({
+    i: index + 1, port: 9, x, y: 0, capital: index < 2, provincial: index === 2 || index === 3, population: 10 - index
+  }));
+  assert.deepEqual(selectSeaRouteNetworkBurgs(coast, 3, 10).map(b => b.i), [1, 2, 4], "同级候选应先覆盖不同岸段，不得挤掉首对首都港");
+  assert.deepEqual(selectSeaRouteNetworkBurgs([...coast].reverse(), 3, 10).map(b => b.i), [1, 2, 4], "选港不得依赖输入顺序");
+  assert.deepEqual(selectSeaRouteNetworkBurgs(coast, 4, 10).map(b => b.i), [1, 2, 4, 3], "远处普通港不得挤掉省会港");
+  assert.deepEqual(selectSeaRouteNetworkBurgs(coast, 3).map(b => b.i), [1, 2, 3], "缺少格距时保留旧档原优先级");
+  assert.deepEqual(coast.map(b => b.i), [1, 2, 3, 4, 5, 6], "候选港不得被原地重排");
+
   const trailBurgs = [
     {i: 1, province: 1, cell: 0, population: 4}, {i: 2, province: 1, cell: 1, population: 3},
     {i: 3, province: 2, cell: 2, capital: 1, population: 2}, {i: 4, province: 2, cell: 3, population: 1},
@@ -365,7 +374,7 @@ function auditSparseGroups(map, routes, label) {
   const aliveBurgs = (map.pack.burgs || []).filter(burg => burg?.i && !burg.removed);
   const trailBurgs = selectTrailRouteNetworkBurgs(aliveBurgs, map.pack, routeNetworkEndpointBudget(aliveBurgs.length, "trail"));
   const ports = aliveBurgs.filter(burg => burg.port);
-  const seaBurgs = selectSeaRouteNetworkBurgs(ports, routeNetworkEndpointBudget(ports.length, "searoute"));
+  const seaBurgs = selectSeaRouteNetworkBurgs(ports, routeNetworkEndpointBudget(ports.length, "searoute"), map.grid.metadata.spacing);
   const endpointCounts = new Map();
   for (const burg of seaBurgs) increment(endpointCounts, `searoute:${burg.port}`);
   for (const burg of trailBurgs) {

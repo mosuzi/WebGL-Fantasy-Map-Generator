@@ -29,6 +29,29 @@ const stateVertices = [];
 pushPoliticalBoundaryStrokes(stateVertices, straightPath, context, color, STATE_VISUAL_STYLE.borderWidthWorld);
 assert.equal(stateVertices.length / 6, 6, "国界必须继续生成单段实线网格");
 
+// Check actual coverage, including overlap: a translucent line must shade each side of a join exactly once.
+for (const pattern of [null, PROVINCE_VISUAL_STYLE.borderDashWorld]) {
+  const turns = [];
+  pushPoliticalBoundaryStrokes(turns, {boundaries: [{points: [[4, 5], [5, 5], [5, 7]]}]}, context, color, 0.4, pattern);
+  const coords = vertexPairs(turns).map(([x, y]) => [5 * (1 + x), 5 * (1 - y)]);
+  const coverage = (x, y) => {
+    let count = 0;
+    for (let i = 0; i < coords.length; i += 3) {
+      const signs = [0, 1, 2].map(j => {
+        const a = coords[i + j], b = coords[i + (j + 1) % 3];
+        return (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+      });
+      if (signs.every(v => v > 0) || signs.every(v => v < 0)) count++;
+    }
+    return count;
+  };
+  assert.equal(coverage(5.1, 4.94), 1, "折角外侧不留缺口");
+  assert.equal(coverage(4.92, 5.13), 1, "折角内侧不得重复叠色");
+  assert.equal(coverage(5.18, 4.84), 0, "外侧不得超出描边半径");
+  assert.equal(coverage(3.93, 5.04), 0, "端点保持平切，不向三国交界补整圆");
+  assert.equal(coverage(5.04, 6.45), pattern ? 0 : 1, "省界短划在拐弯后仍按累计长度留空");
+}
+
 const invalidDashVertices = [];
 pushWorldPolylineMesh(invalidDashVertices, context, straightPath.boundaries[0].points, color, STATE_VISUAL_STYLE.borderWidthWorld, {dashWorld: {}});
 assert.ok(invalidDashVertices.length / 6 > stateVertices.length / 6, "无效虚线参数必须回退到包含既有圆角端点的默认实线语义");

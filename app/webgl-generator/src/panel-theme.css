@@ -152,7 +152,7 @@
 .ui-button[data-layout-multiline],.ui-button[data-layout-multiline]>span{white-space:normal;overflow-wrap:anywhere}
 .floating-panel .el-button+.el-button,.ui-secondary-action-panel .el-button+.el-button{margin-left:0}
 .floating-panel :is([class$=-controls],[class$=-actions],[class$=-toolbar]),.ui-secondary-action-panel [class$=-actions]{gap:8px;flex-wrap:wrap;min-width:0}
-.floating-panel :is(.ui-action-icon-row,.ui-panel-io-actions,.regeneration-lock-actions,.list-toolbar-actions,.object-details-actions,.floating-panel-header-actions),
+.floating-panel :is(.ui-action-icon-row,.ui-panel-io-actions,.list-toolbar-actions,.object-details-actions,.floating-panel-header-actions),
 .ui-secondary-action-panel .ui-action-icon-row { gap: var(--editor-icon-gap); }
 .ui-panel-io-group{display:inline-flex;align-items:center;flex-wrap:wrap;gap:var(--editor-icon-gap)}
 .ui-panel-danger-action.el-button{width:auto;flex:0 1 auto;gap:5px;padding-inline:9px!important}

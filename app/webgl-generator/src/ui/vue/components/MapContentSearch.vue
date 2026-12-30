@@ -11,17 +11,17 @@
     </header>
     <div id="map-search-content" v-show="!collapsed">
     <div class="map-search-filters">
-      <input ref="input" v-model="query" aria-label="地图搜索关键词" placeholder="名称、编号、标签或备注正文" @compositionstart="composing = true; schedule()" @compositionend="composing = false; schedule()" @keydown="navigate" />
+      <input ref="input" v-model="query" aria-label="地图搜索关键词" placeholder="名称、编号、标签或备注正文" @compositionstart="beginComposition" @compositionend="composing = false; schedule()" @keydown="navigate" />
       <select v-model="type" aria-label="搜索内容类型"><option value="">全部类型</option><option v-for="item in SEARCH_TYPES" :key="item.type" :value="item.type">{{ item.label }}</option></select>
     </div>
-    <p role="status">{{ error || (busy ? '正在查找…' : hasSearchCriteria ? `共 ${result.total} 项` : '输入关键词，或选择一种内容类型开始查找。') }}</p>
-    <ul v-if="hasSearchCriteria" class="map-search-results" aria-label="搜索结果">
+    <p role="status">{{ composing ? '输入中…' : error || (busy ? '正在查找…' : hasSearchCriteria ? `共 ${result.total} 项` : '输入关键词，或选择一种内容类型开始查找。') }}</p>
+    <ul v-if="hasSearchCriteria" class="map-search-results" :inert="composing" aria-label="搜索结果">
       <li v-for="(item, index) in result.items" :key="item.key">
         <button data-layout-multiline="搜索结果分别显示名称、类型和摘要" :class="{selected: index === selected}" @click="select(index)" @keydown="navigate"><strong>{{ item.name }}</strong><small>{{ item.label }}<span v-if="debugEnabled" data-debug-id> · #{{ item.ref.id }}</span></small><span>{{ item.snippet }}</span></button>
       </li>
     </ul>
-    <div v-if="hasSearchCriteria && result.pages > 1" class="map-search-pages"><button :disabled="!result.page || busy" @click="page--; run()">上一页</button><span>{{ result.page + 1 }} / {{ result.pages }}</span><button :disabled="result.page + 1 >= result.pages || busy" @click="page++; run()">下一页</button></div>
-    <section v-if="detail" class="map-search-detail" aria-label="搜索内容详情">
+    <div v-if="hasSearchCriteria && result.pages > 1" class="map-search-pages" :inert="composing"><button :disabled="!result.page || busy" @click="page--; run()">上一页</button><span>{{ result.page + 1 }} / {{ result.pages }}</span><button :disabled="result.page + 1 >= result.pages || busy" @click="page++; run()">下一页</button></div>
+    <section v-if="detail" class="map-search-detail" :inert="composing" aria-label="搜索内容详情">
       <strong>{{ detail.item.name }}</strong><p>{{ detail.item.text }}</p><pre v-if="detail.item.body">{{ detail.item.body }}</pre>
       <UiButton v-if="detail.locatable" class="ui-icon-action" title="定位到地图" aria-label="定位到地图" @click="locateSelected"><ElIcon aria-hidden="true"><Location /></ElIcon></UiButton><p v-else>此内容没有可用位置，可以在此阅读。</p>
     </section>
@@ -46,11 +46,19 @@ const {panelStyle, startDrag, stopDrag} = useDraggableFloatingPanel(dialog, {def
 const searchOverlay = useManagedOverlay(dialog, searchOpen, {id: "map-content-search", onClose: closeSearch, focus: false, collapsed});
 const result = ref({items: [], total: 0, page: 0, pages: 1});
 const hasSearchCriteria = computed(() => !!query.value.trim() || !!type.value);
-let composing = false, timer, sequence = 0;
+const composing = ref(false);
+let timer, sequence = 0;
+function beginComposition() {
+  // 选字期间保留原布局，禁止旧请求回填或误选。地图变化仍会使结果失效。
+  composing.value = true;
+  ++sequence;
+  clearTimeout(timer);
+  busy.value = false;
+}
 const request = payload => new Promise(respond => document.dispatchEvent(new CustomEvent(MAP_SEARCH_EVENT, {detail: {...payload, respond}})));
 async function run() {
   clearTimeout(timer);
-  if (!hasSearchCriteria.value || composing || !searchOpen.value) return;
+  if (!hasSearchCriteria.value || composing.value || !searchOpen.value) return;
   const ticket = ++sequence;
   busy.value = true;
   detail.value = null;
@@ -72,11 +80,11 @@ function invalidateResults() {
 function schedule() {
   // 延迟查询期间也不能选中上一次查询或上一张地图的对象。
   invalidateResults();
-  if (!composing && searchOpen.value && hasSearchCriteria.value) timer = setTimeout(run, 180);
+  if (!composing.value && searchOpen.value && hasSearchCriteria.value) timer = setTimeout(run, 180);
 }
 watch([query, type], () => { page.value = 0; selected.value = 0; schedule(); }, {flush: "sync"});
 async function select(index) {
-  if (busy.value || composing) return;
+  if (busy.value || composing.value) return;
   selected.value = index;
   const item = result.value.items[index]; if (!item) return;
   const ticket = ++sequence;
@@ -87,7 +95,7 @@ async function select(index) {
   error.value = response.error || ""; detail.value = response.item ? response : null;
 }
 async function locateSelected() {
-  if (!detail.value || busy.value || composing) return;
+  if (!detail.value || busy.value || composing.value) return;
   const ticket = sequence;
   const response = await request({action: "locate", key: detail.value.item.key, binding: result.value.binding});
   if (ticket !== sequence) return;
@@ -95,7 +103,7 @@ async function locateSelected() {
   closeSearch();
 }
 function navigate(event) {
-  if (composing || event.isComposing) return;
+  if (composing.value || event.isComposing) return;
   if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); selected.value = Math.max(0, Math.min(result.value.items.length - 1, selected.value + (event.key === "ArrowDown" ? 1 : -1))); dialog.value.querySelectorAll('.map-search-results button')[selected.value]?.scrollIntoView({block: "nearest"}); }
   if (event.key === "Enter") {
     event.preventDefault();
@@ -120,7 +128,7 @@ function closeSearch() {
   stop();
 }
 function stop() {
-  composing = false;
+  composing.value = false;
   invalidateResults();
   document.removeEventListener(MAP_SEARCH_CHANGED, schedule);
 }

@@ -8,10 +8,10 @@ import {
   routeWorldWidth,
   withProjectedLineAlpha
 } from "../app/webgl-generator/src/renderer/line-width-projection.js";
-import {pushVariableScreenPolyline} from "../app/webgl-generator/src/renderer/mesh-writer.js";
+import {pushScreenPolyline, pushVariableScreenPolyline} from "../app/webgl-generator/src/renderer/mesh-writer.js";
 import {buildRiverMeshVertices} from "../app/webgl-generator/src/renderer/placeholder-renderer.js";
 import {createRiverVisualCurveDescriptor} from "../app/webgl-generator/src/geometry/cubic-path.js";
-import {createRiverBankBudget} from "../app/webgl-generator/src/renderer/river-banks.js";
+import {createRiverBankBudget, prepareRiverBankGeometry} from "../app/webgl-generator/src/renderer/river-banks.js";
 
 const map = {metadata: {graphWidth: 1000, graphHeight: 600}};
 const projection = (scale, dpr = 1) => createLineWidthProjection({
@@ -98,6 +98,20 @@ for (const axis of [0, 1]) {
   assert.ok(Math.abs(Math.max(...bounds) - Math.min(...bounds) - 12) < 1e-7, "同一河宽在弯道两侧的法向截面均应为 12px");
 }
 
+const streetContext = {map, camera: {scale: 1, offsetX: 0, offsetY: 0}, canvas: {width: 1000, height: 600}};
+const street = [];
+pushScreenPolyline(street, streetContext, [[100, 100], [200, 100], [200, 200]], riverColor, 12);
+const wall = [];
+for (let i = 0; i < street.length; i += 6) wall.push([500 * (1 + street[i]), 300 * (1 - street[i + 1])]);
+for (const [x, y] of [[200, 94], [206, 100], [194, 106]]) {
+  assert.ok(wall.some(([a, b]) => Math.hypot(a - x, b - y) < 1e-6), "水平接垂直道路必须保留内侧交点和两条垂直于中心线的外侧半径");
+}
+assert.ok(wall.every(([x, y]) => x <= 200 || y >= 100 || Math.hypot(x - 200, y - 100) <= 6.000001), "弯外侧不得刺出半径");
+const dense = [];
+pushScreenPolyline(dense, streetContext, Array.from({length: 42}, (_, i) => [100 + i / 5, 150]), riverColor, 4);
+const endX = Math.max(...dense.filter((_, i) => i % 6 === 0).map(x => 500 * (1 + x)));
+assert.ok(Math.abs(endX - 110.2) < 1e-6, "相邻每段均短于过滤阈值时，仍必须连到最后一点并保留端帽");
+
 const budgetMap = {
   metadata: {graphWidth: 10, graphHeight: 10},
   grid: {cells: {v: [[0, 1, 2, 3]], h: [35]}, vertices: {p: [[0, 0], [10, 0], [10, 10], [0, 10]]}}
@@ -108,6 +122,38 @@ for (const count of [2, 101]) {
   budget.include({points: Array.from({length: count}, (_, i) => [1 + i * 8 / (count - 1), 5]), widths: Array(count).fill(3), scales});
   budget.apply();
   assert.ok(scales.every(value => value === 1), "同一段河道不得因加密采样而压窄");
+}
+
+{
+  const fixture = structuredClone(budgetMap);
+  const cells = fixture.grid.cells;
+  cells.v = Array.from({length: 1537}, () => [0, 1, 2, 3]);
+  cells.h = new Uint8Array(cells.v.length);
+  cells.h[cells.h.length - 1] = 35;
+  const testWidth = map => {
+    const budget = createRiverBankBudget(map, 10, projection(1));
+    const scales = new Float64Array([1, 1]);
+    budget.include({points: [[1, 5], [9, 5]], widths: [8, 8], scales});
+    budget.apply();
+    return scales;
+  };
+  const expected = testWidth(structuredClone(fixture));
+  assert.ok(expected.every(value => value > 0 && value < 1), "仅末格为河岸，必须实际约束线宽");
+  let slices = 0;
+  const options = {sliceMs: 0, yieldToBrowser: async () => { slices++; }, shouldContinue: () => slices === 0};
+  assert.equal(await prepareRiverBankGeometry(fixture, 10, options), false, "中途停止时不能交付索引");
+  assert.equal(slices, 1);
+  options.shouldContinue = () => true;
+  assert.equal(await prepareRiverBankGeometry(fixture, 10, options), true);
+  assert.ok(slices > 1, "取消后重建必须遍历未完成的地块");
+  assert.deepEqual(testWidth(fixture), expected, "分片重建必须与同步版的河宽限制逐值一致");
+  const complete = slices;
+  assert.equal(await prepareRiverBankGeometry(fixture, 10, options), true);
+  assert.equal(slices, complete, "相同几何应复用已完成的索引");
+  fixture.grid.vertices.p = structuredClone(fixture.grid.vertices.p);
+  assert.equal(await prepareRiverBankGeometry(fixture, 10, options), true);
+  assert.ok(slices > complete, "顶点源替换后必须重建");
+  assert.deepEqual(testWidth(fixture), expected);
 }
 
 const dpr1 = projectWorldLineWidth(routeWorldWidth("primary"), projection(2, 1));

@@ -92,8 +92,6 @@ try {
 
   const collections = {state: "politics.states", province: "politics.provinces", culture: "society.cultures",
     religion: "society.religions", zone: "zones.zones", city: "settlements.cities", marker: "markers.markers"};
-  const hosts = {state: "StatePanel", province: "ProvincePanel", culture: "CulturePanel", religion: "ReligionPanel",
-    zone: "ZonePanel", city: "CityPanel", marker: "MarkerPanel"};
   const selectedObject = (kind, field) => page.evaluate(({path, id, field}) => {
     const collection = path.split(".").reduce((value, key) => value?.[key], window.__webglGeneratorApp.map);
     return field.split(".").reduce((value, key) => value?.[key], collection.find(item => item && String(item.id ?? item.i) === id));
@@ -115,21 +113,17 @@ try {
     selectedIds[kind] = rowKey.slice(2);
     return panel;
   }
-  async function closeEditor(dialog, kind) {
-    await dialog.getByRole("button", {name: "关闭二级编辑面板"}).click();
+  async function closePanel(kind) {
     await page.evaluate(name => window.__webglGeneratorApp.panelManager.close(`${name}-panel`), kind);
   }
-  async function chooseSelect(dialog, className) {
-    const field = dialog.locator(`.${className}`);
-    const choice = await field.locator("select").evaluate(select => {
-      const current = select.value;
-      const next = [...select.options].find(option => option.value !== current && !option.disabled && !option.value.startsWith("type:"));
-      return next ? {value: next.value, label: next.textContent.trim()} : null;
-    });
-    assert.ok(choice, `${className} 缺少另一项可选值`);
-    await field.locator(".el-select").click();
-    await page.locator(".el-select-dropdown__item:visible").filter({hasText: choice.label}).first().click();
-    return choice;
+  async function chooseSelect(panel, label) {
+    const select = panel.locator(`[data-inline-label="${label}"] select`);
+    await select.focus();
+    const value = await select.evaluate(input => [...input.options].find(option =>
+      option.value !== input.value && !option.disabled && !option.value.startsWith("type:"))?.value);
+    assert.ok(value, `${label} 缺少另一项可选值`);
+    await select.selectOption(value);
+    return {value};
   }
 
   const colors = {state: "#a12b3c", province: "#b23c4d", culture: "#c34d5e", religion: "#d45e6f", zone: "#e56f7a"};
@@ -149,9 +143,9 @@ try {
     const before = await selectedObject(kind, colorField);
     const zoneBeforeTexture = kind === "zone" ? await zoneTextureFingerprint() : null;
     const undoBefore = await history();
-    await panel.locator(`[data-action-id="${hosts[kind]}:${kind === "zone" ? "style" : "color"}"]`).click();
-    const dialog = page.getByRole("dialog", {name: kind === "zone" ? "调整样式" : "调整颜色"});
-    const field = dialog.locator(`.${kind}-color-field`);
+    await panel.getByRole("button", {name: "编辑颜色", exact: true}).click();
+    const field = page.getByRole("dialog", {name: "调色板"});
+    await field.waitFor();
     assert.equal(await field.getByRole("button", {name: "应用颜色"}).count(), 0, `${kind} 颜色仍要求额外应用`);
     const hex = field.locator(".ui-hsl-hex-field input");
     await hex.fill(before?.toLowerCase() === color ? "#334455" : color);
@@ -197,13 +191,15 @@ try {
         String(selectedIds.state));
       assert.equal(await history(), dragHistory + 1, "预设按钮拖出后 HEX 失焦仍应提交");
     }
+    await hex.press("Escape");
+    await field.waitFor({state: "hidden"});
     const zoneAfterColorTexture = kind === "zone" ? await zoneTextureFingerprint() : null;
     if (kind === "zone") assert.notEqual(zoneAfterColorTexture, zoneBeforeTexture, "地区改色应更新正式 GPU 纹理顶点");
     if (kind === "zone") {
       await markPhase("visual:zone-pattern");
       const patternBefore = await selectedObject(kind, "pattern");
       const patternHistory = await history();
-      const chosen = await chooseSelect(dialog, "zone-pattern-select");
+      const chosen = await chooseSelect(panel, "纹理");
       await page.waitForFunction(({id, value}) => window.__webglGeneratorApp.map.zones.zones.find(item => String(item?.id ?? item?.i) === id)?.pattern === value,
         {id: String(selectedIds.zone), value: chosen.value});
       assert.notEqual(chosen.value, patternBefore);
@@ -213,7 +209,7 @@ try {
       assert.notEqual(zoneAfterPatternTexture, zoneAfterColorTexture, "地区纹理选择应更新正式 GPU 纹理顶点");
       colorResults.zone.textureFingerprints = {before: zoneBeforeTexture, color: zoneAfterColorTexture, pattern: zoneAfterPatternTexture};
     }
-    await closeEditor(dialog, kind);
+    await closePanel(kind);
     if (kind === "zone") {
       await page.evaluate(() => window.webglGeneratorApi.history.undo());
       assert.equal(await zoneTextureFingerprint(), colorResults.zone.textureFingerprints.color, "撤销地区纹理应恢复改色后的 GPU 顶点");
@@ -229,32 +225,28 @@ try {
   const cityPanel = await openPanel("city");
   const cityBefore = await selectedObject("city", "visual.silhouette");
   const cityHistory = await history();
-  await cityPanel.locator('[data-action-id="CityPanel:visual"]').click();
-  const cityDialog = page.getByRole("dialog", {name: "调整剪影"});
-  assert.equal(await cityDialog.getByRole("button", {name: "应用剪影"}).count(), 0);
-  const cityChoice = await chooseSelect(cityDialog, "city-visual-select");
+  assert.equal(await cityPanel.getByRole("button", {name: "应用剪影"}).count(), 0);
+  const cityChoice = await chooseSelect(cityPanel, "剪影");
   await page.waitForFunction(({id, value}) => window.__webglGeneratorApp.map.settlements.cities.find(item => String(item?.id ?? item?.i) === id)?.visual?.silhouette === value,
     {id: String(selectedIds.city), value: cityChoice.value});
   assert.notEqual(cityChoice.value, cityBefore);
   assert.equal(await history(), cityHistory + 1);
-  await closeEditor(cityDialog, "city");
+  await closePanel("city");
 
   await markPhase("visual:marker-symbol");
   const markerPanel = await openPanel("marker");
   const markerHistory = await history();
-  await markerPanel.locator('[data-action-id="MarkerPanel:visual"]').click();
-  const markerDialog = page.getByRole("dialog", {name: "调整图标"});
-  assert.equal(await markerDialog.getByRole("button", {name: "应用图标"}).count(), 0);
-  const markerSymbol = await chooseSelect(markerDialog, "marker-visual-select:first-of-type");
+  assert.equal(await markerPanel.getByRole("button", {name: "应用图标"}).count(), 0);
+  const markerSymbol = await chooseSelect(markerPanel, "图形");
   await page.waitForFunction(({id, value}) => window.__webglGeneratorApp.map.markers.markers.find(item => String(item?.id ?? item?.i) === id)?.visual?.symbol === value,
     {id: String(selectedIds.marker), value: markerSymbol.value});
   assert.equal(await history(), markerHistory + 1);
   await markPhase("visual:marker-palette");
-  const markerPalette = await chooseSelect(markerDialog, "marker-visual-select:last-of-type");
+  const markerPalette = await chooseSelect(markerPanel, "配色");
   await page.waitForFunction(({id, value}) => window.__webglGeneratorApp.map.markers.markers.find(item => String(item?.id ?? item?.i) === id)?.visual?.palette === value,
     {id: String(selectedIds.marker), value: markerPalette.value});
   assert.equal(await history(), markerHistory + 2);
-  await closeEditor(markerDialog, "marker");
+  await closePanel("marker");
 
   await markPhase("theme:create");
   await page.evaluate(() => {

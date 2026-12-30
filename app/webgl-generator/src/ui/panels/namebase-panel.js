@@ -110,7 +110,10 @@ export function createNamebasePanel(documentRef, manager, callbacks = {}, {mapPu
       const result = callbacks.onCreateUser?.();
       if (result?.id) panelState.selectedNamebaseId = result.id;
     },
-    onCopyBuiltin: row => callbacks.onCopyBuiltin?.(row),
+    onCopyBuiltin: row => {
+      const result = callbacks.onCopyBuiltin?.(row);
+      if (result?.copied && result.id) panelState.selectedNamebaseId = result.id;
+    },
     onRenameUser: (row, name) => callbacks.onRenameUser?.(row, name),
     onUpdateSource: (row, sourceText) => callbacks.onUpdateSource?.(row, sourceText),
     onUpdateOptions: (row, options) => callbacks.onUpdateOptions?.(row, options),

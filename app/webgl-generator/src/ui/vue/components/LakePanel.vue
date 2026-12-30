@@ -95,6 +95,7 @@
 </template>
 
 <script setup>
+import {lakeTypeLabel} from "../../map-value-labels.js";
 import {Brush, Delete, MagicStick, Plus, RefreshLeft, Right} from "@element-plus/icons-vue";
 import {useObjectLabel} from "../composables/use-object-label.js";
 const objectLabel = useObjectLabel();
@@ -308,16 +309,6 @@ function openRenameEditor(row) {
   });
 }
 
-function lakeTypeLabel(type) {
-  return {
-    lake: "湖泊",
-    frozen: "冻湖",
-    salt: "盐湖",
-    lava: "熔岩湖",
-    dry: "干湖",
-    sinkhole: "陷穴湖"
-  }[type] || type || "湖泊";
-}
 
 function lakeOverflowStatusLabel(status) {
   return {

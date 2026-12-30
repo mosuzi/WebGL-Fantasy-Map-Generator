@@ -41,6 +41,16 @@ export function withCityLocalUpdates(command, cityIds, {followPopulation = true}
       command.effects.derived = [...new Set([...command.effects.derived, "city-local-edit",
         ...(maximum !== map.settlements?.metadata?.maxPopulation ? ["population-maximum"] : [])])];
       refreshCityOutputs(map, inputs, local.fields);
+      const affected = [...(command.effects.affected || [])];
+      const known = new Set(affected.filter(item => item.kind === "city").map(item => Number(item.id)));
+      for (const update of [command, ...local.population]) {
+        for (const id of update.getScaleCityIds?.() || []) {
+          if (known.has(id)) continue;
+          known.add(id);
+          affected.push({kind: "city", id});
+        }
+      }
+      command.effects.affected = affected;
       transaction = local;
     } catch (error) {
       restoreFields(map, local.fields, "before");
@@ -89,7 +99,7 @@ function refreshCityOutputs(map, inputs, fields) {
   for (const {city, population, economy} of inputs) {
     const burg = pack.burgs[city.burgId];
     if (!burg) continue;
-    const province = burg.province ?? pack.cells.province?.[burg.cell];
+    const province = burg.province ?? pack.cells?.province?.[burg.cell];
     stateIds.add(burg.state);
     provinceIds.add(province);
     const delta = (burg.population || 0) - population;

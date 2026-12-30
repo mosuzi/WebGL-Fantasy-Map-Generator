@@ -13,7 +13,7 @@
           愿它保留原作那种“世界自己长出来”的惊喜，也成为一次面向现代浏览器的轻量重写实验。
         </p>
         <div class="project-link-row" aria-label="项目链接">
-          <a href="https://github.com/mosuzi/fmg-gl" target="_blank" rel="noreferrer">查看此卷</a>
+          <a href="https://github.com/mosuzi/WebGL-Fantasy-Map-Generator" target="_blank" rel="noreferrer">项目仓库</a>
           <a href="https://github.com/Azgaar/Fantasy-Map-Generator" target="_blank" rel="noreferrer">拜访原作</a>
           <a href="https://azgaar.github.io/Fantasy-Map-Generator/" target="_blank" rel="noreferrer">体验原作</a>
         </div>
@@ -425,7 +425,7 @@
         <UiSwitchField label="海岸与格边平滑" input-id="smooth-cell-borders" :checked="preferences.smoothCellBorders" button-style />
         <UiSwitchField label="整图外框柔化" input-id="map-edge-fade" :checked="preferences.mapEdgeFade" button-style />
       </div>
-      <p class="preference-toggle-note">“海岸与格边平滑”处理海岸、湖岸与单元格边缘；“整图外框柔化”只控制整张地图四周的渐隐。国界颜色过渡请在“样式”中调整。</p>
+      <p class="preference-toggle-note">海岸平滑也作用于湖岸。国界颜色过渡可在“样式”中调整。</p>
     </div>
 
     <div v-if="startupTabCount >= 4" class="control-panel-section label-style-panel" data-control-panel="styles" :hidden="activeTab !== 'styles'">
@@ -471,7 +471,7 @@
           :step="0.05"
           @change="value => applyStateBorderBlendPatch({strength: value})"
         />
-        <p class="visual-theme-editor-note">两侧国家色沿国界向外羽化至透明；只影响国家视图，不改变国界线、海岸、主题或地图数据。</p>
+        <p class="visual-theme-editor-note">仅在国家视图中沿国界渐变，两侧国色向外淡出。</p>
       </section>
 
       <section v-show="activeStyleSection === 'labels'" class="style-category-card label-style-editor" aria-labelledby="label-style-editor-title">
@@ -764,7 +764,7 @@ import {useDraggableFloatingPanel} from "../composables/use-draggable-floating-p
 import {useManagedOverlay} from "../composables/use-managed-overlay.js";
 import UiWindowToggle from "./base/UiWindowToggle.vue";
 import {useDebugMode} from "../composables/use-debug-mode.js";
-import {visualThemeOptions} from "../../../renderer/themes.js";
+import {themeMenuOptions, visualThemeOptions} from "../../../renderer/themes.js";
 import {LABEL_FONT_FAMILIES, LABEL_STYLE_TYPES, LOCAL_LABEL_FONT_ID, hasVisibleLabelShadow, normalizeLocalFontFamilyName, resolveLabelStyle} from "../../../runtime/label-style-registry.js";
 import {DEFAULT_LAYER_VISIBILITY} from "../../../runtime/display-defaults.js";
 import {createLocalFontFamilyOptions} from "../../../runtime/local-font-catalog.js";
@@ -950,7 +950,7 @@ const selectedMapTemplateDescription = computed(() => {
   return `${template.description}${year}；推荐规模 ${template.recommendedCells.map(value => value.toLocaleString("zh-CN")).join(" / ")}。`;
 });
 
-const visualThemePresetOptions = ref(visualThemeOptions());
+const visualThemePresetOptions = ref(themeMenuOptions(visualThemeOptions()));
 const activeUserThemeDocument = ref(null);
 const activeThemeAction = ref(null);
 const selectedThemeColorKey = ref("land");
@@ -964,7 +964,7 @@ const visualThemeColorFields = Object.freeze([
   {value: "scaleBarForeground", label: "比例尺前景"},
   {value: "scaleBarBackground", label: "比例尺背景"}
 ]);
-const visualThemeActions = Object.freeze([{key: "color", resultClass: "open-secondary", label: "编辑主题颜色", icon: BrushFilled, panelWidth: 360, panelHeight: 420}]);
+const visualThemeActions = Object.freeze([{key: "color", resultClass: "open-secondary", label: "编辑主题颜色", icon: BrushFilled, showLabel: true, showEditingStatus: false, panelWidth: 360, panelHeight: 420}]);
 
 const labelStyleTypeOptions = Object.freeze([
   {value: "state", label: "国家名称"},
@@ -1461,7 +1461,7 @@ function handleClimateOptionsSync(event) {
 }
 
 function handleVisualThemesChanged(event) {
-  visualThemePresetOptions.value = Array.isArray(event.detail?.options) ? event.detail.options.map(option => ({...option})) : visualThemeOptions();
+  visualThemePresetOptions.value = themeMenuOptions(Array.isArray(event.detail?.options) ? event.detail.options : visualThemeOptions());
   activeUserThemeDocument.value = event.detail?.userTheme
     ? {...event.detail.userTheme, colors: {...event.detail.userTheme.colors}}
     : null;

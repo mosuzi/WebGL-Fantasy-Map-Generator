@@ -113,6 +113,7 @@ export function createFeaturePanel(documentRef, manager, callbacks = {}) {
   };
 
   const record = manager.registerPanel(FEATURE_PANEL_ID, {
+    historyActions: callbacks.historyActions,
     title: "水体与地貌统计",
     left: 500,
     top: 136,

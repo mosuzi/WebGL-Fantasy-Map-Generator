@@ -192,8 +192,8 @@ async function exportMapFile(payload, context) {
     blob = compressed.blob;
     originalBytes = compressed.originalBytes;
   } else {
-    originalBytes = new view.TextEncoder().encode(text).byteLength;
     blob = new view.Blob([text], {type: "application/json;charset=utf-8"});
+    originalBytes = blob.size;
   }
   await taskCheckpoint(context);
 
@@ -232,13 +232,17 @@ async function prepareImportedMapRender(document, render, context) {
   const userThemes = Array.isArray(map?.visualTheme?.userThemes) ? map.visualTheme.userThemes : [];
   if (userThemes.length) mergeUserVisualThemes(userThemes);
   const themeId = normalizeVisualThemeId(map?.visualTheme?.preset || map?.options?.visualTheme || document?.options?.visualTheme);
+  // 网格颜色、岸线与首屏一致性校验必须和载入后的主题相同，不能沿用被替换地图的配色。
+  const visualTheme = resolveVisualTheme(themeId);
+  const viewOptions = {...render.viewOptions, visualTheme};
   const prepared = await executeRenderPreparationTask({
     ...render,
     map,
     selection: null,
     objectHighlights: [],
     unitPreferences: map?.display?.units || render.unitPreferences,
-    visualTheme: resolveVisualTheme(themeId)
+    visualTheme,
+    viewOptions
   }, context);
   if (render.surfaceTransferMode === "gpu-resident-compact") {
     const {surface, shoreSurface} = prepared.layers;
@@ -247,7 +251,7 @@ async function prepareImportedMapRender(document, render, context) {
     }
     if (shoreSurface) {
       shoreSurface.cellRanges = packShoreCellRanges(shoreSurface.cellRanges);
-      prepared.layers.cellAttributes = buildCellAttributeSnapshot(map, render.viewOptions);
+      prepared.layers.cellAttributes = buildCellAttributeSnapshot(map, viewOptions);
     }
   }
   return prepared;

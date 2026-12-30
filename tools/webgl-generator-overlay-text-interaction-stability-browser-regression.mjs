@@ -104,6 +104,12 @@ try {
   await page.mouse.up({button: "middle"});
   await page.waitForFunction(() => !window.__webglGeneratorApp.renderer.overlayInteractionSuspended);
   const panSettled = await snapshotOverlay(page);
+  const samples = [beforeZoom, zoomPreview, zoomSettled, ...heldSamples, panSettled];
+  assert(beforeZoom.cities.some(city => !city.icon), "需覆盖城名可见、图标因避让隐藏的情形");
+  for (const sample of samples) {
+    assert(sample.cities.length > 0, "视口内没有城名可验证");
+    for (const {id, kind, hit} of sample.cities) assert.deepEqual([kind, hit], ["city", id], "点击可见城名中央应选中对应城市");
+  }
   assert.equal(panSettled.commitEvents.completed, commitBeforePan + 1, "慢速平移松手后没有且仅有一次 viewport commit");
 
   const panCommon = intersectKeys(lastPanPreview.labels, panSettled.labels);
@@ -132,6 +138,7 @@ try {
 
   console.log(JSON.stringify({
     ok: true,
+    cityCenters: samples.map(sample => sample.cities.length),
     zoom: {
       scale: zoomPreview.cameraScale,
       commonLabels: zoomCommon.length,
@@ -186,7 +193,17 @@ async function snapshotOverlay(page) {
       .slice(0, 80)
       .map((element, index) => [`${element.parentElement?.dataset.markerId || element.parentElement?.dataset.militaryId || index}`, readRect(element)]));
     const firstState = document.querySelector(".state-label.visible");
+    const cities = [...document.querySelectorAll(".city-label.visible")].flatMap(node => {
+      const id = Number(node.dataset.labelTargetId);
+      const box = node.querySelector(".map-label-content").getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const y = box.top + box.height / 2;
+      if (x < 0 || x > innerWidth || y < 0 || y > innerHeight) return [];
+      const hit = renderer.pickLabel(x, y);
+      return [{id, icon: renderer.cityIconItemsById.get(String(id))?.visible, kind: hit?.kind, hit: hit?.id}];
+    });
     return {
+      cities,
       suspended: renderer.overlayInteractionSuspended,
       pointerInteraction: renderer.viewportPointerInteractionKind,
       commitTimer: renderer.viewportCommitTimer,

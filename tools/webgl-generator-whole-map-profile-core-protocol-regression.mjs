@@ -49,6 +49,24 @@ assertCanonicalAdoptionPopulationSource(retainedGenerationMap, generatedDocument
 assert.equal(generationReceipt.effect, "new-session");
 assert.equal(generationReceipt.binding.documentId, generatedDocument.metadata.documentId);
 
+const ocean = await runGenerationWorkerTask({
+  options: {seed: "task323-one-replacement", cellsTarget: 1, heightmapTemplate: "continents"}
+}, {binding, checkpoint() {}, adoptMap() {}});
+validateWholeMapAdoptionEnvelope({profile: "generation-adoption", binding, output: ocean});
+const oceanDocument = await materializeMapAdoptionHandoff(ocean.handoff);
+const oceanReceipt = validateWholeMapAdoptionDocument({profile: "generation-adoption", metadata: ocean.metadata, document: oceanDocument});
+assert.deepEqual([oceanReceipt.gridCells, oceanReceipt.packCells], [1, 0]);
+const oceanExport = await runMapFileIoWorkerTask({operation: "export", map: oceanDocument.map, encoding: "plain", resultType: "text"}, {binding, checkpoint() {}});
+assert.equal(validateWholeMapExportResult({binding, output: oceanExport, sourceMap: oceanDocument.map}).packCells, 0);
+const oceanImport = await runMapFileIoWorkerTask({operation: "import", input: oceanExport.data}, {binding, checkpoint() {}, adoptMap() {}});
+const reopenedOcean = await materializeMapAdoptionHandoff(oceanImport.handoff);
+assert.equal(validateWholeMapAdoptionDocument({profile: "persistence-import", metadata: oceanImport.metadata, document: reopenedOcean}).packCells, 0);
+for (const key of ["i", "h", "g"]) {
+  const broken = structuredClone(reopenedOcean);
+  delete broken.map.pack.cells[key];
+  assertProtocol(() => validateWholeMapAdoptionDocument({profile: "persistence-import", metadata: oceanImport.metadata, document: broken}), "whole-map-profile-integer-invalid");
+}
+
 const sourceMap = generatedDocument.map;
 const sourceBeforeExport = stringifyMapDocument({map: sourceMap});
 const exported = await runMapFileIoWorkerTask({operation: "export", map: sourceMap, encoding: "plain", resultType: "text"}, {binding, checkpoint() {}});

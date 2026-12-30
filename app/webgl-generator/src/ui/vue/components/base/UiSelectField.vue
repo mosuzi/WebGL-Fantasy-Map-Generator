@@ -25,14 +25,15 @@
         :model-value="currentValue"
         :disabled="disabled"
         :placeholder="'请选择'"
+        :empty-values="emptyValues"
         :teleported="true"
         popper-class="ui-select-popper"
         :aria-label="label"
         @update:model-value="commitValue"
-        @visible-change="open = $event"
+        @visible-change="onVisibilityChange"
       >
         <ElOption
-          v-for="option in options"
+          v-for="option in menuOptions"
           :key="stringValue(optionValue(option))"
           :label="optionLabel(option)"
           :value="optionValue(option)"
@@ -43,7 +44,7 @@
 </template>
 
 <script setup>
-import {nextTick, ref, watch} from "vue";
+import {computed, nextTick, ref, watch} from "vue";
 
 defineOptions({
   name: "UiSelectField"
@@ -81,6 +82,19 @@ const emit = defineEmits(["update:modelValue", "change"]);
 const root = ref(null);
 const open = ref(false);
 const currentValue = ref(normalizeValue(props.modelValue));
+const opened = ref(false);
+// 名称库等面板有多个长列表。首次展开前只挂载当前项，原生选项仍完整供命令和键盘使用。
+const menuOptions = computed(() => {
+  if (opened.value || props.options.length <= 24) return props.options;
+  const selected = props.options.find(option => stringValue(optionValue(option)) === stringValue(currentValue.value));
+  return selected ? [selected] : [];
+});
+const emptyValues = computed(() => props.options.some(option => optionValue(option) === "") ? [null, undefined] : undefined);
+
+function onVisibilityChange(visible) {
+  if (visible) opened.value = true;
+  open.value = visible;
+}
 
 watch(() => props.modelValue, next => {
   currentValue.value = normalizeValue(next);

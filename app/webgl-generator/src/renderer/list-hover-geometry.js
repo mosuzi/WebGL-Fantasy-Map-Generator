@@ -1,10 +1,9 @@
 import {sampleOceanCurrent} from "../generator/ocean-currents.js";
-import {isSharedCubicCurve, sampleCentripetalCatmullRom} from "../geometry/cubic-path.js";
 import {routeVisualPath} from "../geometry/route-visual-path.js";
 import {measurementDisplayPoints} from "../runtime/measurement-objects.js";
 import {POLITICAL_OBJECT_FIELD} from "../runtime/object-kinds.js";
 import {compositeConnectorPoints} from "./composite-connectors.js";
-import {smoothWorldPath} from "./geometry.js";
+import {sampleRiverCenterline} from "../geometry/river-centerline.js";
 import {riverShorePoints} from "../geometry/river-shores.js";
 import {riverDeltaBranches} from "../geometry/river-deltas.js";
 import {resolveStateCapitalPackCell} from "./state-label-territory.js";
@@ -104,7 +103,7 @@ export function listHoverGeometry(map, object, pointForObject) {
     const river = map.rivers.rivers.find(item => item.id === id);
     if (river) {
       const shore = riverShorePoints(map, river);
-      points = isSharedCubicCurve(river.visualCurve) ? sampleCentripetalCatmullRom(river.points).points : smoothWorldPath(shore, {iterations: 1, factor: 0.2});
+      points = sampleRiverCenterline(river, shore).points;
       return [points, ...riverDeltaBranches(map, river, shore)].filter(path => path?.length >= 2).map(path => ({points: path, closed: false}));
     }
   } else if (kind === "route") {

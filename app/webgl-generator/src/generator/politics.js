@@ -214,7 +214,7 @@ function nextAvailableStateId(states = [], excluded = new Set()) {
 }
 
 export function regeneratePackStatesAndProvinces(grid, society, options, pack, settlements, {salt = 0} = {}) {
-  if (!pack?.cells?.i?.length || !pack?.burgs?.length) return null;
+  if (!pack?.cells?.i?.length || !Array.isArray(pack.burgs)) return null;
   const profile = createStageProfile();
   const random = profile.stage("random-states", "初始化国家重算随机源", () => createRandom(regenerationSeed(options, "regenerate-states", salt)));
   const nameGenerator = profile.stage("name-generator", "初始化政区命名器", () => createChineseNameGenerator(regenerationSeed(options, "regenerate-politics-names", salt), {namebases: options.namebases}));
@@ -227,9 +227,10 @@ export function regeneratePackStatesAndProvinces(grid, society, options, pack, s
   const riverBarrier = profile.stage("river-political-barrier", "建立大河政治阻隔", () => createRiverPoliticalBarrier(pack));
 
   const selectedCapitals = profile.stage("capitals-select", "重新选择国家首都", () => selectRegeneratedCapitalBurgs(pack, settlements, options, random, lockedStates));
-  if (!selectedCapitals.length) return null;
+  // 被锁定的城市在生成阶段不可见。没有可用城镇时用陆地作中心，不伪造首都或城市。
+  const landCenters = selectedCapitals.length ? null : selectLandCenters(pack, options, random);
 
-  const states = profile.stage("states-build", "生成国家对象", () => buildPackStates(pack, society, random, nameGenerator, lockedStates));
+  const states = profile.stage("states-build", "生成国家对象", () => buildPackStates(pack, society, random, nameGenerator, lockedStates, landCenters));
   profile.stage("states-expand", "扩张 pack 国家", () => expandPackStates(pack, states, society, null, lockedStates, riverBarrier));
   profile.stage("states-normalize", "整理国家边界", () => normalizePackStates(pack, states, lockedStates.packCells, lockedStates.ids, riverBarrier));
   profile.stage("states-claim-neutral", "吸收已定居中立 cell", () => claimInhabitedNeutralCells(pack, states, lockedStates.ids));
@@ -447,14 +448,14 @@ function provinceCenterScore(pack, cell, origin) {
   return proximity + Number(pack.cells.s?.[cell] || 0) * 20 + Number(burg?.population || 0) * 0.05;
 }
 
-function fillPreservedProvinceGaps(pack, provinces, provinceIds) {
+function fillPreservedProvinceGaps(pack, provinces, provinceIds, candidates = pack.cells.i) {
   const centersByState = new Map();
   for (const province of provinces) {
     if (!province?.i || province.removed) continue;
     if (!centersByState.has(province.state)) centersByState.set(province.state, []);
     centersByState.get(province.state).push(province);
   }
-  for (const cell of pack.cells.i) {
+  for (const cell of candidates) {
     const stateId = pack.cells.state[cell];
     if (pack.cells.h[cell] < 20 || !stateId || provinceIds[cell]) continue;
     const candidates = centersByState.get(stateId) || [];
@@ -714,14 +715,29 @@ function stateLockConflict(message, details = {}) {
   return error;
 }
 
-function buildPackStates(pack, society, random, nameGenerator, locked = null) {
+function selectLandCenters(pack, options, random) {
+  const {cells} = pack;
+  const candidates = [];
+  for (const cell of cells.i) {
+    if (!(cells.h[cell] >= 20)) continue;
+    const [x, y] = cells.p[cell];
+    const center = {i: 0, cell, x, y, culture: cells.culture?.[cell] || 0};
+    center.score = getCapitalCandidateScore(pack, center, random);
+    candidates.push(center);
+  }
+  const target = clamp(Number(options.statesNumber) || 12, 1, 40);
+  candidates.sort((a, b) => b.score - a.score || a.cell - b.cell);
+  return pickSpacedCapitalBurgs(pack, candidates, target, [], (options.graphWidth + options.graphHeight) / (2 * target));
+}
+
+function buildPackStates(pack, society, random, nameGenerator, locked = null, landCenters = null) {
   const constraints = locked || {
     states: [{id: 0, i: 0, name: "中立", center: 0, culture: 0, type: "Neutral", expansionism: 0}],
     requiredIds: new Set(),
     capitalToState: new Map()
   };
   const states = constraints.states.slice();
-  const capitals = pack.burgs.filter(burg => burg?.i && burg.capital && !burg.removed);
+  const capitals = landCenters || pack.burgs.filter(burg => burg?.i && burg.capital && !burg.removed);
   let nextStateId = 1;
   const allocateStateId = preferred => {
     if (Number.isInteger(preferred) && preferred > 0 && !states[preferred] && !constraints.requiredIds.has(preferred)) return preferred;
@@ -806,9 +822,8 @@ function getCapitalCandidateScore(pack, burg, random) {
   return population * random.range(70, 130) + suitability * random.range(2, 5) + portBonus + cultureSpread + random.range(0, 30);
 }
 
-function pickSpacedCapitalBurgs(pack, candidates, target, initial = []) {
+function pickSpacedCapitalBurgs(pack, candidates, target, initial = [], spacing = estimateCapitalSpacing(pack, target)) {
   const selected = initial.slice();
-  let spacing = estimateCapitalSpacing(pack, target);
 
   while (selected.length < target && spacing > 1) {
     let added = false;
@@ -1221,15 +1236,101 @@ function syncBurgStates(pack, protectedBurgIds = new Set()) {
   }
 }
 
+// 生成器看不到显式锁。新的同号政区可能在地图的另一端，要在覆盖槽位前分别清点两层归属。
+export function reserveMergedPoliticalSlots({grid, pack}, kind, stateEntries, provinceEntries) {
+  if (kind === "states" && stateEntries.length) {
+    reserveTerritories(pack, grid, "state", stateEntries);
+  }
+  if ((kind === "states" || kind === "provinces") && (provinceEntries.length || stateEntries.length)) {
+    reserveTerritories(pack, grid, "province", provinceEntries, stateEntries);
+  }
+}
+
+function reserveTerritories(pack, grid, field, entries, parents = []) {
+  const province = field === "province";
+  const rows = province ? pack.provinces : pack.states;
+  const {cells} = pack;
+  const owners = cells[field], mirror = grid.cells[field];
+  const reserved = new Set(entries.map(entry => Number(entry.reference.id)));
+  const slots = new Map();
+  for (const {snapshot: state} of parents) {
+    if (!Array.isArray(state.provinces)) continue;
+    const available = [];
+    for (const id of state.provinces) {
+      if (!Number.isInteger(id) || id <= 0 || id > 65535 || reserved.has(id)) continue;
+      reserved.add(id);
+      available.push(id);
+    }
+    slots.set(state.i, available.reverse());
+  }
+  for (const {related} of entries) {
+    for (const cell of related.packCells) owners[cell] = 0;
+    for (const cell of related.gridCells) mirror[cell] = 0;
+  }
+
+  const centers = new Map();
+  for (const cell of cells.i) {
+    const id = owners[cell];
+    if (!id || cells.h[cell] < 20 || province && !cells.state[cell]) continue;
+    if (!centers.has(id) || rows[id]?.center === cell) centers.set(id, cell);
+  }
+  const generated = rows.slice();
+  rows.length = 1;
+  const ids = new Map();
+  let next = 1;
+  for (const row of generated) {
+    if (!row?.i || row.removed || !centers.has(row.i)) continue;
+    const center = centers.get(row.i);
+    if (province) row.state = cells.state[center];
+    const available = province && slots.get(row.state);
+    let id = row.i;
+    if (available) {
+      if (!available.length) continue;
+      id = available.pop();
+    } else if (reserved.has(id)) {
+      while (reserved.has(next) || generated[next]) next++;
+      id = next++;
+    }
+    if (id > 65535) throw new Error("重建后的政区编号超出可用范围");
+    ids.set(row.i, id);
+    row.i = id;
+    if (Object.hasOwn(row, "id")) row.id = id;
+    if (row.center !== center) {
+      row.center = center;
+      row.gridCenter = cells.g[center];
+    }
+    rows[id] = row;
+  }
+  // 只处理新省被归还的国界截断后留在另一国的部分。显式锁省及未分省区域不参加补位。
+  const displaced = [];
+  for (const cell of cells.i) {
+    if (!owners[cell]) continue;
+    const id = ids.get(owners[cell]) || 0;
+    if (province && rows[id]?.state !== cells.state[cell]) {
+      owners[cell] = 0;
+      displaced.push(cell);
+    } else owners[cell] = id;
+  }
+  if (displaced.length) fillPreservedProvinceGaps(pack, rows, owners, displaced);
+  for (let cell = 0; cell < mirror.length; cell++) {
+    if (mirror[cell]) mirror[cell] = ids.get(mirror[cell]) || 0;
+  }
+  for (const {reference, related} of entries) {
+    for (const cell of related.packCells) owners[cell] = Number(reference.id);
+    for (const cell of related.gridCells) mirror[cell] = Number(reference.id);
+  }
+}
+
 // 领土在扩张结束后才归还给锁对象。失去这些格子的邻国、邻省也需要按最终边界统计。
-export function refreshMergedTerritories(pack, stateIds, provinceIds) {
+export function refreshMergedTerritories(pack, stateIds, provinceIds, {replaced = false} = {}) {
   if (stateIds.size) {
     collectStateStatistics(pack, pack.states, stateIds);
     findStateNeighbors(pack, pack.states, stateIds);
   }
-  if (provinceIds.size) {
-    syncStateProvinceLists(pack.states, pack.provinces, stateIds);
+  if (provinceIds.size || replaced) {
+    syncStateProvinceLists(pack.states.filter(s => s?.i && !stateIds.has(s.i)), pack.provinces, stateIds);
     collectProvinceStatistics(pack, pack.provinces, pack.cells.province, provinceIds);
+    if (replaced) assignProvincePoles(pack, pack.provinces, pack.cells.province, provinceIds);
     findPackProvinceNeighbors(pack, pack.provinces, pack.cells.province, provinceIds);
   }
 }

@@ -8,7 +8,7 @@ import {join, resolve} from "node:path";
 import {gzipSync} from "node:zlib";
 import {generatePlaceholderMap} from "../app/webgl-generator/src/generator/index.js";
 import {createHeadlessWriteSession} from "../app/webgl-generator/src/runtime/headless-write-api.js";
-import {createMapDocument, parseMapDocument, stringifyMapDocument} from "../app/webgl-generator/src/runtime/map-file-io.js";
+import {createMapDocument, MAP_DOCUMENT_VERSION, MAP_SCHEMA_VERSION, parseMapDocument, stringifyMapDocument} from "../app/webgl-generator/src/runtime/map-file-io.js";
 import {inspectPopulationAdjustment} from "../app/webgl-generator/src/runtime/population-adjustment-commands.js";
 
 const map = generatePlaceholderMap({seed: "headless-write-regression", cellsTarget: 3000, heightmapTemplate: "continents", culturesNumber: 7, religionsNumber: 5});
@@ -156,7 +156,13 @@ try {
     "--request-id", "cli-legacy-rename"
   ]);
   assert.equal(legacyApply.ok, true);
-  assert.equal(JSON.parse(readFileSync(legacyOutput, "utf8")).version, 3, "v1 输出没有迁移为当前版本");
+  const updatedLegacy = JSON.parse(readFileSync(legacyOutput, "utf8"));
+  assert.equal(updatedLegacy.version, MAP_DOCUMENT_VERSION, "v1 输出没有迁移为当前版本");
+  assert.equal(updatedLegacy.metadata.mapSchemaVersion, MAP_SCHEMA_VERSION);
+  assert.equal(updatedLegacy.map.metadata.schemaVersion, MAP_SCHEMA_VERSION);
+  assert.equal(updatedLegacy.map.settlements.cities[city.id].name, renameArgs[1]);
+  assert.equal(updatedLegacy.map.pack.burgs[city.burgId].name, renameArgs[1]);
+  assert.deepEqual(JSON.parse(readFileSync(legacyInput, "utf8")), legacy);
 
   const overwriteDenied = spawnSync(process.execPath, ["--no-warnings", "tools/webgl-generator-headless-write.mjs", "apply", input, input, "edit.objects.applyRename", JSON.stringify(renameArgs)], {cwd: resolve("."), encoding: "utf8"});
   assert.notEqual(overwriteDenied.status, 0);

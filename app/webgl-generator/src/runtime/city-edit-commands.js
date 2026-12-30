@@ -5,13 +5,14 @@ import {
   defaultCityVisual,
   deriveCityScale,
   normalizeCityVisualPatch,
-  refreshCityScaleVisuals,
   resolveCityVisual
 } from "./city-visuals.js";
 import {namebaseRenameAffected, newObjectAffected, objectAffected} from "./edit-command-effects.js";
 import {cloneObjectNote, deleteObjectNote, objectNoteId, readObjectNote, restoreObjectNote} from "./object-notes.js";
 import {OBJECT_KIND} from "./object-kinds.js";
 import {createCityPopulationTransaction} from "./city-population-transaction.js";
+import {replaceDeletedCityRoles} from "./city-relocation.js";
+import {captureCityCollectionSnapshot, cityCollectionEffects, cityReplicaRows, restoreCityCollectionSnapshot, updateCityLinks} from "./city-collection-links.js";
 import {withCityLocalUpdates} from "./city-local-updates.js";
 import {createChineseNameGenerator} from "../generator/names.js";
 
@@ -55,6 +56,12 @@ const CITY_NAME_BATCH_EFFECTS = Object.freeze({
   derived: Object.freeze(["object-name", "labels", "object-panels"])
 });
 
+const collectionReplicaFields = map => ["settlements.metadata", "economy.metadata", "summary.settlements",
+  "summary.economy", "summary.checksum", "metadata.checksum"].filter(path => {
+  const [section, key] = path.split(".");
+  return map[section]?.[key] !== undefined;
+});
+
 const CITY_COLLECTION_EFFECTS = Object.freeze({
   render: "draw",
   selection: "refresh",
@@ -75,18 +82,28 @@ export function createAddCityAtCellCommand(gridCell, {label = "新增城市", fa
       ...CITY_COLLECTION_EFFECTS,
       affected: newObjectAffected(OBJECT_KIND.CITY)
     },
+    getReplicaFields: collectionReplicaFields,
+    getReplicaRows: () => cityReplicaRows(snapshot),
+    getReplicaSplices(map) {
+      if (!snapshot) return [];
+      return Object.entries(snapshot.lengths).map(([path, start]) => {
+        const appended = (path === "pack.burgs" ? map.pack.burgs : map.settlements.cities).length > start;
+        return {path, start, removed: appended ? 0 : 1, added: appended ? 1 : 0};
+      });
+    },
     apply(context) {
       inspection = inspectCityCreation(context.map, targetGridCell);
       if (!inspection.valid) throw new Error(inspection.summary);
       snapshot ??= captureCityCollectionSnapshot(context.map);
       try {
-        result = addCityAtGridCell(context.map, targetGridCell);
+        result = addCityAtGridCell(context.map, targetGridCell, snapshot);
         faultInjector?.({stage: "after-create", result, map: context.map});
       } catch (error) {
         restoreCityCollectionSnapshot(context.map, snapshot);
         throw error;
       }
       this.effects.affected = objectAffected(OBJECT_KIND.CITY, result.cityId);
+      Object.assign(this.effects, cityCollectionEffects(snapshot, result.cityId));
     },
     revert(context) {
       if (!snapshot) throw new Error("缺少可撤销的城市新增快照");
@@ -135,9 +152,17 @@ export function createDeleteCityCommand(cityId, {label = "删除城市"} = {}) {
       ...CITY_COLLECTION_EFFECTS,
       affected: objectAffected(OBJECT_KIND.CITY, normalizedCityId)
     },
+    getReplicaFields: collectionReplicaFields,
+    getReplicaRows: () => cityReplicaRows(snapshot),
     apply(context) {
       snapshot ??= captureCityCollectionSnapshot(context.map);
-      result = deleteCity(context.map, normalizedCityId);
+      try {
+        result = deleteCity(context.map, normalizedCityId, snapshot);
+        Object.assign(this.effects, cityCollectionEffects(snapshot, normalizedCityId));
+      } catch (error) {
+        restoreCityCollectionSnapshot(context.map, snapshot);
+        throw error;
+      }
     },
     revert(context) {
       if (!snapshot) throw new Error("缺少可撤销的城市删除快照");
@@ -355,7 +380,7 @@ export function createRenameCitiesFromNamebaseCommand(cityIds, {label = "按名�
   };
 }
 
-function addCityAtGridCell(map, gridCell) {
+function addCityAtGridCell(map, gridCell, snapshot) {
   const packCell = choosePackCellForGridCell(map, gridCell);
   if (!Number.isInteger(packCell)) throw new Error("无法在当前 cell 创建城市");
   const state = normalizeOwnerId(map?.pack?.cells?.state?.[packCell] ?? map?.grid?.cells?.state?.[gridCell]);
@@ -421,26 +446,23 @@ function addCityAtGridCell(map, gridCell) {
   };
   map.settlements.cities[cityId] = city;
   map.pack.burgs[burgId] = burg;
-  if (map.pack.cells.burg) map.pack.cells.burg[packCell] = burgId;
-  refreshCityScaleVisuals(map);
-  refreshSettlementDerivedStats(map);
+  updateCityLinks(map, city, null, snapshot);
+  refreshSettlementMetadata(map);
   return {cityId, burgId, packCell, gridCell};
 }
 
-function deleteCity(map, cityId) {
+function deleteCity(map, cityId, snapshot) {
   const city = map?.settlements?.cities?.[cityId];
   if (!city || city.removed) throw new Error(`找不到城市 #${cityId}`);
   const burg = findBurgForCity(map, city);
   const burgId = burg?.i ?? burg?.id ?? city.burgId;
   const packCell = normalizePackCell(city.packCell ?? burg?.cell);
+  snapshot.watchCity(city);
   city.removed = true;
   if (burg) burg.removed = true;
-  if (Number.isInteger(packCell) && normalizeOwnerId(map?.pack?.cells?.burg?.[packCell]) === normalizeOwnerId(burgId)) {
-    map.pack.cells.burg[packCell] = 0;
-  }
-  repairDeletedCityRoles(map, city, burg);
-  refreshCityScaleVisuals(map);
-  refreshSettlementDerivedStats(map);
+  const roles = replaceDeletedCityRoles(map, city, burg, snapshot);
+  updateCityLinks(map, city, roles, snapshot);
+  refreshSettlementMetadata(map);
   return {cityId, burgId, packCell};
 }
 
@@ -628,75 +650,6 @@ function restoreCityOwner(map, snapshot) {
   }
 }
 
-function captureCityCollectionSnapshot(map) {
-  return {
-    cities: clonePlain(map?.settlements?.cities || []),
-    burgs: clonePlain(map?.pack?.burgs || []),
-    packBurg: cloneArrayLike(map?.pack?.cells?.burg),
-    states: clonePlain(map?.politics?.states || []),
-    packStates: map?.pack?.states === map?.politics?.states ? null : clonePlain(map?.pack?.states || []),
-    provinces: clonePlain(map?.politics?.provinces || []),
-    packProvinces: map?.pack?.provinces === map?.politics?.provinces ? null : clonePlain(map?.pack?.provinces || []),
-    metadata: clonePlain(map?.settlements?.metadata || null)
-  };
-}
-
-function restoreCityCollectionSnapshot(map, snapshot) {
-  if (!map || !snapshot) return;
-  if (map.settlements) {
-    map.settlements.cities = clonePlain(snapshot.cities);
-    map.settlements.metadata = clonePlain(snapshot.metadata);
-  }
-  if (map.politics) {
-    map.politics.states = clonePlain(snapshot.states);
-    map.politics.provinces = clonePlain(snapshot.provinces);
-  }
-  if (map.pack) {
-    map.pack.burgs = clonePlain(snapshot.burgs);
-    map.pack.states = snapshot.packStates ? clonePlain(snapshot.packStates) : map.politics?.states;
-    map.pack.provinces = snapshot.packProvinces ? clonePlain(snapshot.packProvinces) : map.politics?.provinces;
-  }
-  restoreArrayLike(map?.pack?.cells, "burg", snapshot.packBurg);
-}
-
-function repairDeletedCityRoles(map, city, burg) {
-  const stateId = normalizeOwnerId(city?.state ?? burg?.state);
-  const provinceId = normalizeOwnerId(city?.province ?? burg?.province);
-  if (city?.capital || burg?.capital) {
-    const state = map?.politics?.states?.[stateId] || map?.pack?.states?.[stateId];
-    const replacement = findReplacementCity(map, item => normalizeOwnerId(item.state) === stateId);
-    if (state) {
-      state.capital = replacement?.burgId || 0;
-      state.capitalName = replacement?.name || "";
-    }
-    if (replacement) {
-      replacement.capital = true;
-      const replacementBurg = findBurgForCity(map, replacement);
-      if (replacementBurg) {
-        replacementBurg.capital = 1;
-        replacementBurg.group = "capital";
-      }
-    }
-  }
-  if (city?.provincial) {
-    const province = map?.politics?.provinces?.[provinceId] || map?.pack?.provinces?.[provinceId];
-    const replacement = findReplacementCity(map, item => normalizeOwnerId(item.province) === provinceId);
-    if (province) province.burg = replacement?.burgId || 0;
-    if (replacement) replacement.provincial = true;
-  }
-}
-
-function findReplacementCity(map, predicate) {
-  return (map?.settlements?.cities || [])
-    .filter(city => city && !city.removed && predicate(city))
-    .sort((a, b) => Number(b.capital) - Number(a.capital) || Number(b.provincial) - Number(a.provincial) || (b.population || 0) - (a.population || 0) || a.id - b.id)[0] || null;
-}
-
-function refreshSettlementDerivedStats(map) {
-  refreshSettlementMetadata(map);
-  refreshStateUrbanStats(map);
-}
-
 function refreshSettlementMetadata(map) {
   const settlements = map?.settlements;
   if (!settlements?.metadata) return;
@@ -705,24 +658,8 @@ function refreshSettlementMetadata(map) {
   settlements.metadata.capitals = cities.filter(city => city?.capital).length;
   settlements.metadata.ports = cities.filter(city => city?.port).length;
   settlements.metadata.maxPopulation = maxValue(cities.map(city => city?.population || 0));
-  settlements.metadata.packBurgs = map?.pack?.burgs ? Math.max(0, map.pack.burgs.length - 1) : settlements.metadata.packBurgs;
-}
-
-function refreshStateUrbanStats(map) {
-  const states = map?.politics?.states;
-  if (!states) return;
-  for (const state of states) {
-    if (!state) continue;
-    state.urban = 0;
-    state.burgs = 0;
-  }
-  for (const burg of map?.pack?.burgs || []) {
-    if (!burg?.i || burg.removed) continue;
-    const state = states[normalizeOwnerId(burg.state)];
-    if (!state) continue;
-    state.urban = roundValue((state.urban || 0) + (Number(burg.population) || 0), 2);
-    state.burgs = (state.burgs || 0) + 1;
-  }
+  settlements.metadata.totalPopulation = Number(cities.reduce((sum, city) => sum + (Number(city.population ?? map.pack?.burgs?.[city.burgId]?.population) || 0), 0).toFixed(9));
+  if (map.pack?.burgs) settlements.metadata.packBurgs = map.pack.burgs.filter(burg => burg?.i && !burg.removed).length;
 }
 
 function findBurgForCity(map, city) {
@@ -821,19 +758,4 @@ function hasOwn(object, key) {
 function clonePlain(value) {
   if (value === null || value === undefined) return value;
   return JSON.parse(JSON.stringify(value));
-}
-
-function cloneArrayLike(value) {
-  if (!value) return null;
-  if (ArrayBuffer.isView(value)) return new value.constructor(value);
-  return Array.isArray(value) ? [...value] : null;
-}
-
-function restoreArrayLike(target, key, snapshot) {
-  if (!target || !snapshot) return;
-  if (ArrayBuffer.isView(target[key]) && ArrayBuffer.isView(snapshot) && target[key].length === snapshot.length) {
-    target[key].set(snapshot);
-    return;
-  }
-  target[key] = cloneArrayLike(snapshot);
 }

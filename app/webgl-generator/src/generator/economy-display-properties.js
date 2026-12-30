@@ -8,6 +8,33 @@ const MARKET_COLORS = Object.freeze([
 
 const GOOD_ICONS = Object.freeze(["●", "◆", "▲", "■", "✦", "⬟", "✿", "◈"]);
 
+export function tradeFlowPriceSignal(map, deal) {
+  const buyerMarketId = tradePartyMarketId(map, deal.buyerType, deal.buyer);
+  const sellerMarketId = tradePartyMarketId(map, deal.sellerType, deal.seller);
+  const market = map?.pack?.markets?.[buyerMarketId] || map?.pack?.markets?.[sellerMarketId];
+  const record = market?.goods?.[deal.good];
+  if (!record) return null;
+  return {
+    marketId: market.i,
+    effectivePrice: Number(record.effectivePrice ?? record.price ?? deal.price ?? 0),
+    priceDelta: Number(record.priceDelta || 0),
+    pricePressure: Number(record.pricePressure || 0)
+  };
+}
+
+function tradePartyMarketId(map, type, id) {
+  if (type === "market") return Number(id || 0);
+  if (type === "burg") return Number(map?.pack?.burgs?.[id]?.market || 0);
+  return 0;
+}
+
+export function tradeFlowPriceSignalLabel(priceSignal) {
+  const delta = Number(priceSignal?.priceDelta || 0);
+  if (delta > 0.05) return "涨价";
+  if (delta < -0.05) return "降价";
+  return "平稳";
+}
+
 export function defaultGoodDisplayProperties(good = {}) {
   const id = normalizeId(good.i ?? good.id);
   return {

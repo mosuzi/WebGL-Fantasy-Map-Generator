@@ -60,8 +60,25 @@ assert.equal(editMap.pack.burgs[10].group, "town");
 assert.deepEqual(editMap.settlements.cities[6].visual, manualVisual, "手工视觉不得被人口编辑覆盖");
 assert.deepEqual(editMap.pack.burgs[7].visual, manualVisual);
 assertCityBurgScaleParity(editMap);
+const afterGroups = groupVisualFingerprint(editMap);
+assert.deepEqual(command.effects.affected, [{kind: "city", id: 0}, {kind: "city", id: 9}], "只刷新编辑目标和实际跨档城市");
+const replicas = command.getReplicaPaths(editMap);
+assert.ok(replicas.includes("settlements.cities.9") && replicas.includes("pack.burgs.10"), "跨档镜像必须同步到计算副本");
+assert.ok(!replicas.includes("settlements.cities.6"), "无关城市不得加入副本更新");
 command.revert({map: editMap});
 assert.equal(groupVisualFingerprint(editMap), beforeGroups, "撤销必须恢复完整规模与视觉指纹");
+
+command.apply({map: editMap});
+assert.equal(groupVisualFingerprint(editMap), afterGroups, "重做必须一并恢复跨档城镇");
+command.revert({map: editMap});
+
+const crossingMap = populationEditFixture();
+delete crossingMap.settlements.cities[9].visual;
+delete crossingMap.pack.burgs[10].group;
+const original = structuredClone(crossingMap);
+const failure = createSetCityPopulationCommand(0, 10, {faultInjector: () => {throw Error("规模事务回滚");}});
+assert.throws(() => failure.apply({map: crossingMap}), /规模事务回滚/);
+assert.deepEqual(crossingMap, original, "跨档提交失败要恢复缺失字段、城镇和统计");
 
 const visualPatchMap = populationEditFixture();
 visualPatchMap.settlements.cities[9].population = 10;

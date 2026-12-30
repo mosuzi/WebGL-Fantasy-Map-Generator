@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import {installRegenerationChecks} from "./webgl-generator-regeneration-lock-browser-checks.mjs";
 import {createReadStream, existsSync, statSync} from "node:fs";
 import {createServer} from "node:http";
 import {createRequire} from "node:module";
@@ -25,6 +26,7 @@ try {
   browser = await playwright.chromium.launch({headless: true, channel: "chrome"});
   context = await browser.newContext({viewport: {width: 1280, height: 820}, deviceScaleFactor: 1});
   await context.addInitScript(() => localStorage.clear());
+  await context.addInitScript(installRegenerationChecks);
   const page = await context.newPage();
   page.setDefaultTimeout(timeoutMs);
   const consoleErrors = [];
@@ -37,18 +39,15 @@ try {
   const report = await page.evaluate(async () => {
     const api = window.webglGeneratorApi;
     const app = window.__webglGeneratorApp;
-    const result = {fullCityNoop: {}, city: {}, scoped: {}, route: {}, overlap: {}};
+    const result = {fullCity: {}, city: {}, scoped: {}, route: {}, overlap: {}};
 
     await newMap("lock-city-all");
     const allCities = activeCities();
     unwrap(api.regenerationLocks.setMany(allCities.map(city => ({kind: "city", id: city.id})), true), "lock all cities");
     app.editHistory.clear();
-    const allBefore = transactionSnapshot("cities");
-    const noOp = unwrap(await api.generate.regenerate("cities", {confirm: true}), "regenerate all locked cities");
-    const allAfter = transactionSnapshot("cities");
-    if (noOp.executed !== false) throw new Error("全部锁城没有返回 no-op");
-    assertSameTransaction(allBefore, allAfter, "全部锁城 no-op");
-    result.fullCityNoop = {cities: allCities.length, history: allAfter.history.undo, salt: allAfter.salt};
+    const full = await window.checkRegeneration("cities", () => allCities.map(c => cityEnvelope(c.id)), window.politicalContents);
+    window.checkSettlementMirrors();
+    result.fullCity = {cities: allCities.length, ...full};
 
     await newMap("lock-city-route");
     const city = ordinaryCities()[0];
@@ -63,6 +62,7 @@ try {
     const cityResult = unwrap(await api.generate.regenerate("cities", {confirm: true}), "regenerate cities");
     if (!cityResult.executed) throw new Error("城镇正式入口未执行");
     assertDeepEqual(cityEnvelope(city.id), cityBefore, "锁城完整镜像");
+    window.checkSettlementMirrors();
     assertDeepEqual(routeEnvelope(route.id), routeBefore, "城镇下游锁路完整镜像");
     if (stableJson(activeCities().filter(item => item.id !== city.id)) === unlockedBefore) throw new Error("未锁城镇没有变化");
     const cityTxAfter = transactionSnapshot("cities");
@@ -82,6 +82,7 @@ try {
     const scopedResult = unwrap(await api.generate.regenerate("cities", {confirm: true, scope: "state", stateId: state.i}), "regenerate scoped cities");
     if (!scopedResult.executed) throw new Error("局部城镇正式入口未执行");
     assertDeepEqual(cityEnvelope(scopedLocked.id), scopedLockedBefore, "局部锁城完整镜像");
+    window.checkSettlementMirrors();
     if (stableJson(activeCities().filter(item => Number(item.state) !== Number(state.i))) !== outsideBefore) throw new Error("局部重生成改写范围外城镇");
     const scopedTxAfter = transactionSnapshot("cities");
     assertSingleHistory(scopedTxBefore, scopedTxAfter, "局部城镇重生成");
@@ -100,6 +101,14 @@ try {
     if (stableJson(activeRoutes().filter(item => item.id !== directRoute.id)) === routesBefore) throw new Error("未锁道路没有变化");
     const routeTxAfter = transactionSnapshot("routes");
     assertSingleHistory(routeTxBefore, routeTxAfter, "道路重生成");
+    for (const row of activeRoutes()) {
+      for (let i = 1; i < row.packCells.length; i++) {
+        const a = row.packCells[i - 1], b = row.packCells[i], links = app.map.pack.cells.routes;
+        const id = links[a]?.[b], owner = app.map.settlements.routes[id];
+        if (!owner || links[b]?.[a] !== id || !owner.packCells.some((cell, j, path) =>
+          j > 0 && (path[j - 1] === a && cell === b || path[j - 1] === b && cell === a))) throw new Error(`道路 #${row.id} 共边镜像错误 ${a}-${b}`);
+      }
+    }
     const routesAfter = stableJson(activeRoutes());
     const pickingAfter = routePickingAudit();
     if (pickingAfter.staleSegments !== 0) throw new Error(`道路重生成后 picking 遗留 ${pickingAfter.staleSegments} 段旧路线`);

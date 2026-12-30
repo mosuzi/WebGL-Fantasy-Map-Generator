@@ -1,3 +1,4 @@
+import {isActiveLake} from "../geometry/lake-feature.js";
 import {OBJECT_KIND, OBJECT_KIND_LABEL} from "./object-kinds.js";
 import {readObjectNote} from "./object-notes.js";
 import {resolveObject} from "./object-resolver.js";
@@ -128,7 +129,7 @@ export function createDeleteBatchCommand({kind, ids, createCommand, label = `批
   }
   const baseEffects = entries[0]?.command?.effects || {render: "draw", selection: "refresh", runtimeStats: true, pickPanel: true, derived: ["object-panels", "object-index"]};
   const onlyCommand = entries.length === 1 ? entries[0].command : null;
-  const localCommand = [OBJECT_KIND.CULTURE, OBJECT_KIND.RELIGION, OBJECT_KIND.PROVINCE].includes(kind)
+  const localCommand = [OBJECT_KIND.CULTURE, OBJECT_KIND.RELIGION, OBJECT_KIND.PROVINCE, OBJECT_KIND.CITY].includes(kind)
     && onlyCommand?.getReplicaRows ? onlyCommand : null;
   let appliedEntries = [];
   let result = emptyBatchResult(requested, initialSkipped);
@@ -176,7 +177,7 @@ export function createDeleteBatchCommand({kind, ids, createCommand, label = `批
       if (!appliedEntries.length) throw new Error("批量删除没有可执行的对象");
       const affected = collectAppliedAffected(kind, appliedEntries);
       command.effects.affected = affected;
-      if (localCommand && kind === OBJECT_KIND.PROVINCE) Object.assign(command.effects, localCommand.effects, {affected});
+      if (localCommand && (kind === OBJECT_KIND.PROVINCE || kind === OBJECT_KIND.CITY)) Object.assign(command.effects, localCommand.effects, {affected});
       else if (localCommand) command.effects.derived = localCommand.effects.derived;
       if (baseEffects.cellAttributePatch === true) {
         command.effects.changedGridCells = [...new Set(appliedEntries.flatMap(entry => entry.command.effects?.changedGridCells || []))];
@@ -252,11 +253,15 @@ function inspectProvinceDependencies(map, ids) {
 
 function inspectCityDependencies(map, ids) {
   const cities = new Set(ids);
+  const burgs = new Set(ids.map(id => map.settlements?.cities?.[id]?.burgId).filter(id => id > 0));
   return {
     deleteIds: ids,
     dependencies: {
       burgs: (map?.settlements?.cities || []).filter(item => item && !item.removed && cities.has(Number(item.id)) && Number.isInteger(Number(item.burgId))).length,
-      routeEndpoints: (map?.settlements?.routes || []).reduce((sum, route) => sum + Number(cities.has(Number(route?.from))) + Number(cities.has(Number(route?.to))), 0),
+      routeEndpoints: (map?.settlements?.routes || []).reduce((sum, route) => !route || route.removed ? sum : sum + Number(cities.has(route.from)) + Number(cities.has(route.to)), 0),
+      marketCenters: (map.pack?.markets || []).filter(market => market && !market.removed && burgs.has(market.centerBurgId)).length,
+      trades: (map.pack?.deals || []).filter(deal => deal && (deal.sellerType === "burg" && burgs.has(deal.seller)
+        || deal.buyerType === "burg" && burgs.has(deal.buyer))).length,
       notes: ids.filter(id => readObjectNote(map, {kind: OBJECT_KIND.CITY, id})).length
     }
   };
@@ -303,7 +308,7 @@ function inspectRiverDependencies(map, ids) {
   const riverCells = new Set(rivers.filter(river => removed.has(Number(river?.id ?? river?.i))).flatMap(river => river.cells || []));
   let lakeReferences = 0;
   for (const feature of map?.pack?.features || []) {
-    if (!feature || feature.type !== "lake") continue;
+    if (!isActiveLake(feature)) continue;
     lakeReferences += (feature.inlets || []).filter(id => removed.has(Number(id))).length;
     if (removed.has(Number(feature.outlet))) lakeReferences += 1;
     if (removed.has(Number(feature.river))) lakeReferences += 1;
@@ -360,7 +365,7 @@ function deleteTargetExists(map, kind, id) {
   if (kind === OBJECT_KIND.PROVINCE) return Boolean(map?.politics?.provinces?.[id] && !map.politics.provinces[id].removed);
   if (kind === OBJECT_KIND.RIVER) return (map?.rivers?.rivers || []).some(river => Number(river?.id ?? river?.i) === id);
   if (kind === OBJECT_KIND.ROUTE) return (map?.settlements?.routes || []).some(route => Number(route?.id) === id);
-  if (kind === OBJECT_KIND.LAKE) return map?.pack?.features?.[id]?.type === "lake";
+  if (kind === OBJECT_KIND.LAKE) return isActiveLake(map?.pack?.features?.[id]);
   return Boolean(resolveObject(map, {kind, id}));
 }
 
@@ -394,6 +399,8 @@ function dependencyLabel(key) {
     regiments: "军团",
     burgs: "城镇记录",
     routeEndpoints: "路线端点",
+    marketCenters: "市场中心",
+    trades: "关联交易",
     routes: "路线",
     markers: "标记",
     references: "对象引用",

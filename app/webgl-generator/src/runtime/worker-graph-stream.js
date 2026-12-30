@@ -667,11 +667,17 @@ function updateStreamChecksumValue(state, value) {
 }
 
 function updateStreamChecksumText(state, value) {
+  // 按 UTF-16 低字节、高字节的原顺序累积，避免每个字节来回写两个对象属性。
+  let {hash, mix} = state;
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index);
-    updateStreamChecksumByte(state, code & 0xff);
-    updateStreamChecksumByte(state, code >>> 8);
+    const low = code & 0xff;
+    const high = code >>> 8;
+    hash = Math.imul(Math.imul(hash ^ low, STREAM_CHECKSUM_PRIME) ^ high, STREAM_CHECKSUM_PRIME);
+    mix = Math.imul(Math.imul(mix ^ low, STREAM_CHECKSUM_MIX_PRIME) ^ high, STREAM_CHECKSUM_MIX_PRIME);
   }
+  state.hash = hash >>> 0;
+  state.mix = mix >>> 0;
 }
 
 function updateStreamChecksumBytes(state, bytes) {
@@ -684,12 +690,6 @@ function updateStreamChecksumBytes(state, bytes) {
   state.mix = mix >>> 0;
 }
 
-function updateStreamChecksumByte(state, value) {
-  state.hash ^= value;
-  state.hash = Math.imul(state.hash, STREAM_CHECKSUM_PRIME) >>> 0;
-  state.mix ^= value;
-  state.mix = Math.imul(state.mix, STREAM_CHECKSUM_MIX_PRIME) >>> 0;
-}
 
 function finishStreamChecksum(state) {
   return `s1:${(state.hash >>> 0).toString(16).padStart(8, "0")}${(state.mix >>> 0).toString(16).padStart(8, "0")}`;

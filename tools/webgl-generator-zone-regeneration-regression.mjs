@@ -18,7 +18,8 @@ const [appSource, controlSource, zoneSource, zoneController] = await Promise.all
 
 assert.match(controlSource, /\{value: "zones", kind: "zones", label: regenerationKindLabel\("zones"\)/);
 assert.match(zoneSource, /重新生成地区/);
-assert.match(appSource, /onRegenerate: async \(\) => \{[\s\S]*?await runtimeActions\.generate\.regenerate\("zones", \{confirm: true\}\)[\s\S]*?createRegenerationUserError\("zones", error\)/, "地区面板回调没有安全包装底层错误");
+assert.match(appSource, /onRegenerate: async \(\) => \{\s*try \{\s*return await invokeRuntimeRegenerationFromUi\(state, documentRef, \(\) => runtimeActions\.generate\.regenerate\("zones", \{confirm: true\}\)\);\s*\} catch \(error\) \{\s*throw createRegenerationUserError\("zones", error\);/, "地区重生成必须通过载入并发保护并安全包装底层错误");
+assert.match(appSource, /function invokeRuntimeRegenerationFromUi\(state, documentRef, task\) \{\s*if \(!state\.runtimeOperationSnapshot\?\.busy\) return task\(\);[\s\S]*?busy: true,\s*error: \{code: "operation_busy"/, "载入期间必须拒绝重算");
 assert.match(zoneController, /callbacks\.onRegenerate\?\.\(\)/);
 assert.match(appSource, /const currentZones = map\.zones\?\.zones \|\| map\.pack\?\.zones \|\| \[\];/);
 assert.match(appSource, /currentZones\.length > 0 && allRegenerationObjectsLocked\(map, OBJECT_KIND\.ZONE, currentZones\)/);
@@ -44,6 +45,7 @@ const transaction = executeMapSnapshotTransaction({
 });
 assert.equal(transaction.executed, true);
 assert.ok(emptyMap.zones.zones.length > 0, "空地区集合没有从现有 pack cells 生成地区");
+assert(emptyMap.zones.zones.every(zone => !/ (?:Invasion|Rebels|Crusade|Proselytism|Plague|Disaster|Eruption|Avalanche|Fault|Flood|Tsunami)$/.test(zone.name)), "自动地区名称不应出现内部类型");
 assert.equal(emptyMap.pack.zones, emptyMap.zones.zones, "地区重生成后 map / pack 镜像未同步");
 assert.equal(emptyMap.metadata.regenerationSalt.zones, 1, "成功重生成没有推进扰动序号");
 assert.equal(history.getStats().undo, 1, "地区重生成没有收敛为单条历史");

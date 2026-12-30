@@ -39,6 +39,7 @@ try {
   await waitForApiReady(page, 180000);
 
   console.log("[danger-policy] 1/6 画布删除");
+  const overlappingCity = await testOverlappingCityDelete(page);
   const canvas = await testCanvasDeletePolicies(page);
   console.log("[danger-policy] 2/6 八类删除 API");
   const api = await testEightDeleteApis(page);
@@ -54,6 +55,7 @@ try {
   console.log(JSON.stringify({
     ok: true,
     scenarios: {
+      "CITY-OVERLAP-DELETE": overlappingCity,
       "DR-203-CANVAS-CANCEL": canvas.map(item => item.cancel),
       "DR-203-CANVAS-CONFIRM": canvas.map(item => item.confirm),
       "DR-203-API-CONFIRM": api,
@@ -67,6 +69,49 @@ try {
 } finally {
   if (browser) await Promise.race([browser.close(), delay(5000)]);
   await new Promise(done => server.close(done));
+}
+
+async function testOverlappingCityDelete(page) {
+  await page.locator("#import-map-file").setInputFiles("tools/fixtures/webgl-map-v2-playable-legacy-notes.webfmg");
+  await page.waitForFunction(() => window.__webglGeneratorApp.map?.metadata.seed === "task-420-old-binary-playable");
+  await waitForApiReady(page, 120000);
+  const move = await page.evaluate(() => {
+    const {map} = window.__webglGeneratorApp;
+    const capital = map.settlements.cities.find(city => city?.id === 0);
+    return window.webglGeneratorApi.edit.cities.move(52, {
+      gridCell: capital.cell, packCell: capital.packCell, x: capital.x + 0.08, y: capital.y - 0.08
+    });
+  });
+  assert.equal(unwrap(move, "city.overlap.move").executed, true);
+  const point = await page.evaluate(() => {
+    const {map, renderer} = window.__webglGeneratorApp;
+    const {x, y} = map.settlements.cities.find(city => city?.id === 52);
+    renderer.locateBounds({minX: x, minY: y, maxX: x, maxY: y}, {minScale: 12, maxScale: 12});
+    renderer.draw();
+    const rect = renderer.canvas.getBoundingClientRect();
+    const p = renderer.worldToScreen(x, y, rect);
+    return {x: rect.left + p.x, y: rect.top + p.y};
+  });
+  const panel = await openPanel(page, "open-city-panel", "city-panel");
+  await panel.getByRole("button", {name: /删除城市/}).click();
+  const click = () => page.mouse.click(point.x, point.y);
+  await page.mouse.move(point.x, point.y);
+  await page.waitForFunction(() => document.querySelector("#hover-overlay").innerText.includes("格林威港"), null, {timeout: 4000});
+  assert.deepEqual(await page.evaluate(() => window.__webglGeneratorApp.pick.cityObject.overlapCandidateIds), [52, 0]);
+  const before = await readMutationFingerprint(page);
+  const message = /对象：#52\b/;
+  await actOnNativeDialog(page, click, {accept: false, message});
+  assert.equal((await readMutationFingerprint(page)).map, before.map);
+  await actOnNativeDialog(page, click, {accept: true, message});
+  const deleted = await readMutationFingerprint(page);
+  assert.equal(deleted.history.undo, before.history.undo + 1);
+  assert.equal(await objectExists(page, "city", 52), false);
+  assert.equal(await objectExists(page, "city", 0), true);
+  unwrap(await page.evaluate(() => window.webglGeneratorApi.history.undo()), "city.overlap.undo");
+  assert.equal((await readMutationFingerprint(page)).semanticMap, before.semanticMap);
+  unwrap(await page.evaluate(() => window.webglGeneratorApi.history.redo()), "city.overlap.redo");
+  assert.equal((await readMutationFingerprint(page)).semanticMap, deleted.semanticMap);
+  return {removed: 52, preserved: 0};
 }
 
 async function testCanvasDeletePolicies(page) {
@@ -87,11 +132,20 @@ async function testCanvasDeletePolicies(page) {
     await page.waitForFunction(modeId => window.__webglGeneratorApp?.canvasToolModes?.getActive?.()?.id === modeId, item.modeId);
 
     const beforeCancel = await readMutationFingerprint(page);
-    const cancelledDialog = await actOnNativeDialog(
-      page,
-      () => dispatchCanvasPointer(page, fixture.point),
-      {accept: false, message: /确定删除|确认后/}
-    );
+    const immediate = item.kind === "state";
+    assert.equal(fixture.preview.requiresConfirm, !immediate);
+    let cancelledDialog = null;
+    if (immediate) {
+      await panel.getByRole("button", {name: "取消删除国家", exact: true}).click({timeout: 5000});
+      const disabled = await readMutationFingerprint(page);
+      assert.equal(disabled.mode, null);
+      assert.equal(disabled.map, beforeCancel.map);
+      assert.deepEqual(disabled.history, beforeCancel.history);
+      await panel.getByRole("button", {name: item.button}).click();
+    } else {
+      cancelledDialog = await actOnNativeDialog(page, () => dispatchCanvasPointer(page, fixture.point),
+        {accept: false, message: fixture.preview.confirmationMessage});
+    }
     console.log(`[danger-policy] canvas ${item.kind} cancel`);
     const afterCancel = await readMutationFingerprint(page);
     assert.equal(afterCancel.map, beforeCancel.map, `${item.kind} 画布删除取消后地图变化`);
@@ -103,11 +157,17 @@ async function testCanvasDeletePolicies(page) {
     await page.evaluate(() => {
       window.__dangerPolicyMapBaseline = structuredClone(window.__webglGeneratorApp.map);
     });
-    const confirmedDialog = await actOnNativeDialog(
-      page,
-      () => dispatchCanvasPointer(page, fixture.point),
-      {accept: true, message: /确定删除|确认后/}
-    );
+    let confirmedDialog = null;
+    if (immediate) {
+      const unexpected = dialog => { confirmedDialog = dialog.message(); void dialog.dismiss(); };
+      page.on("dialog", unexpected);
+      try { await dispatchCanvasPointer(page, fixture.point); }
+      finally { page.off("dialog", unexpected); }
+      assert.equal(confirmedDialog, null, "国家删除不得弹出二次确认");
+    } else {
+      confirmedDialog = await actOnNativeDialog(page, () => dispatchCanvasPointer(page, fixture.point),
+        {accept: true, message: fixture.preview.confirmationMessage});
+    }
     console.log(`[danger-policy] canvas ${item.kind} confirm`);
     await page.waitForFunction(
       ({modeId, undo}) => {
@@ -117,6 +177,7 @@ async function testCanvasDeletePolicies(page) {
       {modeId: item.modeId, undo: beforeCancel.history.undo}
     );
     const afterConfirm = await readMutationFingerprint(page);
+    assert.equal(await objectExists(page, item.kind, fixture.id), false);
     assert.equal(afterConfirm.mode, null, `${item.kind} 画布删除成功后 mode 未退出`);
     assert.equal(afterConfirm.history.undo, beforeCancel.history.undo + 1, `${item.kind} 画布删除没有形成一条历史`);
     assert.notEqual(afterConfirm.map, beforeCancel.map, `${item.kind} 画布删除确认后地图未变化`);
@@ -154,19 +215,20 @@ async function testCanvasDeletePolicies(page) {
 
 async function prepareCanvasDeleteFixture(page, item) {
   await generateMap(page, `danger-canvas-${item.kind}`, 2200);
-  return page.evaluate(({kind, plural}) => {
+  return page.evaluate(async ({kind, plural}) => {
     const api = window.webglGeneratorApi;
     const app = window.__webglGeneratorApp;
     const map = app.map;
     const ids = candidateIds(map, kind);
     let chosen = null;
     for (const id of ids) {
-      const inspected = api.edit[plural].delete(id, {inspectOnly: true});
-      if (!inspected?.ok || !inspected.data?.preview?.requiresConfirm) continue;
+      const inspected = await api.edit[plural].delete(id, {inspectOnly: true});
+      const preview = inspected.data?.preview;
+      if (!inspected.ok || !preview?.valid || preview.impactLevel !== "high" || preview.requiresConfirm !== (kind !== "state")) continue;
       chosen = {id, preview: inspected.data.preview};
       break;
     }
-    if (!chosen) throw new Error(`${kind} 缺少需要原生确认的画布删除目标`);
+    if (!chosen) throw new Error(`${kind} 缺少符合确认规则的画布删除目标`);
     unwrap(api.selection.select({kind, id: chosen.id}));
     const canvas = document.getElementById("map-canvas");
     const rect = canvas.getBoundingClientRect();
@@ -214,17 +276,23 @@ async function testEightDeleteApis(page) {
   for (const plural of kinds) {
     console.log(`[danger-policy] API ${plural}`);
     const kind = plural === "cities" ? "city" : plural.slice(0, -1);
-    const target = await page.evaluate(({kind, plural}) => {
+    const target = await page.evaluate(async ({kind, plural}) => {
       const api = window.webglGeneratorApi;
       const map = window.__webglGeneratorApp.map;
       const ids = candidateIds(map, kind);
-      const inspections = ids.map(id => ({id, result: api.edit[plural].delete(id, {inspectOnly: true})}));
-      let candidate = plural === "routes"
-        ? inspections.find(item => item.result?.ok && item.result.data?.preview?.impactLevel === "low")
-        : inspections.find(item => item.result?.ok && item.result.data?.preview?.requiresConfirm);
+      let candidate;
+      for (const id of ids) {
+        const result = await api.edit[plural].delete(id, {inspectOnly: true});
+        if (!result?.ok) continue;
+        const preview = result.data?.preview;
+        if (plural === "routes" ? preview?.impactLevel === "low" : preview?.impactLevel === "high" && preview.requiresConfirm === (plural !== "states")) {
+          candidate = {id, result};
+          break;
+        }
+      }
       if (!candidate && plural !== "routes" && ids[0] !== undefined) {
-        unwrap(api.edit.notes.set({kind, id: ids[0]}, `危险策略 ${kind} 删除依赖`));
-        const result = api.edit[plural].delete(ids[0], {inspectOnly: true});
+        unwrap(await api.edit.notes.set({kind, id: ids[0]}, `危险策略 ${kind} 删除依赖`));
+        const result = await api.edit[plural].delete(ids[0], {inspectOnly: true});
         if (result?.ok && result.data?.preview?.requiresConfirm) candidate = {id: ids[0], result};
       }
       if (!candidate) throw new Error(`${plural} 缺少符合策略的 API 删除目标`);
@@ -262,6 +330,7 @@ async function testEightDeleteApis(page) {
     assert.equal(inspection.executed, false, `${plural}.delete inspectOnly 执行了删除`);
     assert.equal((await readMutationFingerprint(page)).map, before.map, `${plural}.delete inspectOnly 改变地图`);
 
+    assert.equal(inspection.preview.requiresConfirm, !["states", "routes"].includes(plural));
     let compatibility = "confirmation_required";
     if (target.preview.requiresConfirm) {
       const denied = await page.evaluate(({plural, id}) => window.webglGeneratorApi.edit[plural].delete(id), {plural, id: target.id});
@@ -269,8 +338,17 @@ async function testEightDeleteApis(page) {
       assert.equal(denied?.error?.code, "confirmation_required", `${plural}.delete 未返回 confirmation_required`);
       assert.deepEqual(denied.error.preview, target.preview, `${plural}.delete 拒绝结果缺少同一预检`);
       assert.equal((await readMutationFingerprint(page)).map, before.map, `${plural}.delete 拒绝后改变地图`);
+    } else if (plural === "states") {
+      assert.equal(target.preview.impactLevel, "high");
+      const removed = unwrap(await page.evaluate(id => window.webglGeneratorApi.edit.states.delete(id), target.id), "states.delete");
+      assert.equal(removed.executed, true);
+      assert.equal(removed.history.undo, before.history.undo + 1);
+      assert.equal(await objectExists(page, kind, target.id), false);
+      unwrap(await page.evaluate(() => window.webglGeneratorApi.history.undo()), "states.undo");
+      assert.equal((await readMutationFingerprint(page)).semanticMap, before.semanticMap);
+      compatibility = "state-single-click";
     } else {
-      assert.equal(plural, "routes", `${plural}.delete 只有低影响路线允许免确认`);
+      assert.equal(plural, "routes", "国家以外只有低影响路线允许免确认");
       assert.equal(target.preview.impactLevel, "low", "免确认路线不是 low impact");
       const compatible = unwrap(
         await page.evaluate(({id}) => window.webglGeneratorApi.edit.routes.delete(id), {id: target.id}),
@@ -312,36 +390,36 @@ async function testEightDeleteApis(page) {
 }
 
 async function testNamebasePolicies(page) {
-  const apiReport = await page.evaluate(() => {
+  const apiReport = await page.evaluate(async () => {
     const api = window.webglGeneratorApi;
-    const created = unwrap(api.namebases.create({name: "危险策略 API 删除库", source: ["玄河", "霜野"]}));
+    const created = unwrap(await api.namebases.create({name: "危险策略 API 删除库", source: ["玄河", "霜野"]}));
     const id = created.result.id;
     const before = snapshot();
-    const inspect = unwrap(api.namebases.delete(id, {inspectOnly: true}));
+    const inspect = unwrap(await api.namebases.delete(id, {inspectOnly: true}));
     if (!inspect.inspectOnly || inspect.preview?.impactLevel !== "medium") throw new Error("名称库 API 删除预检异常");
-    const denied = api.namebases.delete(id);
+    const denied = await api.namebases.delete(id);
     if (denied?.ok !== false || denied.error?.code !== "confirmation_required") throw new Error("名称库 API 删除未确认拒绝异常");
     if (snapshot().map !== before.map || snapshot().history.undo !== before.history.undo) throw new Error("名称库 API 删除拒绝改变状态");
-    const deleted = unwrap(api.namebases.delete(id, {confirm: true}));
+    const deleted = unwrap(await api.namebases.delete(id, {confirm: true}));
     if (!deleted.executed || deleted.history.undo !== before.history.undo + 1) throw new Error("名称库 API 删除确认执行异常");
-    unwrap(api.history.undo());
+    unwrap(await api.history.undo());
     if (snapshot().map !== before.map) throw new Error("名称库 API 删除撤销未恢复");
 
-    const clearA = unwrap(api.namebases.create({name: "危险策略 API 清空甲", source: ["甲河", "甲岭"]})).result.id;
-    const clearB = unwrap(api.namebases.create({name: "危险策略 API 清空乙", source: ["乙河", "乙岭"]})).result.id;
+    const clearA = unwrap(await api.namebases.create({name: "危险策略 API 清空甲", source: ["甲河", "甲岭"]})).result.id;
+    const clearB = unwrap(await api.namebases.create({name: "危险策略 API 清空乙", source: ["乙河", "乙岭"]})).result.id;
     const beforeClear = snapshot();
-    const clearInspect = unwrap(api.namebases.clear({inspectOnly: true}));
+    const clearInspect = unwrap(await api.namebases.clear({inspectOnly: true}));
     if (!clearInspect.inspectOnly || clearInspect.preview?.impactLevel !== "high") throw new Error("名称库 API 清空预检异常");
-    const clearDenied = api.namebases.clear();
+    const clearDenied = await api.namebases.clear();
     if (clearDenied?.ok !== false || clearDenied.error?.code !== "confirmation_required") throw new Error("名称库 API 清空未确认拒绝异常");
     if (snapshot().map !== beforeClear.map || snapshot().history.undo !== beforeClear.history.undo) throw new Error("名称库 API 清空拒绝改变状态");
-    const cleared = unwrap(api.namebases.clear({confirm: true}));
+    const cleared = unwrap(await api.namebases.clear({confirm: true}));
     if (!cleared.executed || cleared.history.undo !== beforeClear.history.undo + 1) throw new Error("名称库 API 清空确认执行异常");
-    unwrap(api.history.undo());
+    unwrap(await api.history.undo());
     if (snapshot().map !== beforeClear.map) throw new Error("名称库 API 清空撤销未恢复");
-    unwrap(api.history.undo());
-    unwrap(api.history.undo());
-    unwrap(api.history.undo());
+    unwrap(await api.history.undo());
+    unwrap(await api.history.undo());
+    unwrap(await api.history.undo());
     return {
       delete: {inspectOnly: true, denied: denied.error.code, historyDelta: 1, undoRestored: true},
       clear: {ids: [clearA, clearB], inspectOnly: true, denied: clearDenied.error.code, historyDelta: 1, undoRestored: true}
@@ -629,7 +707,8 @@ async function actOnNativeDialog(page, action, {accept, message}) {
   const actionPromise = action();
   const dialog = await dialogPromise;
   const text = dialog.message();
-  assert.match(text, message, `原生确认文案异常：${text}`);
+  if (typeof message === "string") assert.equal(text, message);
+  else assert.match(text, message, `原生确认文案异常：${text}`);
   if (accept) await dialog.accept();
   else await dialog.dismiss();
   await actionPromise;

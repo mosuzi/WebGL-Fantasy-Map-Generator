@@ -400,8 +400,14 @@ try {
   await notesInput.press("Enter");
   await notesInput.waitFor({state: "hidden"});
   assert.equal(await page.evaluate(id => window.__webglGeneratorApp.map.labels.custom.find(item => item.id === id)?.text, customLabelId), "手工标签新名");
+  assert.match(await notesDialog.innerText(), /手工标签新名/);
   await page.evaluate(() => window.webglGeneratorApi.history.undo());
   assert.equal(await page.evaluate(id => window.__webglGeneratorApp.map.labels.custom.find(item => item.id === id)?.text, customLabelId), "旧手工标签");
+  assert.match(await notesDialog.innerText(), /旧手工标签/);
+  await page.evaluate(() => window.webglGeneratorApi.history.redo());
+  assert.match(await notesDialog.innerText(), /手工标签新名/);
+  await page.evaluate(() => window.webglGeneratorApi.history.undo());
+  assert.match(await notesDialog.innerText(), /旧手工标签/);
   if (regimentTarget) {
     const regimentNoteImported = await page.evaluate(({rowId, name}) => window.webglGeneratorApi.edit.notes.import({
       type: "webgl-generator-notes-summary", version: 1,

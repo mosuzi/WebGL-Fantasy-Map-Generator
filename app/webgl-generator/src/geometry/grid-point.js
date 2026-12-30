@@ -9,6 +9,24 @@ export function locateGridPoint(grid, x, y, bounds = grid.metadata) {
   return {cell, candidates: candidates.length};
 }
 
+// 排版会密集查询同一小片区域。先用母格内最近站点试探，只有真实多边形命中才可提前返回。
+export function gridCellForLabel(grid, x, y, bounds = grid.metadata) {
+  const {columns, rows} = grid.metadata;
+  const col = Math.max(0, Math.min(columns - 1, Math.floor(x / bounds.graphWidth * columns)));
+  const row = Math.max(0, Math.min(rows - 1, Math.floor(y / bounds.graphHeight * rows)));
+  const mother = row * columns + col;
+  const children = grid.refinement?.children?.[mother];
+  const cell = children?.length ? nearestCandidateCell(grid, children, x, y) : mother;
+  if (cell !== null && pointInGridCell(grid, cell, x, y)) return cell;
+  const neighbors = grid.cells?.c?.[cell];
+  if (neighbors) {
+    for (const neighbor of neighbors) {
+      if (pointInGridCell(grid, neighbor, x, y)) return neighbor;
+    }
+  }
+  return locateGridPoint(grid, x, y, bounds).cell;
+}
+
 function nearestCandidateCell(grid, candidates, x, y) {
   let nearest = null;
   let distance = Infinity;

@@ -12,6 +12,8 @@ const FILES = Object.freeze({
   objectTable: `${COMPONENT_ROOT}/base/UiObjectTable.vue`,
   objectTableGeometry: `${COMPONENT_ROOT}/base/object-table-geometry.js`,
   actionDock: `${COMPONENT_ROOT}/base/UiActionDock.vue`,
+  detailGrid: `${COMPONENT_ROOT}/base/UiDetailGrid.vue`,
+  keyValueGrid: `${COMPONENT_ROOT}/base/UiKeyValueGrid.vue`,
   visibleSelection: "app/webgl-generator/src/ui/vue/composables/use-visible-row-selection.js",
   runtime: "app/webgl-generator/src/runtime/app.js",
   styles: "app/webgl-generator/src/styles.css"
@@ -29,13 +31,13 @@ const SHARED_FIELDS = Object.freeze([
 
 const COMPLEX_WORKSPACES = Object.freeze([
   workspace("HeightPanel.vue", 33, 2, "高度编辑与高度图导入工作台"),
-  workspace("StatePanel.vue", 10, 2, "国家管理、合并与拆分"),
-  workspace("ProvincePanel.vue", 4, 0, "省份管理与批量操作"),
-  workspace("CulturePanel.vue", 5, 5, "文化属性、中心与扩张"),
-  workspace("ReligionPanel.vue", 5, 4, "宗教属性、中心与扩张"),
+  workspace("StatePanel.vue", 13, 2, "国家管理、合并与拆分"),
+  workspace("ProvincePanel.vue", 5, 0, "省份管理与批量操作"),
+  workspace("CulturePanel.vue", 8, 6, "文化属性、中心与扩张"),
+  workspace("ReligionPanel.vue", 9, 4, "宗教属性、中心与扩张"),
   workspace("MilitaryPanel.vue", 17, 0, "军事、军团与战报"),
   workspace("EconomyPanel.vue", 8, 5, "商品、市场与交易"),
-  workspace("DiplomacyPanel.vue", 3, 1, "外交关系与事件"),
+  workspace("DiplomacyPanel.vue", 4, 0, "外交关系与事件"),
   workspace("ClimatePanel.vue", 1, 1, "气候带与下游重算"),
   {workspaceId: "project-export", file: "ControlPanel.vue", label: "项目导出浮层", expectedSharedFields: 17, expectedExceptionFields: 11, exportWorkspace: true}
 ]);
@@ -195,6 +197,7 @@ function buildWorkspaceProfile(definition) {
       ...extractTags(template, SHARED_FIELDS).map((tag, index) => fieldRecord(file, definition.workspaceId, tag, index + 1, "shared")),
       ...extractExceptionFieldTags(template).map((tag, index) => fieldRecord(file, definition.workspaceId, tag, index + 1, "native-or-element"))
     ];
+    fields.push(...detailEditors(file, source, definition.workspaceId, fields.length));
   }
   const sharedFields = definition.exportWorkspace ? fields.filter(item => item.component === "UiSwitchField").length : fields.filter(item => item.fieldFamily === "shared").length;
   const exceptionFields = definition.exportWorkspace ? fields.length - sharedFields : fields.filter(item => item.fieldFamily === "native-or-element").length;
@@ -215,15 +218,37 @@ function buildWorkspaceProfile(definition) {
   };
 }
 
-function fieldRecord(file, workspaceId, tag, ordinal, fieldFamily, forcedType = null) {
+// 详情行通过 UiDetailGrid 和 UiKeyValueGrid 挂载，编辑器定义在行模型中。
+function detailEditors(file, source, workspaceId, offset) {
+  const matches = [...source.matchAll(/\beditor:\s*(?=\{)/g)];
+  if (!matches.length) return [];
+  requireTokens(file, source, ["<UiDetailGrid"]);
+  requireTokens(FILES.detailGrid, readText(FILES.detailGrid), ["<UiKeyValueGrid", ':items="rows"']);
+  requireTokens(FILES.keyValueGrid, readText(FILES.keyValueGrid), ["<UiInlineValue", ':editor="item.editor"']);
+  return matches.map(({index, 0: prefix}, i) => {
+    const editor = balancedSlice(source, index + prefix.length, "{", "}");
+    const label = source.slice(0, index).match(/label: "[^"]+"/g)?.at(-1)?.split('"')[1];
+    const handler = editor.match(/apply:\s*(apply\w+)\b/)?.[1];
+    const start = handler ? source.indexOf(`function ${handler}(`) : -1;
+    const action = start < 0 ? editor : balancedSlice(source, source.indexOf("{", start), "{", "}");
+    const callback = action.match(/props\.callbacks\.(on\w+)/)?.[1];
+    const local = action.includes("relationReasonDraft.value = value");
+    if (!label || !editor.includes("apply:") || !callback && !local) throw new Error(`${file} 未识别行内提交：${editor}`);
+    const record = fieldRecord(file, workspaceId, editor, offset + i + 1, "shared", "UiInlineValue", {callback, local});
+    return {...record, label, bindings: [callback || "relationReasonDraft"], detailEditor: true};
+  });
+}
+
+function fieldRecord(file, workspaceId, tag, ordinal, fieldFamily, forcedType = null, detail = null) {
   const component = forcedType || tag.match(/^<([\w-]+)/)?.[1] || "unknown";
   const normalized = normalizeTag(tag);
-  const commitClass = classifyFieldCommit(component, normalized, fieldFamily);
+  const commitClass = detail && normalized.includes('type: "select"') ? "immediate-change" : classifyFieldCommit(component, normalized, fieldFamily);
   const dictionary = buildDictionaries().fieldCommitClasses[commitClass];
-  const effectClass = classifyFieldEffect(workspaceId, normalized, commitClass);
+  const effectClass = detail ? (detail.local ? "ui-local" : "map-command") : classifyFieldEffect(workspaceId, normalized, commitClass);
   const effect = buildDictionaries().fieldEffects[effectClass];
   const componentFile = SHARED_FIELDS.includes(component) ? `${COMPONENT_ROOT}/base/${component}.vue` : file;
-  if (effectClass === "map-command") requireTokens(FILES.runtime, readText(FILES.runtime), [mapEffectToken(normalized), "executeEditCommand"]);
+  const effectToken = detail?.callback ? `${detail.callback}:` : mapEffectToken(normalized);
+  if (effectClass === "map-command") requireTokens(FILES.runtime, readText(FILES.runtime), [effectToken, "executeEditCommand"]);
   return {
     fieldId: `field:${workspaceId}:${String(ordinal).padStart(3, "0")}:${component}`,
     workspaceId,
@@ -243,7 +268,7 @@ function fieldRecord(file, workspaceId, tag, ordinal, fieldFamily, forcedType = 
     sourceRefs: [
       {file, token: normalized.slice(0, 320)},
       {file: componentFile, token: component},
-      ...(effectClass === "map-command" ? [{file: FILES.runtime, token: mapEffectToken(normalized)}] : [])
+      ...(effectClass === "map-command" ? [{file: FILES.runtime, token: effectToken}] : [])
     ]
   };
 }
@@ -284,7 +309,9 @@ function buildTableInstances(file) {
     const normalized = normalizeTag(tag);
     const rows = boundProp(normalized, "rows");
     const batchSelection = hasBooleanProp(normalized, "selectable-rows");
-    const independentlyFilterable = source.includes("<UiFilterInput") && /^visible/i.test(rows);
+    const filteredBrushRows = rows === "brushRows" && /const brushRows = computed\([\s\S]*?visibleRows\.value/.test(source)
+      && /const visibleRows = computed\(.*filterRows\(.*props\.state\.filter/.test(source);
+    const independentlyFilterable = source.includes("<UiFilterInput") && (/^visible/i.test(rows) || filteredBrushRows);
     const selectionContract = discoverSelectionContract(file, source, normalized);
     const hoverHighlight = Boolean(boundProp(normalized, "hover-row"));
     const selectedExport = batchSelection && /key:\s*"selected-(?:csv|json|legacy|measurements|notes)"/.test(source);

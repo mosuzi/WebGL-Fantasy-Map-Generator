@@ -1,5 +1,6 @@
 import {createApp, watch} from "vue";
 import {pinia} from "./pinia.js";
+import {installPanelLocale} from "./panel-locale.js";
 import MapToolbar from "./components/MapToolbar.vue";
 import MeasurementReadout from "./components/MeasurementReadout.vue";
 import VueStateBridge from "./VueStateBridge.vue";
@@ -30,6 +31,7 @@ function mountMapToolbar(documentRef) {
   if (!root || toolbarApp) return;
   toolbarApp = createApp(MapToolbar);
   toolbarApp.use(pinia);
+  toolbarApp.use(installPanelLocale);
   toolbarApp.mount(root);
 }
 
@@ -38,6 +40,7 @@ function mountMeasurementReadout(documentRef) {
   if (!root || measurementReadoutApp) return;
   measurementReadoutApp = createApp(MeasurementReadout);
   measurementReadoutApp.use(pinia);
+  measurementReadoutApp.use(installPanelLocale);
   measurementReadoutApp.mount(root);
 }
 

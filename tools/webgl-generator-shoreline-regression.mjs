@@ -701,6 +701,25 @@ function runPureRegression() {
   assert.ok(cornerTown.path.topologyLocalFallbackReasons["protected-town"] > 0, "近岸城镇换侧反例必须命中 protected-town");
   assert.ok(cornerTown.locallyFallbackSourceSegmentCount > 0, "近岸城镇换侧必须落回局部共享源段");
 
+  const denseShore = Array.from({length: 30}, (_, i) => [i * 2, i % 2]);
+  const denseArc = buildShoreArcSnapshot({points: denseShore}, undefined, {maxSimplifiedSegmentWorld: 5});
+  assert.equal(denseArc.fallbackReason, null, "密图小格不能因过度简化而整条退回硬岸");
+  assert.ok(denseArc.path.renderPoints.some(point => point[1] > 0.3 && point[0] < 10), "小格连续弯折不得塌成一条长弦");
+  const flatArc = transformRecommendedShoreArc(denseShore.map(([x]) => [x, 0]));
+  assert.ok(flatArc.every(([x], i) => !i || x - flatArc[i - 1][0] <= SHORE_TOPOLOGY_GATES.maxSegmentWorld),
+    "简化后仅剩两个端点的长直段仍须按门槛细分");
+
+  const coastalRoadPoints = Array.from({length: 27}, (_, i) => [i * 3, i === 10 ? 7 : Number(i % 4 === 0)]);
+  const coastalRoad = buildShoreArcSnapshot(
+    {points: coastalRoadPoints},
+    {towns: [], roads: [[[0, -2.8], [27, -2.8], [30, 6], [33, -2.8], [76, -2.8]]], rivers: []},
+    {threshold: 0}
+  );
+  assert.equal(coastalRoad.fallbackReason, null, "沿海道路的局部交叉不应触发整条回退");
+  assert.deepEqual(coastalRoad.path.topologyLocalFallbackSegments, [9, 10], "只恢复会切过道路的两条共享边");
+  assert.ok(coastalRoad.path.renderPoints.some(([x, y]) => x === 30 && y === 7), "必须保住道路上方的岬角");
+  assert.equal(coastalRoad.smoothedSourceSegmentCount, 24, "沿路其他安全岸段仍应平滑");
+
   const expandedProtectionPath = {
     points: [[0, 0], [10, 20], [20, 0], [30, 20], [40, 0]],
     sideVectors: Array.from({length: 5}, () => ({x: 0, y: 1})),

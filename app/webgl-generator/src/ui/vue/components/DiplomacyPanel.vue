@@ -656,6 +656,7 @@ function buildDiplomacyTradeContext(map) {
   const context = new Map();
   const pack = map?.pack || {};
   for (const deal of pack.deals || []) {
+    if (!deal) continue;
     const sellerState = tradePartyState(pack, deal.sellerType, deal.seller);
     const buyerState = tradePartyState(pack, deal.buyerType, deal.buyer);
     if (!sellerState || !buyerState || sellerState === buyerState) continue;

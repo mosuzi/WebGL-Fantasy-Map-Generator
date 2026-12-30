@@ -92,7 +92,10 @@ try {
       const oneState = {ok: one.ok, grid: app.map.grid.points.length, pack: app.map.pack.cells.i.length, target: app.map.options.cellsTarget, metadata: app.map.metadata.cellsTarget, polygon: app.map.grid.cells.v[0]?.length || 0, finite: app.map.grid.points[0].every(Number.isFinite) && Number.isFinite(app.map.grid.cells.h[0]), visible: app.renderer.map === app.map && app.renderer.canvas.getClientRects().length > 0 && hasRenderedMapPixel(), input: input.value};
       const png = await operation("png-one", () => api.data.exportPNG({includeDataUrl: false, pixelScale: 1}));
       const saved = await operation("save-one", () => api.data.saveBrowserMap());
-      await operation("replace-one", () => api.generate.newMap({confirm: true, seed: "task323-one-replacement", cellsTarget: 1, heightmapTemplate: "continents"}));
+      const replacement = await operation("replace-one", () => api.generate.newMap({confirm: true, seed: "task323-one-replacement", cellsTarget: 1, heightmapTemplate: "continents"}));
+      if (!replacement.ok || app.map.metadata.seed !== "task323-one-replacement" || app.map.pack.cells.i.length !== 0 || app.renderer.map !== app.map) {
+        throw new Error(`单格全海地图未安装：${JSON.stringify(replacement.error)}`);
+      }
       const restored = await operation("restore-one", () => api.data.restoreBrowserMap({confirm: true, toast: false}));
       const restoreState = {saved: saved.data?.saved, restored: restored.data?.restored, checksum: app.map.metadata.checksum, grid: app.map.grid.points.length, input: input.value, renderer: app.renderer.map === app.map, visible: hasRenderedMapPixel()};
       const oversized = JSON.parse(api.data.exportAll({includeText: true}).data.text);

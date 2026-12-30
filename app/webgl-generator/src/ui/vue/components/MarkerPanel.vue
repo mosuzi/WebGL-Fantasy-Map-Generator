@@ -199,7 +199,7 @@ const detailRows = computed(() => selected.value ? [
 
 const editStatus = computed(() => {
   if (props.state.editMode === "add") return `放置：${markerTypeLabel(props.state.editType || markerDraft.type)}`;
-  if (props.state.editMode === "move") return `移动：#${props.state.editMarkerId ?? selected.value?.id ?? "none"}`;
+  if (props.state.editMode === "move") return `移动：#${props.state.editMarkerId ?? selected.value?.id ?? "未选择"}`;
   return "";
 });
 
@@ -230,7 +230,7 @@ function buildMarkerMetrics(map) {
       category: marker.category || "mystery",
       categoryLabel: marker.categoryLabel || marker.category || "未知",
       resourceKey: marker.resourceKey || null,
-      resourceLabel: marker.resourceLabel || (marker.category === "resource" ? marker.label || "资源" : "none"),
+      resourceLabel: marker.resourceLabel || (marker.category === "resource" ? marker.label || "资源" : "无"),
       economicValue: Number(marker.economicValue || 0),
       stateId,
       stateName: indexedName(map?.politics?.states, stateId),
@@ -337,7 +337,7 @@ function syncVisualDraft() {
 
 function indexedName(items, id) {
   const item = items?.[id];
-  return item?.fullName || item?.name || (id === undefined || id === null || id === 0 ? "none" : `#${id}`);
+  return item?.fullName || item?.name || (id === undefined || id === null || id === 0 ? "无" : `#${id}`);
 }
 
 function symbolLabel(value) {

@@ -6,6 +6,7 @@ import {tmpdir} from "node:os";
 import {dirname, join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {gunzipSync} from "node:zlib";
+import {decodeWebfmgV3Document} from "../app/webgl-generator/src/runtime/webfmg-v3-container.js";
 import {waitForApiReady} from "./webgl-generator-api-browser-ready.mjs";
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -56,7 +57,7 @@ try {
 
   for (const result of [localSave, compressedExport]) {
     assert.equal(result.filename, expectedFilename, `${result.kind} 未使用共享模板`);
-    const document = JSON.parse(gunzipSync(await readFile(result.path)).toString("utf8"));
+    const document = decodeWebfmgV3Document(gunzipSync(await readFile(result.path)));
     assert.equal(document.options.mapName, mapName, `${result.kind} 文档选项名称错误`);
     assert.equal(document.map.options.mapName, mapName, `${result.kind} 地图选项名称错误`);
     assert.equal(document.map.metadata.name, mapName, `${result.kind} 地图 metadata 名称错误`);

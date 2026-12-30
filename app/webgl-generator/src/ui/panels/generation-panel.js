@@ -1,5 +1,6 @@
 import {createApp} from "vue";
 import {pinia} from "../vue/pinia.js";
+import {installPanelLocale} from "../vue/panel-locale.js";
 import ControlPanel from "../vue/components/ControlPanel.vue";
 
 export function createGenerationPanel(documentRef, manager) {
@@ -15,6 +16,7 @@ export function createGenerationPanel(documentRef, manager) {
   panelRecord.body.replaceChildren(root);
   const app = createApp(ControlPanel);
   app.use(pinia);
+  app.use(installPanelLocale);
   const component = app.mount(root);
 
   return {

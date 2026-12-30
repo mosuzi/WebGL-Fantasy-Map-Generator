@@ -152,7 +152,7 @@ async function verifyCase(page, cellsTarget) {
   });
 
   await page.getByRole("heading", {name: "河流管理"}).waitFor();
-  await page.getByRole("button", {name: "调整河道折线"}).click();
+  await page.getByRole("button", {name: "调整河道曲线"}).click();
   await page.waitForFunction(() => window.__webglGeneratorApp.canvasToolModes.isActive("river:edit-waypoint"));
   await page.waitForFunction(() => Array.isArray(window.__webglGeneratorApp.renderer.riverWaypointPreview?.controlPoints));
 
@@ -276,7 +276,7 @@ async function verifyCase(page, cellsTarget) {
     app.selectionStore.setSelection({object: {kind: "river", id: riverId}});
     app.panels.river.open(app.map, {object: {kind: "river", id: riverId}}, app.editHistory);
   }, {riverId: baseline.riverId, formalPoints: baseline.formalPoints});
-  await page.getByRole("button", {name: "调整河道折线"}).click();
+  await page.getByRole("button", {name: "调整河道曲线"}).click();
   await page.mouse.click(firstClient.x, firstClient.y);
   await page.waitForFunction(() => window.__webglGeneratorApp.riverEdit.waypointDraft?.action === "add");
   const applyMove = await page.evaluate(async () => {

@@ -1,3 +1,19 @@
+// 部分驱动在同一像素的多个采样点一起混合时会跨帧改变舍入结果。
+// 两个互补掩码各处理一组采样点，保留边缘覆盖率和原有透明度。
+export function drawStableBlend(gl, multisampled, draw) {
+  if (!multisampled) return draw();
+  gl.enable(gl.SAMPLE_COVERAGE);
+  try {
+    gl.sampleCoverage(0.5, false);
+    draw();
+    gl.sampleCoverage(0.5, true);
+    draw();
+  } finally {
+    gl.sampleCoverage(1, false);
+    gl.disable(gl.SAMPLE_COVERAGE);
+  }
+}
+
 export function bindVertexBuffer(gl, locations) {
   const stride = 6 * Float32Array.BYTES_PER_ELEMENT;
   gl.enableVertexAttribArray(locations.position);

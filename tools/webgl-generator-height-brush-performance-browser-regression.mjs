@@ -59,6 +59,18 @@ async function profileMap(browserInstance, requestedCells) {
     const box = await canvas.boundingBox();
     assert.ok(box?.width > 0 && box?.height > 0, "地图 canvas 没有可用尺寸");
     const center = {x: box.x + box.width * 0.68, y: box.y + box.height * 0.52};
+    // 十万格图上的高岸在开发面板后。保持全图倍率，先将实际有岸线修正的陆格平移到可操作区。
+    if (requestedCells === 100000) {
+      await page.evaluate(() => {
+        const {renderer, map} = window.__webglGeneratorApp;
+        const cells = map.grid.cells;
+        const candidates = Object.values(renderer.shoreSurfaceCellRanges).flatMap(entries => [...entries.keys()]);
+        const center = candidates.find(i => cells.h[i] >= 25 && cells.c[i].some(j => cells.h[j] < 20));
+        const [x, y] = map.grid.points[cells.p[center]];
+        renderer.locateBounds({minX: x, maxX: x, minY: y, maxY: y}, {minScale: 1, maxScale: 1});
+      });
+      await page.waitForFunction(() => !window.__webglGeneratorApp.renderer.overlayInteractionSuspended);
+    }
     const shoreCenter = await page.evaluate(findVisibleShoreCellPoint, false);
     const crossingCenter = await page.evaluate(findVisibleShoreCellPoint, true);
     const shortSamples = [];

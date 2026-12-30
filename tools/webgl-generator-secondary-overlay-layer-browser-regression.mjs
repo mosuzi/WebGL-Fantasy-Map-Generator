@@ -62,8 +62,10 @@ try {
   assert.equal(switched.dialogAboveMain, true, "连续切换二级弹框后，省份后缀弹框被国家面板盖住");
   assert.equal(switched.hitDialog, true, "重叠位置无法点击省份后缀弹框");
 
-  await markPhase("outside-close");
+  await markPhase("parent-activation");
   await main.locator(".floating-panel-header").click({position: {x: 20, y: 20}});
+  assert.equal(await dialog.isVisible(), true, "激活父面板不应关闭可并存的二级窗口");
+  await dialog.locator(".ui-secondary-action-close").click();
   await dialog.waitFor({state: "hidden"});
   assert.equal(await main.isVisible(), true, "关闭二级弹框误关国家面板");
 
@@ -72,9 +74,11 @@ try {
   await dialog.waitFor({state: "visible"});
   const filter = main.locator(".state-panel-controls input");
   await filter.click();
-  await dialog.waitFor({state: "hidden"});
   await page.waitForTimeout(80);
-  assert.equal(await filter.evaluate(input => document.activeElement === input), true, "点击父面板输入框时，二级框关闭后夺走了输入焦点");
+  assert.equal(await dialog.isVisible(), true, "父窗口筛选不应丢失打开的二级窗口");
+  assert.equal(await filter.evaluate(input => document.activeElement === input), true, "点击父面板输入框时，二级框夺走了输入焦点");
+  await dialog.locator(".ui-secondary-action-close").click();
+  await dialog.waitFor({state: "hidden"});
 
   await markPhase("dropdown-opening");
   await government.click();

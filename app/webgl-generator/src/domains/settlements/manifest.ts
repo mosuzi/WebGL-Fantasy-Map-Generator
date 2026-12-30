@@ -14,7 +14,7 @@ export const settlementsManifest = {
   id: "settlements",
   version: 1,
   status: "shadow",
-  canonicalSections: ["settlements", "politics", "grid", "pack", "labels", "notes", "metadata", "military", "zones", "markers", "economy", "diplomacy", "generationLog"],
+  canonicalSections: ["settlements", "politics", "society", "grid", "pack", "labels", "notes", "metadata", "summary", "military", "zones", "markers", "economy", "diplomacy", "generationLog"],
   derivedSystems: [{
     id: "settlements.city-projection",
     reads: ["settlements.cities", "pack.burgs", "politics", "labels"],
@@ -30,8 +30,10 @@ export const settlementsManifest = {
     id: `settlements.${id}`,
     writeSet: id === "setNote" ? ["notes"]
       : id === "move" ? ["settlements", "politics", "grid.cells.burg", "pack.burgs", "pack.routes", "pack.states", "pack.provinces", "pack.cells.burg", "pack.cells.routes"]
-      : id === "delete" ? ["settlements", "politics.states", "politics.provinces", "pack.burgs", "pack.states", "pack.provinces", "pack.cells.burg"]
-      : id === "add" || id === "createAtCell" ? ["settlements", "politics.states", "pack.burgs", "pack.states", "pack.cells.burg"]
+      : ["delete", "add", "createAtCell"].includes(id) ? ["settlements", "politics.states", "politics.provinces", "grid.cells.burg",
+        "pack.burgs", "pack.states", "pack.provinces", "pack.cells.burg", "society.cultures", "society.religions", "pack.cultures", "pack.religions",
+        "economy.metadata", "summary.settlements", "summary.economy", "summary.checksum", "metadata.checksum",
+        ...(id === "delete" ? ["pack.routes", "pack.deals", "economy.deals", "pack.markets", "economy.markets"] : [])]
       : id === "setPopulation" ? ["settlements", "politics.states", "pack.burgs", "pack.states"]
       : ["settlements", "pack.burgs"],
     undoPolicy: "required" as const,

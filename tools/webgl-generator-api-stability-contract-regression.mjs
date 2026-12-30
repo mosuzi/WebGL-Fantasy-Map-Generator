@@ -133,7 +133,8 @@ for (const qualifiedName of CONFIRM_REQUIRED_METHODS) {
   const linePattern = new RegExp(`${escapeRegExp(key)}: \\{stable: "draft",[^\\n]+requiresConfirm: true\\}`);
   assert.match(consoleApiSource, linePattern, `${qualifiedName} 没有保持显式确认元数据`);
 }
-assert.match(appSource, /exportAll: \(options = \{\}\) => exportAllMapData\(state, documentRef, options\),\s*exportMap: \(options = \{\}\) => exportAllMapData\(state, documentRef, options\),/, "data.exportAll 与 data.exportMap 没有复用同一公共 action");
+assert.match(appSource, /data: \{\s*exportAll: exportMap,\s*exportMap,/, "data.exportAll 与 data.exportMap 没有复用同一公共 action");
+assert.match(appSource, /const exportMap = \(options = \{\}, context = null\) => context && options\.download && options\.includeText === false\s*\? downloadMapJsonViaWorker\(state, documentRef, context\)\s*: exportAllMapData\(state, documentRef, options\);/, "公开调用必须保留同步路径，界面下载应使用同一存档投影");
 
 console.log(JSON.stringify({
   ok: true,

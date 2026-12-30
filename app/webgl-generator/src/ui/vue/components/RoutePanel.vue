@@ -69,6 +69,7 @@
 </template>
 
 <script setup>
+import {routeTypeLabel} from "../../map-value-labels.js";
 import {Delete, Plus, Refresh, RefreshLeft} from "@element-plus/icons-vue";
 import {useObjectLabel} from "../composables/use-object-label.js";
 const objectLabel = useObjectLabel();
@@ -258,8 +259,8 @@ function routeRows(map) {
       level: route.level || route.type || "none",
       fromId: route.from,
       toId: route.to,
-      fromName: from?.name || (route.from >= 0 ? `#${route.from}` : "unknown"),
-      toName: to?.name || (route.to >= 0 ? `#${route.to}` : "unknown"),
+      fromName: from?.name || (route.from >= 0 ? `#${route.from}` : "无城市端点"),
+      toName: to?.name || (route.to >= 0 ? `#${route.to}` : "无城市端点"),
       length: routeLength(route),
       segments: Math.max(0, (route.points || []).length - 1),
       resourceCells: Number(route.resourceCells || 0),
@@ -381,12 +382,6 @@ function isPoint(point) {
   return Number.isFinite(point?.[0]) && Number.isFinite(point?.[1]);
 }
 
-function routeTypeLabel(type) {
-  if (type === "road") return "道路";
-  if (type === "trail") return "小径";
-  if (type === "searoute") return "海路";
-  return type || "路线";
-}
 
 function formatRouteLength(value) {
   return formatDistance(value, unitPreferences.value);

@@ -8,11 +8,7 @@ import {
   rebuildHeightBaseDerived,
   rebuildHeightDownstreamDerived
 } from "./height-derived-rebuild.js";
-import {createRegenerationPostMergeSession} from "./regeneration-constraint-bundle.js";
-import {
-  getRegenerationPatchPolicy,
-  regenerateMapAttributeForWorker
-} from "./regeneration-worker-task.js";
+import {createRegenerationWorkerBatch, getRegenerationPatchPolicy} from "./regeneration-worker-task.js";
 import {collectWorkerTransferables} from "./worker-snapshot.js";
 
 export const HEIGHT_DERIVED_WORKER_TASK = "height-derived.compute";
@@ -83,7 +79,7 @@ export async function runHeightDerivedWorkerTask(payload, context = {}) {
   }
   const scope = normalizeScope(payload?.scope);
   const kinds = scopeKinds(scope);
-  const lockSession = createRegenerationPostMergeSession(map, {closure: ["world"]});
+  const lockSession = createRegenerationWorkerBatch(map, kinds);
   const constraintBundle = lockSession.generation;
   try {
   const steps = [];
@@ -97,26 +93,8 @@ export async function runHeightDerivedWorkerTask(payload, context = {}) {
     checkpoint(context);
     report(context, kind, `正在重建${kindLabel(kind)}`, 0.1 + (index / Math.max(1, kinds.length)) * 0.75);
     constraintBundle.assertDomain(map, domain, "before");
-    if (constraintBundle.isDomainFullyLocked(domain)) {
-      constraintBundle.assertDomain(map, domain, "skip");
-      steps.push({
-        kind,
-        result: {
-          kind,
-          action: kindLabel(kind),
-          executed: true,
-          skipped: true,
-          status: "锁定领域已完整跳过",
-          constraint: "本阶段全部对象已锁定，未推进阶段 salt。"
-        }
-      });
-      continue;
-    }
     failAt(payload?.faultAt, `before:${kind}`);
-    const result = regenerateMapAttributeForWorker(map, kind, {
-      scope: "all",
-      constraintBundle
-    });
+    const result = lockSession.regenerate(kind);
     steps.push({kind, result});
     if (result?.executed) changedKinds.push(kind);
     constraintBundle.assertDomain(map, domain, "after");
@@ -133,12 +111,7 @@ export async function runHeightDerivedWorkerTask(payload, context = {}) {
     throw taskError("worker_height_derived_incomplete", `${aggregate.action}未完整执行，Worker 结果已拒绝提交`);
   }
   const executed = aggregate.executed && changedKinds.length > 0;
-  const result = executed ? aggregate : {
-    ...aggregate,
-    executed: false,
-    status: aggregate.executed ? "所选高度派生阶段均已完整锁定，未执行重建。" : aggregate.status,
-    constraint: aggregate.executed ? "完整锁定阶段已合法跳过，未推进 salt。" : aggregate.constraint
-  };
+  const result = aggregate;
   const policy = getHeightDerivedPatchPolicy(scope, changedKinds);
   const patch = createDomainPatch(policy.domain, executed ? policy.allowedPaths : [], map);
   checkpoint(context);

@@ -1296,6 +1296,7 @@ function applyPricePropagationDiagnostics(pack, markets, deals, goods, lockedMar
 function buildTradeFlowByMarketGood(pack, deals) {
   const flows = new Map();
   for (const deal of deals || []) {
+    if (!deal) continue;
     const goodId = Number(deal.good || 0);
     if (!goodId) continue;
     const units = Number(deal.units || 0);
@@ -1462,6 +1463,7 @@ function createProductionAndDeals(pack, aliveBurgs, goods, rawGoods, manufacture
     cursor: 0
   };
   for (const deal of deals) {
+    if (!deal) continue;
     const sellerState = partyState(pack, deal.sellerType, deal.seller);
     if (sellerState > 0) stateDealTax.set(sellerState, round((stateDealTax.get(sellerState) || 0) + Number(deal.tax || 0)));
   }
@@ -1576,6 +1578,7 @@ function createProductionAndDeals(pack, aliveBurgs, goods, rawGoods, manufacture
 
 function attachLockedDealsToBurgProduction(pack, deals) {
   for (const deal of deals) {
+    if (!deal) continue;
     const id = Number(deal.i ?? deal.id);
     for (const [type, party] of [[deal.sellerType, deal.seller], [deal.buyerType, deal.buyer]]) {
       if (type !== "burg") continue;
@@ -1813,6 +1816,7 @@ function collectStateTreasuries(states, deals, markets, pack, protectedStateIds 
   const dealTaxByState = new Map();
   const marketsById = new Map((markets || []).filter(Boolean).map(market => [market.i, market]));
   for (const deal of deals) {
+    if (!deal) continue;
     const tax = Number(deal.tax || 0);
     if (!tax) continue;
     const stateId =

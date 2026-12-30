@@ -149,9 +149,25 @@ await assert.rejects(
 );
 report.cases.lockConflict = {routeId: invalidLockedRoute.id, rejected: true};
 
-const lockedRouteMap = generatePlaceholderMap({seed: "lock-a", cellsTarget: 1_000});
-const lockedRoute = lockedRouteMap.settlements.routes.find(route => route?.id === 25 && route.type === "searoute" && route.from >= 0 && route.to === -1);
+const lockedRouteMap = generatePlaceholderMap({seed: "lock-sea-3", cellsTarget: 1_000});
+const lockedRoute = lockedRouteMap.settlements.routes.find(route => route?.id === 51 && route.type === "searoute" && route.from >= 0 && route.to === -1);
 assert(lockedRoute, "锁定 partial 海路样本缺失");
+assert.equal(lockedRoute.from, 3);
+assert.deepEqual(lockedRoute.packCells, [28, 17]);
+assert.equal(isSettlementWaterRoutePathValid(lockedRouteMap.pack, lockedRoute.packCells), true);
+const blocked = lockedRouteMap.settlements.routes.find(route => route?.id === 48);
+assert.deepEqual(blocked.packCells, [769, 767]);
+assert.equal(isSettlementWaterRoutePathValid(lockedRouteMap.pack, blocked.packCells), true);
+lockedRouteMap.regenerationLocks = {version: 1, entries: [{kind: "route", id: blocked.id}]};
+const blockedBinding = createBinding(lockedRouteMap, "grid-worker-blocked-sea");
+const blockedRequest = await createRefinementRequest(lockedRouteMap, blockedBinding, 5_000);
+const blockedBefore = structuredClone(blockedRequest.map);
+await assert.rejects(
+  runGridTopologyWorkerTask(blockedRequest, createTaskContext(blockedBinding, "worker")),
+  error => error?.code === "regeneration_lock_conflict",
+  "原本可航但细分后无路可走时，锁定海路必须拒绝整次替换"
+);
+assert.deepEqual(blockedRequest.map, blockedBefore, "锁定海路迁移失败不得改写正式地图");
 const lockedRouteIdentity = routeIdentity(lockedRoute);
 lockedRouteMap.regenerationLocks = {version: 1, entries: [{kind: "route", id: lockedRoute.id}]};
 const lockedRouteBinding = createBinding(lockedRouteMap, "grid-worker-locked-route");

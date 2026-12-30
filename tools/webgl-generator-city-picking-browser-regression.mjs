@@ -280,7 +280,8 @@ async function findExpandedMoveFixture(page) {
       for (let index = 0; index < 32; index++) {
         const angle = index / 32 * Math.PI * 2;
         const start = {x: clientCenter.x + Math.cos(angle) * 17.5, y: clientCenter.y + Math.sin(angle) * 17.5};
-        if (Number(renderer.pickClientPoint(start.x, start.y)?.cityObject?.id) !== Number(city.id)) continue;
+        const hit = renderer.pickClientPoint(start.x, start.y)?.cityObject;
+        if (hit?.id !== city.id || !Number.isFinite(hit.distance) || Math.abs(hit.distance - 17.5) >= 0.01) continue;
         return {cityId: city.id, center: clientCenter, start};
       }
     }
@@ -289,6 +290,19 @@ async function findExpandedMoveFixture(page) {
 }
 
 async function verifyExpandedMoveActivation(page, cellsTarget, fixture) {
+  // 面板挡住城镇时，启用迁城会平移镜头。按同一城市、同一方向重新投影 17.5px 起点。
+  fixture.start = await page.evaluate(({cityId, center, start}) => {
+    const {map, renderer} = window.__webglGeneratorApp;
+    const city = map.settlements.cities.find(city => city?.id === cityId);
+    const rect = renderer.canvas.getBoundingClientRect();
+    const screen = renderer.worldToScreen(city.x, city.y, rect);
+    const x = rect.left + screen.x + (start.x - center.x);
+    const y = rect.top + screen.y + (start.y - center.y);
+    if (document.elementFromPoint(x, y) !== renderer.canvas) throw new Error("迁城起点被遮挡");
+    const hit = renderer.pickClientPoint(x, y)?.cityObject;
+    if (hit?.id !== cityId || !Number.isFinite(hit.distance) || Math.abs(hit.distance - 17.5) >= 0.01) throw new Error("迁城起点偏离同一城镇的热区边缘");
+    return {x, y};
+  }, fixture);
   await dispatchCityPointer(page, "pointerdown", fixture.start, {buttons: 1});
   await page.evaluate(() => window.__cityPickingPhaseMarks.push({label: "pointerdown", time: performance.now()}));
   await page.waitForFunction(cityId => Number(window.__webglGeneratorApp.cityEdit.activeDrag?.cityId) === Number(cityId), fixture.cityId);

@@ -1,6 +1,7 @@
-import {readControlPreferences, updateControlPreferences} from "../ui/panel.js";
+import {readControlPreferences, updateControlPreferences, updateMapScaleBar} from "../ui/panel.js";
 import {DEFAULT_MAX_CITY_LABELS} from "./display-defaults.js";
 import {areaUnitForDistanceUnit, formatArea as formatDisplayArea, formatDistance as formatDisplayDistance, normalizeUnitPreferences, precipitationUnitsToMillimeters} from "../ui/display-units.js";
+import {prepareMapJsonGeometry} from "./map-json-geometry.js";
 import {createCanvasPngBlob, createCompressedMapDocumentBlob, createHeightmapPngBlob, createMapDocument, createMapFeatureGeoJson, createMapGeoJson, downloadCanvasPng, downloadCompressedMapDocument, downloadHeightmapPng, downloadText, mapFileBaseName, stringifyMapDocument, validateMapDocumentForExport} from "./map-file-io.js";
 import {createMapArchiveFilename} from "./map-filename.js";
 import {createMapArchiveInput} from "./map-archive-input.js";
@@ -36,6 +37,12 @@ export function installConsoleApi(documentRef, state, options = {}) {
 }
 
 export function createConsoleApi(documentRef, state, actions = {}) {
+  const replaceMap = task => apiCall(async () => {
+    const before = state.map;
+    const result = await task();
+    if (state.map !== before) await prepareMapJsonGeometry(state.map);
+    return result;
+  });
   const methodMetadata = buildApiContract(API_METHODS, buildMethodMetadata()).methodMetadata;
   let methodDescriptions = null;
   const api = {
@@ -136,9 +143,9 @@ export function createConsoleApi(documentRef, state, actions = {}) {
       setOptions: (patch = {}) => apiCall(() => requireApiAction(actions.generate?.setOptions, "generate.setOptions")(patch)),
       listMapTemplates: () => apiCall(() => requireApiAction(actions.generate?.listMapTemplates, "generate.listMapTemplates")()),
       getMapTemplate: templateId => apiCall(() => requireApiAction(actions.generate?.getMapTemplate, "generate.getMapTemplate")(templateId)),
-      createFromTemplate: (request = {}) => apiCall(() => requireApiAction(actions.generate?.createFromTemplate, "generate.createFromTemplate")(request)),
-      newMap: (options = {}) => apiCall(() => requireApiAction(actions.generate?.newMap, "generate.newMap")(options)),
-      rerollSeed: (options = {}) => apiCall(() => requireApiAction(actions.generate?.rerollSeed, "generate.rerollSeed")(options)),
+      createFromTemplate: (request = {}) => replaceMap(() => requireApiAction(actions.generate?.createFromTemplate, "generate.createFromTemplate")(request)),
+      newMap: (options = {}) => replaceMap(() => requireApiAction(actions.generate?.newMap, "generate.newMap")(options)),
+      rerollSeed: (options = {}) => replaceMap(() => requireApiAction(actions.generate?.rerollSeed, "generate.rerollSeed")(options)),
       regenerate: (kind, options = {}) => apiCall(() => requireApiAction(actions.generate?.regenerate, "generate.regenerate")(kind, options))
     }),
     oceanCurrents: Object.freeze({
@@ -462,9 +469,9 @@ export function createConsoleApi(documentRef, state, actions = {}) {
       exportMeasurements: (options = {}) => apiCall(() => requireApiAction(actions.data?.exportMeasurements, "data.exportMeasurements")(options)),
       exportImportDiagnostic: (options = {}) => apiCall(() => requireApiAction(actions.data?.exportImportDiagnostic, "data.exportImportDiagnostic")(options)),
       saveBrowserMap: (options = {}) => apiCall(() => requireApiAction(actions.data?.saveBrowserMap, "data.saveBrowserMap")(options)),
-      restoreBrowserMap: (options = {}) => apiCall(() => requireApiAction(actions.data?.restoreBrowserMap, "data.restoreBrowserMap")(options)),
+      restoreBrowserMap: (options = {}) => replaceMap(() => requireApiAction(actions.data?.restoreBrowserMap, "data.restoreBrowserMap")(options)),
       inspectCollectionImport: (kind, document, options = {}) => apiCall(() => requireApiAction(actions.data?.inspectCollectionImport, "data.inspectCollectionImport")(kind, document, options)),
-      importMap: (document, options = {}) => apiCall(() => requireApiAction(actions.data?.importMap, "data.importMap")(document, options)),
+      importMap: (document, options = {}) => replaceMap(() => requireApiAction(actions.data?.importMap, "data.importMap")(document, options)),
       importGEO: (document, options = {}) => apiCall(() => requireApiAction(actions.data?.importGEO, "data.importGEO")(document, options)),
       importHeightmap: (payload, options = {}) => apiCall(() => requireApiAction(actions.data?.importHeightmap, "data.importHeightmap")(payload, options))
     }),
@@ -1957,7 +1964,11 @@ export async function exportPngData(state, documentRef, options = {}) {
   const overlays = options.overlays ?? readPngExportOverlays(documentRef);
   const explicitScale = options.pixelScale !== undefined || options.scale !== undefined;
   const outputWidth = options.outputWidth ?? (!explicitScale && documentRef.getElementById("export-png-explicit-size")?.checked ? Number(documentRef.getElementById("export-png-output-width")?.value) : undefined);
-  const pngOptions = {includeMapOverlays, transparentBackground, pixelScale, crop, overlays, outputWidth, outputHeight: options.outputHeight, renderer: state.renderer};
+  const pngOptions = {
+    includeMapOverlays, transparentBackground, pixelScale, crop, overlays, outputWidth, outputHeight: options.outputHeight,
+    renderer: state.renderer,
+    updateScaleBar: () => updateMapScaleBar(documentRef, map, state.renderer, readControlPreferences(documentRef).units)
+  };
   return withRiverWaypointPreviewSuppressed(state.renderer, async () => {
     if (options.download === true) {
       const result = await downloadCanvasPng(documentRef, canvas, filename, pngOptions);

@@ -500,7 +500,7 @@ function assertReboundUniqueSegmentCount(unique, expected, kind) {
 }
 
 function canonicalPickingObjects(map) {
-  const cities = new Map((map?.settlements?.cities || []).filter(Boolean).map(item => [String(item.id), item]));
+  const cities = new Map((map?.settlements?.cities || []).filter(city => city && !city.removed).map(item => [String(item.id), item]));
   const markers = new Map(markerPresentationRecords(map).map(item => [String(item.id), item]));
   const routes = new Map((map?.settlements?.routes || []).filter(Boolean).map(item => [String(item.id), item]));
   const rivers = new Map((map?.rivers?.rivers || []).filter(Boolean).map(item => [String(item.id ?? item.i), item]));

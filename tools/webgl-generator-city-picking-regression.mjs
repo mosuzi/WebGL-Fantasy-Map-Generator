@@ -15,6 +15,14 @@ const denseMap = createMap([
   {id: 2, x: 125, y: 100, cell: 2}
 ]);
 const denseIndex = buildObjectPickingIndex(denseMap);
+const removedCityMap = createMap([{id: 0, x: 100, y: 100, cell: 0}]);
+const beforeRemoval = buildObjectPickingIndex(removedCityMap);
+removedCityMap.settlements.cities[0].removed = true;
+const afterRemoval = buildObjectPickingIndex(removedCityMap);
+assert.equal(afterRemoval.cityCount, 0);
+for (const index of [null, beforeRemoval, afterRemoval]) {
+  assert.equal(pickAtScreenPoint(removedCityMap, index, 100, 100), null, "直接与索引拾取都应跳过已删除的城镇");
+}
 assert.equal(pickAtScreenPoint(denseMap, denseIndex, 116, 100)?.id, 2, "密集热区冲突时没有选择屏幕距离最近的城镇");
 assert.equal(pickAtScreenPoint(denseMap, denseIndex, 112.5, 100)?.id, 1, "等距候选没有按稳定 ID 决胜");
 

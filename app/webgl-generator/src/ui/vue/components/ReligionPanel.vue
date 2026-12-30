@@ -87,13 +87,13 @@
           </ElFormItem>
           <ElFormItem label="扩张范围">
             <ElSelect v-model="expansionDraft.expansion" :disabled="isFolk">
-              <ElOption v-for="scope in religionExpansionOptions" :key="scope" :label="scope" :value="scope" />
+              <ElOption v-for="scope in religionExpansionOptions" :key="scope" :label="religionScopeLabel(scope)" :value="scope" />
             </ElSelect>
           </ElFormItem>
           <ElFormItem label="扩张系数（0.1～10）">
             <ElInputNumber v-model="expansionDraft.expansionism" :disabled="isFolk" :min="0.1" :max="10" :step="0.1" :precision="1" controls-position="right" />
           </ElFormItem>
-          <ElAlert v-if="isFolk" type="info" :closable="false" title="Folk 固定为文化范围，扩张系数为 0" show-icon />
+          <ElAlert v-if="isFolk" type="info" :closable="false" title="民间信仰固定为本文化范围，扩张系数为 0" show-icon />
           <ElFormItem label="执行方式">
             <ElRadioGroup v-model="expansionDraft.mode">
               <ElRadioButton value="save">仅保存</ElRadioButton>
@@ -120,6 +120,7 @@
 </template>
 
 <script setup>
+import {religionTypeLabel, religionScopeLabel} from "../../map-value-labels.js";
 import {Aim, Brush, Delete, MagicStick, Plus, RefreshLeft} from "@element-plus/icons-vue";
 import {computed, nextTick, ref, watch} from "vue";
 import UiActionDock from "./base/UiActionDock.vue";
@@ -171,8 +172,8 @@ const sortOptions = Object.freeze([
 const columns = Object.freeze([
   {key: "id", label: "ID", align: "right"},
   {key: "name", label: "名称"},
-  {key: "type", label: "类型"},
-  {key: "form", label: "形态"},
+  {key: "type", label: "类型", format: religionTypeLabel},
+  {key: "form", label: "形态", format: religionTypeLabel},
   {key: "parentName", label: "父级"},
   {key: "depth", label: "层", align: "right"},
   {key: "cells", label: "区域", align: "right", format: value => formatNumber(value)},
@@ -247,14 +248,14 @@ const detailRows = computed(() => selected.value ? [
     editor: {type: "color", value: selected.value.color, apply: color => props.callbacks.onColorChange(selected.value.id, color)}},
   {label: "名称", value: selected.value.rawName,
     editor: {value: selected.value.rawName, maxLength: 64, apply: value => props.callbacks.onRename?.(selected.value.id, value)}},
-  {label: "类型", value: selected.value.type},
-  {label: "形态", value: selected.value.form},
+  {label: "类型", value: religionTypeLabel(selected.value.type)},
+  {label: "形态", value: religionTypeLabel(selected.value.form)},
   {label: "父级", value: selected.value.parentName,
     editor: {type: "select", value: selected.value.parentId, options: parentOptions.value, apply: id => props.callbacks.onParentChange(selected.value.id, id)}},
   {label: "子级", value: formatNumber(selected.value.childCount)},
   {label: "继承路径", value: selected.value.treePath},
-  {label: "扩张范围", value: selected.value.expansion, editor: {type: "select", value: selected.value.expansion, disabled: isFolk.value,
-    options: religionExpansionOptions.map(value => ({value, label: value})), apply: value => props.callbacks.onApplyExpansion?.({mode: "save", expansion: value})}},
+  {label: "扩张范围", value: religionScopeLabel(selected.value.expansion), editor: {type: "select", value: selected.value.expansion, disabled: isFolk.value,
+    options: religionExpansionOptions.map(value => ({value, label: religionScopeLabel(value)})), apply: value => props.callbacks.onApplyExpansion?.({mode: "save", expansion: value})}},
   {label: "扩张强度", value: formatNumber(selected.value.expansionism), editor: {type: "number", value: selected.value.expansionism,
     min: 0.1, max: 10, step: 0.1, disabled: isFolk.value, apply: value => props.callbacks.onApplyExpansion?.({mode: "save", expansionism: value})}},
   {label: "主神", value: selected.value.deity},
@@ -372,8 +373,8 @@ function buildReligionMetrics(map) {
       cities: cities.length,
       states: stateStats.length,
       cultures: cultureStats.length,
-      stateSummary: stateStats.slice(0, 4).map(item => `${item.name} ${formatNumber(item.count)}`).join(" / ") || "none",
-      cultureSummary: cultureStats.slice(0, 4).map(item => `${item.name} ${formatNumber(item.count)}`).join(" / ") || "none",
+      stateSummary: stateStats.slice(0, 4).map(item => `${item.name} ${formatNumber(item.count)}`).join(" / ") || "无",
+      cultureSummary: cultureStats.slice(0, 4).map(item => `${item.name} ${formatNumber(item.count)}`).join(" / ") || "无",
       canDelete: religion.cells === 0 && cities.length === 0 && stateStats.length === 0 && stateOwners === 0 && (treeFields.childCount || 0) === 0,
       noteBody: note?.body || "",
       noteUpdatedAt: note?.updatedAt || "",
@@ -401,10 +402,10 @@ function religionRows(map) {
       name: religion.name || `宗教 #${religion.i ?? religion.id}`,
       rawName: religion.name || `宗教 #${religion.i ?? religion.id}`,
       type: religion.type || "Generic",
-      form: religion.form || "none",
+      form: religion.form || "无",
       expansion: religion.expansion || "none",
       expansionism: Number.isFinite(religion.expansionism) ? religion.expansionism : "none",
-      deity: religion.deity || "none",
+      deity: religion.deity || "无",
       cultureId: Number(religion.culture) || 0,
       parentId: Number(religion.parent) || 0,
       depth: Number(religion.depth) || 0,
@@ -426,6 +427,8 @@ function filterRows(rows, filter) {
     || row.name.toLowerCase().includes(query)
     || row.rawName.toLowerCase().includes(query)
     || row.type.toLowerCase().includes(query)
+    || religionTypeLabel(row.type).toLowerCase().includes(query)
+    || religionScopeLabel(row.expansion).includes(query)
     || row.form.toLowerCase().includes(query)
     || row.parentName.toLowerCase().includes(query)
     || row.treePath.toLowerCase().includes(query)
@@ -586,7 +589,7 @@ function countBy(items, getKey) {
 }
 
 function indexedName(items, id) {
-  return items?.[id]?.name || (id ? `#${id}` : "none");
+  return items?.[id]?.name || (id ? `#${id}` : "无");
 }
 
 function normalizeHexColor(color) {

@@ -52,6 +52,7 @@
 </template>
 
 <script setup>
+import {currentTemperatureLabel, hemisphereLabel, circulationLabel} from "../../map-value-labels.js";
 import {formatListCount} from "../../display-units.js";
 import {inspectWorldMergeConflicts, worldConflictSummary} from "../../../runtime/world-merge-diagnostics.js";
 import {RefreshLeft} from "@element-plus/icons-vue";
@@ -109,9 +110,9 @@ const rows = computed(() => {
   props.state.version;
   return (props.state.map?.oceanCurrents?.currents || []).map(current => ({
     ...current,
-    temperatureLabel: current.temperature === "warm" ? "暖流" : current.temperature === "cold" ? "寒流" : "中性漂流",
-    hemisphereLabel: current.hemisphere === "north" ? "北半球" : current.hemisphere === "south" ? "南半球" : "赤道附近",
-    circulationLabel: current.circulation === "counterclockwise" ? "逆时针" : "顺时针",
+    temperatureLabel: currentTemperatureLabel(current.temperature),
+    hemisphereLabel: hemisphereLabel(current.hemisphere),
+    circulationLabel: circulationLabel(current.circulation),
     strengthLabel: `${Math.round(Number(current.strength || 0) * 100)}%`
   }));
 });

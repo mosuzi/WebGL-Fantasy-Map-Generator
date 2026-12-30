@@ -137,16 +137,25 @@ try {
       return {count: Number(generation) + Number(operation), generation, operation};
     }
 
-    function runLockedRiverConflict() {
+    async function runLockedRiverConflict() {
+      const {captureRegenerationConstraintBundle} = await import("/src/runtime/regeneration-constraint-bundle.js");
       const river = (app.map.rivers?.rivers || []).find(item => item && !item.parent && item.cells?.length >= 3);
       if (!river) throw new Error("固定地图缺少可构造锁冲突的干流");
       app.runtimeActions.regenerationLocks.set({kind: "river", id: river.i}, true);
+      // 既有非邻接数据按 365 原样保留。冻结后再改变本体，才会产生真实的提交冲突。
+      const constraintBundle = captureRegenerationConstraintBundle(app.map, {closure: ["world"]});
       const from = river.cells[0];
       const invalid = app.map.pack.cells.i.find(cell => cell !== from && !(app.map.pack.cells.c[from] || []).includes(cell));
       if (!Number.isInteger(invalid)) throw new Error("固定地图缺少非邻接河流 cell");
       river.cells[1] = invalid;
       app.workerTaskCoordinator.invalidateSession("fixture-loading-river-conflict-direct-map-mutation");
-      return app.runtimeActions.generate.regenerate("rivers", {confirm: true});
+      const previous = JSON.stringify(app.map.rivers);
+      const history = JSON.stringify(app.editHistory.getStats());
+      try {
+        return await app.runtimeActions.generate.regenerate("rivers", {confirm: true, constraintBundle});
+      } finally {
+        results.conflictRestored = JSON.stringify(app.map.rivers) === previous && JSON.stringify(app.editHistory.getStats()) === history;
+      }
     }
 
     async function clearBrowserMapStorage() {
@@ -212,6 +221,7 @@ try {
   assert.equal(report.restoreMissing.error, null, "空浏览器存档恢复不应失败");
   assert.equal(report.restoreMissing.result?.restored, false, "空浏览器存档恢复没有返回 no-op");
   assert.equal(report.regenerateLockConflict.error?.code, "regeneration_lock_conflict", "锁冲突重生成没有进入 regeneration_lock_conflict 错误链");
+  assert.equal(report.conflictRestored, true, "锁冲突后河道或历史发生变化");
   assert.equal(report.busyGenerateButton.generationSeen, false, "并发占用时不应再点亮第二个 generation Loading");
   assert.equal(report.busyGenerateButton.operationSeen, true, "并发占用夹具没有显示既有 operation Loading");
   assert.ok(report.busyGenerateButton.maxVisible <= 1, `并发占用时同时显示多个 Loading：${JSON.stringify(report.busyGenerateButton)}`);

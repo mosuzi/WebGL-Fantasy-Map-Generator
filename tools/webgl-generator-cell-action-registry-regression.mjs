@@ -89,6 +89,21 @@ for (const item of cases) {
   history.execute(command, context);
   assert.equal(tracker.getSnapshot().mapRevision, 1, `${item.domain} 成功创建没有令 revision 恰好 +1`);
   assert.equal(history.getStats().undo, 1, `${item.domain} 成功创建没有只写一条历史`);
+  if (item.domain === "provinces") {
+    const {provinceId, stateId, cells} = command.getResult();
+    const changed = Array.from(map.grid.cells.i).filter(i => sourceMap.grid.cells.province[i] !== map.grid.cells.province[i]);
+    assert.ok(changed.includes(gridCell));
+    assert.equal(cells, changed.length);
+    assert.ok(changed.every(i => map.grid.cells.province[i] === provinceId));
+    assert.equal(command.effects.cellAttributePatch, true);
+    assert.deepEqual(command.effects.politicalPaletteEntries, {stateId, provinceId, gridCell});
+    assert.deepEqual([...command.effects.changedGridCells].sort((a, b) => a - b), changed);
+    const after = structuredClone(captureCreationState(map));
+    history.undo(context);
+    assert.deepEqual(captureCreationState(map), captureCreationState(sourceMap));
+    history.redo(context);
+    assert.deepEqual(captureCreationState(map), after);
+  }
 
   const faultMap = structuredClone(sourceMap);
   const faultCell = Array.from(faultMap.grid.cells.i).find(cell => item.inspect(faultMap, cell).valid);

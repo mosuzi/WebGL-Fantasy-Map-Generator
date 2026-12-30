@@ -2199,6 +2199,7 @@ function verifyDeferredRendererReplay() {
   assert.equal(renderer.cheapCalls.clearTradeFlows, 1, "prepared resume 必须清理退役 tradeFlows");
   assert.equal(renderer.cheapCalls.selection, 1, "prepared resume 必须刷新 selection");
   assert.equal(renderer.cheapCalls.routes, 1, "非河流 prepared resume 必须异步调度 route");
+  assert.equal(renderer.drawOptions.checkGlError, false, "路线高亮补画前不得重复同步等待 GPU");
   assert.equal(renderer.cheapCalls.draw, 1);
   assert.equal(renderer.cheapCalls.view, 1);
   assert.equal(renderer.cheapCalls.grid, 1);
@@ -2246,6 +2247,7 @@ function verifyDeferredRendererReplay() {
   preserveRenderer.resumePreparedWorkerRenderInstall(preserveSnapshot, {preserveRoutes: true});
   assert.equal(preserveRenderer.unitPreferences, preserveUnitPreferences, "theme-only prepared resume 不得替换 unitPreferences 引用");
   assert.equal(preserveRenderer.cheapCalls.routes, 0, "河流目标 prepared resume 不得触碰 route refresh");
+  assert.equal(preserveRenderer.drawOptions.checkGlError, true, "无后续绘制时必须检查 GL 状态");
   assert.equal(preserveRenderer.dynamicBuffersDirty.routes, true, "preserveRoutes 必须保留 route dirty 状态");
   assert.equal(preserveRenderer.workerRenderInstallDeferredMutations.size, 0);
 
@@ -2363,9 +2365,10 @@ function createDeferredRendererFixture() {
   };
   renderer.scheduleRouteBufferRefresh = () => {
     renderer.cheapCalls.routes++;
+    renderer.routeRefreshTimer = 1;
     renderer.dynamicBuffersDirty.routes = false;
   };
-  renderer.draw = () => { renderer.cheapCalls.draw++; };
+  renderer.draw = options => { renderer.drawOptions = options; renderer.cheapCalls.draw++; };
   renderer.onViewChange = () => { renderer.cheapCalls.view++; };
   renderer.ensureGridCellDiagnosticsBuffer = () => {
     renderer.cheapCalls.grid++;

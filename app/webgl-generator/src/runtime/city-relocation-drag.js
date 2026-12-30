@@ -220,7 +220,7 @@ export function bindCityRelocationDrag(target, callbacks) {
 export function resolveCityRelocationPointerCityId(pick, selectedCityId) {
   const object = pick?.cityObject || pick?.object;
   if (object?.kind !== "city") return null;
-  const selected = Number(selectedCityId);
+  const selected = selectedCityId == null ? null : Number(selectedCityId);
   if (Number.isInteger(selected) && object.overlapCandidateIds?.includes(selected)) return selected;
   const id = Number(object.id);
   return Number.isInteger(id) ? id : null;

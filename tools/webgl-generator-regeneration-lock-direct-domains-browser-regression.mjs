@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import {installRegenerationChecks} from "./webgl-generator-regeneration-lock-browser-checks.mjs";
 import {createReadStream, existsSync, statSync} from "node:fs";
 import {createServer} from "node:http";
 import {createRequire} from "node:module";
@@ -29,6 +30,7 @@ try {
   browser = await playwright.chromium.launch({headless: true, channel: process.env.FMG_BROWSER_CHANNEL || "chrome"});
   context = await browser.newContext({viewport: {width: 1280, height: 820}, deviceScaleFactor: 1});
   await context.addInitScript(() => localStorage.clear());
+  await context.addInitScript(installRegenerationChecks);
   const page = await context.newPage();
   page.setDefaultTimeout(timeoutMs);
   const consoleErrors = [];
@@ -91,13 +93,24 @@ try {
     unwrap(await api.generate.regenerate("diplomacy", {confirm: true}), "refresh diplomacy after state regeneration");
     unwrap(api.regenerationLocks.setMany(allDiplomacyPairs().map(id => ({kind: "diplomacy-relation", id})), true), "lock all diplomacy");
     app.editHistory.clear();
-    const diplomacyNoopBefore = await noWriteTransactionSnapshot("diplomacy");
-    const diplomacyNoop = unwrap(await api.generate.regenerate("diplomacy", {confirm: true}), "all diplomacy noop");
-    if (diplomacyNoop.executed !== false) throw new Error("外交全锁没有返回 no-op");
-    assertSameTransaction(diplomacyNoopBefore, await noWriteTransactionSnapshot("diplomacy"), "外交全锁 no-op");
+    const allPairs = allDiplomacyPairs();
+    const diplomacyHistory = () => [app.map.pack.states, app.map.politics.states, app.map.diplomacy, app.map.military, app.map.zones];
+    const audit = {snapshot: noWriteTransactionSnapshot, compare: assertSameTransaction};
+    const diplomaticTotals = () => {
+      const {pack, politics, diplomacy} = app.map;
+      return [diplomacy.metadata.relationCounts, diplomacy.chronicle, pack.diplomacy.chronicle,
+        pack.states[0].diplomacy, politics.states[0].diplomacy, activeStates().map(s => s.diplomacySummary)];
+    };
+    const totalsBefore = structuredClone(diplomaticTotals());
+    await window.checkRegeneration("diplomacy", () => allPairs.map(diplomacyEnvelope), diplomacyHistory, audit);
+    assertDeepEqual(diplomaticTotals(), totalsBefore, "外交纪事和关系统计");
     result.diplomacy = {lockedPair, allPairs: allDiplomacyPairs().length};
     unwrap(api.regenerationLocks.clearKind("diplomacy-relation"), "clear diplomacy locks");
 
+    // 国家重建会使未锁的军事派生失效，在相同地图显式重建后再锁定现役军团。
+    if (!app.map.metadata.derivedStale?.systems?.includes("military")) throw Error("重建国家后军事未标记待更新");
+    const initialized = unwrap(await api.generate.regenerate("military", {confirm: true}), "initialize military");
+    if (!initialized.executed) throw Error("国家重建后未能重建军事");
     const firstRegiment = activeRegiments()[0];
     if (!firstRegiment) throw new Error("固定图缺少军团");
     unwrap(api.regenerationLocks.set({kind: "military", id: firstRegiment.id}, true), "lock regiment");
@@ -112,15 +125,25 @@ try {
       throw new Error("军事重生成没有改变未锁军团");
     }
     assertSingleTransaction(militaryTxBefore, transactionSnapshot("military"), "军事重生成");
+    checkMilitaryCounts();
 
     unwrap(api.regenerationLocks.setMany(activeRegiments().map(item => ({kind: "military", id: item.id})), true), "lock all military");
     app.editHistory.clear();
-    const militaryNoopBefore = await noWriteTransactionSnapshot("military");
-    const militaryNoop = unwrap(await api.generate.regenerate("military", {confirm: true}), "all military noop");
-    if (militaryNoop.executed !== false) throw new Error("军团全锁没有返回 no-op");
-    assertSameTransaction(militaryNoopBefore, await noWriteTransactionSnapshot("military"), "军团全锁 no-op");
+    const allRegiments = activeRegiments().map(r => r.id);
+    await window.checkRegeneration("military", () => allRegiments.map(militaryEnvelope), diplomacyHistory, audit);
+    checkMilitaryCounts();
     result.military = {lockedRegiment: firstRegiment.id, allRegiments: activeRegiments().length};
     unwrap(api.regenerationLocks.clearKind("military"), "clear military locks");
+    // 清锁会异步传递最后一次版本变更。等待实际完成，超时仍由下方空闲断言拦截。
+    const deadline = performance.now() + 3000;
+    const currentRevision = app.mapRevision.getSnapshot().mapRevision;
+    while (performance.now() < deadline) {
+      const session = app.workerTaskCoordinator.getSessionSnapshot();
+      if (!session || session.status === "idle" && session.binding?.mapRevision === currentRevision) break;
+      await new Promise(resolve => requestAnimationFrame(resolve));
+    }
+    const binding = app.workerTaskCoordinator.getSessionSnapshot()?.binding;
+    if (binding && binding.mapRevision !== currentRevision) throw Error("军事解锁后副本仍是旧版本 " + binding.mapRevision + "/" + currentRevision);
 
     result.economy = {coverage: "Node 真实生成器专项；浏览器门聚焦正式 generate.regenerate 入口"};
     result.conflict = {state: "preserved-and-regenerated", economy: "covered-by-node-corruption-gates"};
@@ -136,6 +159,15 @@ try {
     };
     return result;
 
+    function checkMilitaryCounts() {
+      const rows = activeRegiments();
+      const {metadata} = app.map.military;
+      const troops = list => list.reduce((sum, r) => sum + Number(r.a || 0), 0);
+      if (metadata.regiments !== rows.length || metadata.troops !== troops(rows)) throw Error("军事摘要没有反映合并后的实际兵力");
+      for (const state of activeStates()) {
+        if (state.militaryPolicy?.generatedTroops !== troops(state.military)) throw Error("国家兵力错误 #" + state.i);
+      }
+    }
     function activeStates() {
       return (app.map.pack?.states || []).filter(state => state?.i && !state.removed);
     }

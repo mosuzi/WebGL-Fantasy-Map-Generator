@@ -89,6 +89,7 @@ try {
       return [city.id, city.x, city.y];
     }), ids);
     assert.deepEqual(coordinates, positions.map(c => [c.id, c.x, c.y]));
+    await verifyLakeShoreClick(page);
   }
   assert.deepEqual(errors, []);
   assert.equal(await page.evaluate(() => window.__webglGeneratorApp.renderer.gl.getError()), 0);
@@ -96,4 +97,36 @@ try {
 } finally {
   await browser.close();
   await server.close();
+}
+
+async function verifyLakeShoreClick(page) {
+  await page.setViewportSize({width: 920, height: 640});
+  await page.locator("#import-map-file").setInputFiles("tools/fixtures/webgl-map-v2-playable-legacy-notes.webfmg");
+  await page.waitForFunction(() => window.__webglGeneratorApp.map?.metadata.seed === "task-420-old-binary-playable");
+  await waitForApiReady(page, 120000);
+  const center = await page.evaluate(() => {
+    const {map, renderer} = window.__webglGeneratorApp;
+    const {x, y} = map.settlements.cities.find(city => city?.id === 188);
+    renderer.locateBounds({minX: x, minY: y, maxX: x, maxY: y}, {minScale: 1.8, maxScale: 1.8});
+    renderer.draw();
+    const rect = renderer.canvas.getBoundingClientRect();
+    const screen = renderer.worldToScreen(x, y, rect);
+    return {x: rect.left + screen.x, y: rect.top + screen.y};
+  });
+  await page.waitForFunction(() => window.__webglGeneratorApp.renderer.cityIconItemsById.get("188")?.visible);
+  // 莫顿图标跨到湖边。两点均在同一个湖格、距城镇不足 18px，只有第一点落在图标内。
+  for (const [dx, kind, id] of [[6, "city", 188], [9, "lake", 10]]) {
+    const point = {x: center.x + dx, y: center.y};
+    const hit = await page.evaluate(({x, y}) => {
+      const p = window.__webglGeneratorApp.renderer.pickClientPoint(x, y);
+      return [p.gridCell, p.lake?.id, p.cityObject?.id, p.object?.kind, p.object?.id];
+    }, point);
+    assert.deepEqual(hit, [3364, 10, 188, kind, id]);
+    await page.mouse.click(point.x, point.y);
+    await page.waitForFunction(([kind, id]) => {
+      const ref = window.__webglGeneratorApp.selectionStore.getSnapshot().selection?.object;
+      return ref?.kind === kind && ref.id === id;
+    }, [kind, id], {timeout: 10000});
+    await page.keyboard.press("Escape");
+  }
 }

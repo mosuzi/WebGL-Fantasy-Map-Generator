@@ -66,6 +66,33 @@ async function inspectPixelRatio(pixelRatio) {
     assert.equal(generation?.ok, true, generation?.error?.message || "固定 10k 四级城镇地图生成失败");
     await waitForApiReady(page, timeoutMs);
     await page.waitForFunction(() => window.__webglGeneratorApp?.renderer?.cityIconLayer);
+    // 人口潜力不保证固定种子自然生成村落。先逐城核对原图，再用正式编辑产生 100 人的边界样本。
+    const generated = await page.evaluate(() => {
+      const {map, renderer} = window.__webglGeneratorApp;
+      const live = map.settlements.cities.filter(city => city && !city.removed).sort((a, b) => a.population - b.population);
+      const cutoff = live[Math.floor(live.length * 0.9)].population;
+      const mismatches = live.filter(city => {
+        const expected = city.population <= 0.1 ? "hamlet" : city.population <= 2 ? "village"
+          : city.population >= 5 && city.population >= cutoff ? "city" : "town";
+        const burg = map.pack.burgs[city.burgId];
+        const icon = renderer.cityIconItemsById.get(String(city.id));
+        return city.group !== expected || burg?.group !== expected || icon?.scale !== expected
+          || (!city.visual?.manual && city.visual?.silhouette !== expected)
+          || (!burg?.visual?.manual && burg?.visual?.silhouette !== expected);
+      });
+      const sample = live.find(city => !city.capital && !city.provincial && !city.port && !city.visual?.manual && city.group === "village");
+      return {mismatches: mismatches.map(city => city.id), id: sample?.id};
+    });
+    assert.deepEqual(generated.mismatches, [], "原图所有城镇的最终人口分档、镜像、自动图形与渲染必须一致");
+    assert.ok(Number.isInteger(generated.id), "固定 10k 地图缺少普通村庄");
+    const edited = await page.evaluate(id => window.webglGeneratorApi.edit.cities.setPopulation(id, 0.1), generated.id);
+    assert.equal(edited?.ok, true, edited?.error?.message);
+    await waitForApiReady(page, timeoutMs);
+    assert.deepEqual(await page.evaluate(id => {
+      const {map, renderer} = window.__webglGeneratorApp;
+      const city = map.settlements.cities[id], burg = map.pack.burgs[city.burgId];
+      return [city.population, burg.population, city.group, burg.group, renderer.cityIconItemsById.get(String(id))?.scale];
+    }, generated.id), [0.1, 0.1, "hamlet", "hamlet", "hamlet"], "人口编辑应生成真实村落图标");
     await page.evaluate(() => window.__webglGeneratorApp.healthMonitor?.clear?.());
     consoleErrors.length = 0;
     pageErrors.length = 0;
@@ -141,7 +168,8 @@ async function inspectPixelRatio(pixelRatio) {
         let dark = 0;
         let white = 0;
         let whiteLine = 0;
-        let gold = 0;
+        let redInner = 0;
+        let redOuter = 0;
         let transition = 0;
         for (let y = 0; y < height; y++) {
           for (let x = 0; x < width; x++) {
@@ -166,11 +194,16 @@ async function inspectPixelRatio(pixelRatio) {
             const isDark = r < 150 && g < 90 && b < 160;
             const isWhite = r > 225 && g > 225 && b > 225 && Math.max(r, g, b) - Math.min(r, g, b) < 25;
             const hasWhiteLineContribution = r > 180 && g > 80 && b > 180 && Math.abs(r - b) < 20;
-            const isGold = r > 220 && g > 145 && g < 235 && b < 130;
+            // 洋红底会参与半像素描边的合成。按两条红线的实际颜色反解覆盖率，再用绿色通道独立校验。
+            const outer = (255 - r) / 158;
+            const inner = (255 - b - 247 * outer) / 194;
+            if (inner >= -0.01 && outer + inner <= 1.01 && Math.abs(g - outer - 46 * inner) <= 1.5) {
+              if (inner > 0.8) redInner++;
+              if (outer > 0.5) redOuter++;
+            }
             if (hasWhiteLineContribution) whiteLine += 1;
             if (isDark) dark += 1;
             else if (isWhite) white += 1;
-            else if (isGold) gold += 1;
             else transition += 1;
           }
         }
@@ -189,7 +222,10 @@ async function inspectPixelRatio(pixelRatio) {
           dark,
           white,
           whiteLine,
-          gold,
+          redInner,
+          redOuter,
+          ...(selected ? {selectionColors: ["u_selectedOuter", "u_selectedInner"].map(name =>
+            Array.from(gl.getUniform(layer.program, gl.getUniformLocation(layer.program, name)), channel => Math.round(channel * 255)))} : {}),
           transition
         };
       };
@@ -400,7 +436,9 @@ async function inspectPixelRatio(pixelRatio) {
     const townBaseline = report.samples.find(sample => sample.cameraScale === 2.5 && sample.silhouette === "town");
     assert(report.roleComposite.colored > townBaseline.colored, `${pixelRatio} DPR 下角色组合没有进入图形`);
     assert(report.roleComposite.dark > 0 && report.roleComposite.white > 0 && report.roleComposite.transition > 0, `${pixelRatio} DPR 下角色组合轮廓不完整`);
-    assert(report.selected.gold > 0, `${pixelRatio} DPR 下选中态没有金色内线`);
+    assert.deepEqual(report.selected.selectionColors, [[97, 1, 8, 255], [255, 46, 61, 255]], "选中态必须使用正式双线颜色");
+    assert(report.selected.redInner > 0 && report.selected.redOuter > 0, `${pixelRatio} DPR 下选中态必须具有亮红内线和深红外沿`);
+    assert.equal(townBaseline.redInner + townBaseline.redOuter, 0, "普通城镇不得显示选中态描边");
     assert.equal(report.selected.widthCss, townBaseline.widthCss, `${pixelRatio} DPR 下选中态改变了图标宽度`);
     assert.equal(report.selected.heightCss, townBaseline.heightCss, `${pixelRatio} DPR 下选中态改变了图标高度`);
     assert.equal(report.glError, 0, `${pixelRatio} DPR 出现 WebGL error`);
@@ -478,7 +516,8 @@ async function inspectPixelRatio(pixelRatio) {
       cappedTierBboxAreas: cappedTierAreas,
       maxTransitionRatio: Math.max(...report.samples.map(sample => sample.transition / sample.colored)),
       roleCompositePixels: report.roleComposite.colored,
-      selectedGoldPixels: report.selected.gold,
+      selectedRedInnerPixels: report.selected.redInner,
+      selectedRedOuterPixels: report.selected.redOuter,
       realTierItems: report.realTierComparisons.length ? Object.values(Object.fromEntries(report.realTierComparisons.map(item => [item.tier, {id: item.id, name: item.name, silhouette: item.silhouette, roles: item.roles}]))): [],
       realTierComparisons: realGrowth,
       capitalComparisons: {

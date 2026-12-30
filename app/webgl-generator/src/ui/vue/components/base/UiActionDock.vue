@@ -5,16 +5,17 @@
         v-for="action in actions"
         :key="actionIdentity(action)"
         :data-action-id="actionIdentity(action)"
-        class="ui-icon-action"
-        :class="{active: isActionActive(action), 'is-editing': isActionActive(action)}"
+        :class="[action.showLabel ? 'ui-button secondary-action' : 'ui-icon-action',
+          {active: isActionActive(action), 'is-editing': isActionActive(action)}]"
         :disabled="action.disabled"
         :title="action.label"
         :aria-label="action.label"
         :aria-pressed="isActionActive(action) ? 'true' : 'false'"
-        circle
+        :circle="!action.showLabel"
         @click="toggleAction(action)"
       >
         <ElIcon aria-hidden="true"><component :is="action.icon" /></ElIcon>
+        <span v-if="action.showLabel">{{ action.label }}</span>
       </ElButton>
     </div>
 

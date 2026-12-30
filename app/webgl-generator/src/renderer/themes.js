@@ -381,8 +381,7 @@ export function removeUserVisualTheme(themeId) {
 export function createUserVisualThemeDocument({label = "", baseThemeId = DEFAULT_VISUAL_THEME_ID} = {}) {
   const base = normalizeBuiltinVisualThemeId(baseThemeId);
   const baseTheme = resolveVisualTheme(base);
-  const fallbackLabel = `${baseTheme.label} 自定义`;
-  const normalizedLabel = normalizeVisualThemeLabel(label || fallbackLabel);
+  const normalizedLabel = normalizeVisualThemeLabel(label || distinctThemeLabel(`${baseTheme.label} 自定义`, new Set(visualThemeOptions().map(option => option.label))));
   const id = uniqueUserVisualThemeId(normalizedLabel);
   return normalizeVisualThemeDocument({
     type: VISUAL_THEME_DOCUMENT_TYPE,
@@ -475,6 +474,27 @@ function normalizeUserVisualThemeId(value) {
   if (!/^user-[a-z0-9][a-z0-9-]{0,62}$/.test(raw)) throw new Error("用户主题 id 必须以 user- 开头，并只包含小写字母、数字和连字符");
   if (VISUAL_THEME_PRESETS.some(theme => theme.id === raw)) throw new Error(`用户主题 id 与内置主题冲突：${raw}`);
   return raw;
+}
+
+function distinctThemeLabel(label, used) {
+  let candidate = label;
+  for (let i = 2; used.has(candidate); i++) candidate = `${label} ${i}`;
+  return candidate;
+}
+
+// 老存档及外部导入可含同名主题，只区分菜单中的显示名。
+export function themeMenuOptions(options) {
+  const used = new Set(options.map(option => option.label));
+  const seen = new Set();
+  return options.map(option => {
+    if (!seen.has(option.label)) {
+      seen.add(option.label);
+      return option;
+    }
+    const label = distinctThemeLabel(option.label, used);
+    used.add(label);
+    return {...option, label};
+  });
 }
 
 function normalizeVisualThemeLabel(value) {

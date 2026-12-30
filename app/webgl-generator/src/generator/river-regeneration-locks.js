@@ -1,3 +1,4 @@
+import {isActiveLake} from "../geometry/lake-feature.js";
 const WATER_LEVEL = 20;
 
 export function prepareRiverRegenerationLocks(pack, lockedRivers = []) {
@@ -69,7 +70,7 @@ export function nextAvailableRiverId(reservedIds, start = 1) {
 export function initializeGuardedLakeReferences(pack, context) {
   if (!context?.frozenIds?.size) return;
   for (const lake of pack?.features || []) {
-    if (!lake || lake.type !== "lake") continue;
+    if (!isActiveLake(lake)) continue;
     const guard = context.lakeGuards.get(Number(lake.i ?? lake.id));
     if (guard?.river) lake.river = guard.river;
     else delete lake.river;
@@ -100,7 +101,7 @@ export function assertFrozenRiverState(pack, rivers, context) {
   }
   for (const [lakeId, guard] of context?.lakeGuards || []) {
     const lake = (pack?.features || []).find(feature => Number(feature?.i ?? feature?.id) === lakeId);
-    if (!lake || lake.type !== "lake") throw conflict(null, "missing_locked_lake", `锁定河流关联的湖泊 #${lakeId} 已不存在`);
+    if (!isActiveLake(lake)) throw conflict(null, "missing_locked_lake", `锁定河流关联的湖泊 #${lakeId} 已不存在`);
     if (guard.river && Number(lake.river) !== guard.river) throw conflict(null, "frozen_lake_river_changed", `湖泊 #${lakeId} 的冻结主入流引用被改写`);
     if (guard.outlet && Number(lake.outlet) !== guard.outlet) throw conflict(null, "frozen_lake_outlet_changed", `湖泊 #${lakeId} 的冻结出口引用被改写`);
     for (const inlet of guard.inlets) {
@@ -108,7 +109,7 @@ export function assertFrozenRiverState(pack, rivers, context) {
     }
   }
   if (context?.frozenIds?.size) {
-    for (const lake of (pack?.features || []).filter(feature => feature?.type === "lake")) {
+    for (const lake of (pack?.features || []).filter(isActiveLake)) {
       for (const inlet of lake.inlets || []) {
         const river = byId.get(Number(inlet));
         if (!river || river.outletKind !== "lake" || Number(river.outletFeatureId) !== Number(lake.i ?? lake.id)) {
@@ -162,7 +163,7 @@ function validateLockedRiver(pack, river, byId) {
   if (Number.isInteger(waterCell) && Number(pack?.cells?.h?.[waterCell]) < WATER_LEVEL) {
     const feature = pack?.features?.[pack.cells?.f?.[waterCell]];
     if (river.outletKind === "lake") {
-      if (feature?.type !== "lake" || Number(river.outletFeatureId || 0) !== Number(feature.i ?? feature.id ?? 0)) {
+      if (!isActiveLake(feature) || Number(river.outletFeatureId || 0) !== Number(feature.i ?? feature.id ?? 0)) {
         throw conflict(river, "invalid_lake_reference", `锁定河流 #${id} 的湖泊出口引用无效`);
       }
       if (Array.isArray(feature.inlets) && !feature.inlets.map(Number).includes(id)) {
@@ -190,7 +191,7 @@ function captureFrozenCells(cells, rivers) {
 function captureLakeGuards(features, frozenIds) {
   const guards = new Map();
   for (const feature of features || []) {
-    if (!feature || feature.type !== "lake") continue;
+    if (!isActiveLake(feature)) continue;
     const river = frozenIds.has(Number(feature.river)) ? Number(feature.river) : 0;
     const outlet = frozenIds.has(Number(feature.outlet)) ? Number(feature.outlet) : 0;
     const inlets = [...new Set((feature.inlets || []).map(Number).filter(id => frozenIds.has(id)))];

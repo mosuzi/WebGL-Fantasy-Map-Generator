@@ -7,7 +7,8 @@ const NAME_STORAGE = {
   province: {tables: ["politics.provinces", "pack.provinces"], fields: ["name", "fullName"]},
   city: {tables: ["settlements.cities", "pack.burgs"], fields: ["name"]},
   river: {tables: ["rivers.rivers", "pack.rivers"], fields: ["name"]},
-  lake: {tables: ["pack.features", "features.features", "grid.features"], fields: ["name"]},
+  // 湖名以 Pack 记录为准，Grid 编号独立，不能按同号传播名称。
+  lake: {tables: ["pack.features"], fields: ["name"]},
   religion: {tables: ["society.religions", "pack.religions"], fields: ["name"]}
 };
 

@@ -1,3 +1,4 @@
+import {isActiveLake} from "../geometry/lake-feature.js";
 import {chooseRenameCandidate, collectRenameChanges, createRenameGenerator, prepareRenameChanges} from "./namebase-redraw.js";
 import {EDIT_REFRESH_PRESETS} from "./edit-refresh-scheduler.js";
 import {namebaseRenameAffected, objectAffected} from "./edit-command-effects.js";
@@ -704,7 +705,7 @@ function attachCreatedRiverToLake(map, river) {
   const mouth = river.cells?.at(-1);
   if (!Number.isInteger(mouth) || Number(map.pack?.cells?.h?.[mouth]) >= 20) return;
   const feature = map.pack?.features?.[map.pack.cells.f?.[mouth]];
-  if (!feature || feature.type !== "lake") return;
+  if (!isActiveLake(feature)) return;
   feature.inlets = [...new Set([...(feature.inlets || []), river.id])];
   feature.flux = (Number(feature.flux) || 0) + (Number(river.discharge) || 0);
   if (!feature.river || Number(river.discharge) > Number(feature.enteringFlux || 0)) {
@@ -780,7 +781,7 @@ function isPoint(point) {
 
 function cleanupLakeRiverReferences(map, removed) {
   for (const feature of map.pack?.features || []) {
-    if (!feature || feature.type !== "lake") continue;
+    if (!isActiveLake(feature)) continue;
     if (Array.isArray(feature.inlets)) {
       feature.inlets = feature.inlets.filter(id => !removed.has(Number(id)));
       if (!feature.inlets.length) delete feature.inlets;
@@ -852,7 +853,7 @@ function restoreRiverDeleteSnapshot(map, snapshot) {
 
 function captureLakeRiverReferences(map) {
   return (map.pack?.features || []).map(feature => {
-    if (!feature || feature.type !== "lake") return null;
+    if (!isActiveLake(feature)) return null;
     const snapshot = {};
     for (const key of ["inlets", "outlet", "river", "enteringFlux"]) {
       snapshot[key] = {

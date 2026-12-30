@@ -1,3 +1,4 @@
+import {isActiveLake} from "../geometry/lake-feature.js";
 import {chooseRenameCandidate, collectRenameChanges, createRenameGenerator, prepareRenameChanges} from "./namebase-redraw.js";
 import {withCityLocalUpdates} from "./city-local-updates.js";
 import {LABEL_TARGET_KIND, OBJECT_KIND, OBJECT_KIND_LABEL} from "./object-kinds.js";
@@ -147,7 +148,7 @@ function nameFieldsForReplica(map, {kind, id}) {
   if (kind === OBJECT_KIND.CITY) return [];
   const tables = {
     river: ["rivers.rivers", "pack.rivers"],
-    lake: ["pack.features", "features.features", "grid.features"],
+    lake: ["pack.features"],
     marker: ["markers.markers", "pack.markers"],
     note: ["notes.notes"]
   }[kind];
@@ -157,7 +158,7 @@ function nameFieldsForReplica(map, {kind, id}) {
     const index = map[section]?.[table]?.findIndex(row => {
       if (!row) return false;
       if (kind === OBJECT_KIND.NOTE) return row.kind === kind && String(row.objectId) === String(id);
-      if (kind === OBJECT_KIND.LAKE) return row.type === "lake" && Number(row.i ?? row.id) === Number(id);
+      if (kind === OBJECT_KIND.LAKE) return isActiveLake(row) && Number(row.i ?? row.id) === Number(id);
       return Number(row.id ?? row.i) === Number(id);
     });
     return index >= 0 ? fields.map(key => `${path}.${index}.${key}`) : [];
@@ -212,7 +213,7 @@ export function createSetObjectNoteCommand(object, body, {name = ""} = {}) {
   let next = null;
 
   return {
-    label: normalizedBody ? `编辑${formatObjectKind(target.kind)}备注 #${target.id}` : `清空${formatObjectKind(target.kind)}备注 #${target.id}`,
+    label: `${normalizedBody ? "编辑" : "清空"}${formatObjectKind(target.kind)}${target.kind === OBJECT_KIND.NOTE ? "正文" : "备注"} #${target.id}`,
     domain: target.kind,
     effects: {
       ...OBJECT_NOTE_EFFECTS,
@@ -222,7 +223,8 @@ export function createSetObjectNoteCommand(object, body, {name = ""} = {}) {
       const current = readObjectName(context.map, target);
       if (!current) throw new Error(`找不到${formatObjectKind(target.kind)} #${target.id}`);
       previous ??= cloneObjectNote(readObjectNote(context.map, target));
-      if (!normalizedBody) {
+      // 独立备注本身是有名称、位置的地图对象，清空正文不能删除对象。
+      if (!normalizedBody && target.kind !== OBJECT_KIND.NOTE) {
         deleteObjectNote(context.map, target);
         return;
       }
@@ -671,7 +673,7 @@ function findRiver(map, riverId) {
 
 function findLake(map, lakeId) {
   const id = Number(lakeId);
-  return (map?.pack?.features || []).find(feature => feature?.type === "lake" && Number(feature.i ?? feature.id) === id) || null;
+  return (map?.pack?.features || []).find(feature => isActiveLake(feature) && Number(feature.i ?? feature.id) === id) || null;
 }
 
 function findCityByBurg(map, burgId) {
@@ -701,6 +703,7 @@ function createObjectNoteSnapshot(target, body, {name, previous = null} = {}) {
   };
   if (previous?.standalone === true && target.kind === OBJECT_KIND.NOTE) {
     snapshot.standalone = true;
+    snapshot.objectId = previous.objectId;
     snapshot.packCell = previous.packCell;
     snapshot.x = previous.x;
     snapshot.y = previous.y;

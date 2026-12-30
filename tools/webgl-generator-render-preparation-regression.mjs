@@ -157,11 +157,19 @@ const transfers = collectRenderPreparationTransfers(actual);
 assert.equal(transfers.length, 3, "route / river / point 各自只应暴露一个可 transfer buffer");
 assert.equal(new Set(transfers).size, transfers.length, "transfer list 不得包含重复 buffer");
 assertNoFormalMapBuffers(transfers, map);
-const {landCorrections: routeShoreVertices} = buildShoreSurfaceVertexLayers(createRenderContext(map), "height", {}, routeShore);
+const {landCorrections: routeShoreVertices, waterCorrections: routeShoreWaterVertices} = buildShoreSurfaceVertexLayers(createRenderContext(map), "height", {}, routeShore);
 const partialRoute = await executeRenderPreparationTask({map, binding, camera, canvas, visualTheme, layers: ["route"], routeShoreVertices});
 assert.equal(partialRoute.cache.shore, false, "路线单独更新应使用当前岸线，省去岸线构建");
 assert.equal(byteChecksum(partialRoute.layers.route.vertices), byteChecksum(expected.route.vertices));
 assert.ok(!collectRenderPreparationTransfers(partialRoute).includes(routeShoreVertices.buffer), "路线更新不得转移正式岸线顶点");
+const freshRoute = await executeRenderPreparationTask({
+  map: structuredClone(map), binding, camera, canvas, visualTheme, layers: ["route"], routeShoreVertices, routeShoreWaterVertices
+});
+assert.equal(freshRoute.cache.shore, false);
+assert.equal(byteChecksum(freshRoute.layers.route.vertices), byteChecksum(expected.route.vertices), "单独准备路线必须避开平滑新增的两侧表面");
+for (const values of [routeShoreVertices, routeShoreWaterVertices]) {
+  assert.ok(!collectRenderPreparationTransfers(freshRoute).includes(values.buffer));
+}
 assert.throws(() => assertRenderPreparationBinding(actual, nextResourceBinding(binding, {mapRevision: 8, renderPreparationId: "stale-revision"})), error => error?.code === "render-result-stale");
 assert.throws(() => assertRenderPreparationBinding(actual, nextResourceBinding(binding, {topologyRevision: 4, renderPreparationId: "stale-topology"})), error => error?.code === "render-result-stale");
 for (const incomplete of [
@@ -243,6 +251,21 @@ assert.equal(byteChecksum(shoreLine.shoreVertices), byteChecksum(fullLine.shoreV
 assert.equal(byteChecksum(shoreLine.gpuResidentSmoothShoreVertices), byteChecksum(fullLine.gpuResidentSmoothShoreVertices), "shore line 分区必须完整保留平滑岸线常驻顶点");
 assert.equal(byteChecksum(shoreLine.gpuResidentHardShoreVertices), byteChecksum(fullLine.gpuResidentHardShoreVertices), "shore line 分区必须完整保留硬边岸线常驻顶点");
 assert.equal(shoreLine.shoreLinePathVertices.size, fullLine.shoreLinePathVertices.size, "shore line 分区必须完整保留岸线路径缓存");
+if (retainedRenderCache.shore.coastline.length > 1) {
+  const old = retainedRenderCache.shore;
+  const edited = {...old, topology: {...old.topology, incremental: true}, coastline: [...old.coastline].reverse()};
+  const expected = buildLineVertices(map, visibility, "height", edited, null, null, retainedRenderCache.cellVisual,
+    {smoothCellBorders: true}, new Set(), {composition: "shore"});
+  const prepared = await executeRenderPreparationTask({
+    map, binding: presentationBinding, camera, canvas, visibility, layers: ["line"], viewOptions: {smoothCellBorders: true},
+    caches: {shore: packShoreVisualPaths(edited, presentationBinding)}
+  }, {renderCache: {...retainedRenderCache}});
+  assert.equal(expected.gpuResidentHardShoreVertices.length, fullLine.gpuResidentHardShoreVertices.length);
+  assert.notEqual(byteChecksum(expected.gpuResidentHardShoreVertices), byteChecksum(fullLine.gpuResidentHardShoreVertices));
+  for (const key of ["shoreVertices", "gpuResidentHardShoreVertices", "gpuResidentSmoothShoreVertices"]) {
+    assert.equal(byteChecksum(prepared.layers.line[key]), byteChecksum(expected[key]), `切换图层时 ${key} 须保留编辑后岸线顺序`);
+  }
+}
 const compactSurface = await executeRenderPreparationTask({
   map,
   binding: presentationBinding,

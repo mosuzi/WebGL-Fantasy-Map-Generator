@@ -31,7 +31,13 @@ import {useUnitPreferences} from "../composables/use-unit-preferences.js";
 import {LABEL_TARGET_KIND, OBJECT_KIND, OBJECT_KIND_LABEL} from "../../../runtime/object-kinds.js";
 import {MILITARY_ICON_LABELS, regimentIconVariant} from "../../../generator/regiment-symbols.js";
 import {describeObjectDetailsActions, OBJECT_DETAILS_EDIT_MODE} from "../../../runtime/object-details-actions.js";
-import {formatPlayerText, joinPlayerDetailValues, normalizeObjectDetailRows} from "../../object-detail-values.js";
+import {zoneTypeLabel} from "../../../runtime/zone-context.js";
+import {
+  cultureTypeLabel, cultureNameStyleLabel, religionTypeLabel, lakeTypeLabel,
+  featureTypeLabel, featureGroupLabel, currentTemperatureLabel, hemisphereLabel, circulationLabel,
+  routeTypeLabel, routeLevelLabel, zonePatternLabel, zoneCategoryLabel
+} from "../../map-value-labels.js";
+import {formatPlayerText, normalizeObjectDetailRows} from "../../object-detail-values.js";
 
 defineOptions({
   name: "ObjectDetailsPanel"
@@ -77,7 +83,10 @@ const OBJECT_TITLE_FORMATTERS = Object.freeze({
   [OBJECT_KIND.LABEL]: object => `标签 ${playerText(object.text)}`,
   [OBJECT_KIND.MARKER]: object => `标记 ${formatMarkerTitle(object)}`,
   [OBJECT_KIND.NOTE]: object => `独立备注 ${playerText(object.name)}`,
-  [OBJECT_KIND.ROUTE]: object => `路线 ${playerText(object.from)} -> ${playerText(object.to)}`,
+  [OBJECT_KIND.ROUTE]: object => `路线 ${routeEndpoint(object.from, object.fromId)} → ${routeEndpoint(object.to, object.toId)}`,
+  [OBJECT_KIND.ECONOMY_MARKET]: object => `市场 ${playerText(object.name)}`,
+  [OBJECT_KIND.FEATURE]: object => `地貌单元 ${object.name === `${object.type} #${object.id}` ? `${featureTypeLabel(object.type)} #${object.id}` : playerText(object.name)}`,
+  [OBJECT_KIND.OCEAN_CURRENT]: object => `洋流 ${playerText(object.name)}`,
   [OBJECT_KIND.TRADE_FLOW]: object => `贸易流 ${playerText(object.goodName, `#${playerText(object.id)}`)}`,
   [OBJECT_KIND.RIVER]: object => `河流 ${playerText(object.name, `#${playerText(object.id)}`)}`,
   [OBJECT_KIND.LAKE]: object => `湖泊 ${playerText(object.name, `#${playerText(object.id)}`)}`,
@@ -103,12 +112,38 @@ const OBJECT_DETAIL_ROWS = Object.freeze({
     {label: "对象 id", value: object.id, debug: true}
   ],
   [OBJECT_KIND.ROUTE]: object => [
-    {label: "类型", value: object.type},
-    {label: "等级", value: object.level},
-    {label: "起点", value: object.from},
-    {label: "终点", value: object.to},
+    {label: "类型", value: routeTypeLabel(object.type)},
+    {label: "等级", value: routeLevelLabel(object.level), omitEmpty: true},
+    {label: "起点", value: routeEndpoint(object.from, object.fromId)},
+    {label: "终点", value: routeEndpoint(object.to, object.toId)},
+    {label: "长度", value: Number.isFinite(object.length) ? formatDistanceValue(object.length) : null, omitEmpty: true},
     {label: "命中距离", value: formatDistanceValue(object.distance), debug: true},
     {label: "对象 id", value: object.id, debug: true}
+  ],
+  [OBJECT_KIND.ECONOMY_MARKET]: object => [
+    {label: "所属国家", value: object.state},
+    {label: "中心城镇", value: object.centerBurg},
+    {label: "商品种类", value: formatNumberValue(object.goods)},
+    {label: "供给", value: formatNumberValue(object.supply)},
+    {label: "需求", value: formatNumberValue(object.demand)},
+    {label: "供需缺口", value: formatNumberValue(object.shortage)},
+    {label: "过剩供给", value: formatNumberValue(object.surplus)}
+  ],
+  [OBJECT_KIND.FEATURE]: object => [
+    {label: "类型", value: featureTypeLabel(object.type)},
+    {label: "分组", value: featureGroupLabel(object.group)},
+    {label: "边界", value: object.border ? "是" : "否"},
+    {label: "采样格", value: formatNumberValue(object.cells)},
+    {label: "面积", value: formatAreaValue(object.area)},
+    {label: object.land ? "高度" : "水位", value: formatNumberValue(object.height)}
+  ],
+  [OBJECT_KIND.OCEAN_CURRENT]: object => [
+    {label: "海盆", value: `#${object.basinFeatureId}`},
+    {label: "性质", value: currentTemperatureLabel(object.temperature)},
+    {label: "半球", value: hemisphereLabel(object.hemisphere)},
+    {label: "环流", value: circulationLabel(object.circulation)},
+    {label: "强度", value: `${Math.round(object.strength * 100)}%`},
+    {label: "西边界增强", value: object.westernBoundary ? "是" : "否"}
   ],
   [OBJECT_KIND.TRADE_FLOW]: object => [
     {label: "商品", value: object.goodName || `商品 #${object.goodId}`},
@@ -119,10 +154,10 @@ const OBJECT_DETAIL_ROWS = Object.freeze({
     {label: "数量", value: formatNumberValue(object.units)},
     {label: "基础单价", value: formatNumberValue(object.basePrice)},
     {label: "单价", value: formatNumberValue(object.price)},
-    {label: "有效价", value: formatNumberValue(object.effectivePrice)},
-    {label: "价差信号", value: object.priceSignalLabel || "平稳"},
-    {label: "价差", value: formatSignedNumberValue(object.priceDelta)},
-    {label: "价格压力", value: formatSignedNumberValue(object.pricePressure)},
+    {label: "有效价", value: object.effectivePrice == null ? "无" : formatNumberValue(object.effectivePrice)},
+    {label: "价差信号", value: object.priceSignalLabel || "无"},
+    {label: "价差", value: object.priceDelta == null ? "无" : formatSignedNumberValue(object.priceDelta)},
+    {label: "价格压力", value: object.pricePressure == null ? "无" : formatSignedNumberValue(object.pricePressure)},
     {label: "运距成本", value: formatNumberValue(object.distanceCost)},
     {label: "距离倍率", value: `${formatNumberValue(object.distanceMultiplier || 1)}x`},
     {label: "金额", value: formatNumberValue(object.value)},
@@ -131,21 +166,21 @@ const OBJECT_DETAIL_ROWS = Object.freeze({
     {label: "deal id", value: object.id, debug: true}
   ],
   [OBJECT_KIND.MARKER]: object => [
-    {label: "类型", value: joinPlayerDetailValues([object.label || object.type, object.type])},
+    {label: "类型", value: object.label || object.type},
     {label: "类别", value: object.categoryLabel || object.category || "未知"},
     {label: "资源", value: object.resourceLabel || "无"},
     {label: "经济潜力", value: formatNumberValue(object.economicValue)},
-    {label: "国家", value: object.state || object.data?.state || "none"},
-    {label: "省份", value: object.province || object.data?.province || "none"},
+    {label: "国家", value: object.state || object.data?.state || "无"},
+    {label: "省份", value: object.province || object.data?.province || "无"},
     {label: "cell", value: `${object.cell} / pack ${object.packCell ?? object.data?.packCell ?? "none"}`, debug: true},
     {label: "数据", value: object.data, structured: true, debug: true},
     {label: "对象 id", value: object.id, debug: true}
   ],
   [OBJECT_KIND.LABEL]: object => [
     {label: "文本", value: object.text},
-    {label: "目标类型", value: object.targetKind},
+    {label: "目标类型", value: OBJECT_KIND_LABEL[object.targetKind] || (object.targetKind === "custom" ? "自定义" : object.targetKind)},
     {label: "目标名称", value: object.targetName},
-    {label: "显示序位", value: object.rank},
+    {label: "显示序位", value: object.rank === "n/a" ? null : object.rank, omitEmpty: true},
     {label: "对象 id", value: object.id, debug: true}
   ],
   [OBJECT_KIND.RIVER]: object => [
@@ -167,7 +202,7 @@ const OBJECT_DETAIL_ROWS = Object.freeze({
   [OBJECT_KIND.LAKE]: object => [
     {label: "名称", value: object.name || `#${object.id}`},
     {label: "类型", value: lakeTypeLabel(object.type)},
-    {label: "面积", value: formatNumberValue(object.area)},
+    {label: "面积", value: formatAreaValue(object.area)},
     {label: "水位", value: formatNumberValue(object.height)},
     {label: "补给", value: formatNumberValue(object.flux)},
     {label: "蒸发", value: formatNumberValue(object.evaporation)},
@@ -175,7 +210,7 @@ const OBJECT_DETAIL_ROWS = Object.freeze({
     {label: "对象 id", value: object.id, debug: true}
   ],
   [OBJECT_KIND.MILITARY]: object => [
-    {label: "国家", value: object.state || object.stateId || "none"},
+    {label: "国家", value: object.state || object.stateId || "无"},
     {label: "态势", value: object.statusLabel || object.status || "未知"},
     {label: "主兵种", value: MILITARY_ICON_LABELS[regimentIconVariant(object)]},
     {label: "兵力", value: formatMilitaryValue(object.troops)},
@@ -215,21 +250,21 @@ const OBJECT_DETAIL_ROWS = Object.freeze({
   ],
   [OBJECT_KIND.PROVINCE]: object => [
     {label: "所属国家", value: object.state},
-    {label: "国家 id", value: object.stateId},
+    {label: "国家编号", value: object.stateId, debug: true},
     {label: "中心 cell", value: object.centerCell, debug: true},
     {label: "对象 id", value: object.id, debug: true}
   ],
   [OBJECT_KIND.CULTURE]: object => [
-    {label: "类型", value: object.type},
-    {label: "命名风格", value: object.nameStyle},
+    {label: "类型", value: cultureTypeLabel(object.type)},
+    {label: "命名风格", value: cultureNameStyleLabel(object.nameStyle)},
     {label: "区域数", value: formatNumberValue(object.cells)},
     {label: "人口", value: formatPopulationValue(object.population)},
     {label: "中心 cell", value: object.centerCell, debug: true},
     {label: "对象 id", value: object.id, debug: true}
   ],
   [OBJECT_KIND.RELIGION]: object => [
-    {label: "类型", value: object.type},
-    {label: "形态", value: object.form},
+    {label: "类型", value: religionTypeLabel(object.type)},
+    {label: "形态", value: religionTypeLabel(object.form)},
     {label: "文化", value: object.culture},
     {label: "区域数", value: formatNumberValue(object.cells)},
     {label: "人口", value: formatPopulationValue(object.population)},
@@ -237,19 +272,19 @@ const OBJECT_DETAIL_ROWS = Object.freeze({
     {label: "对象 id", value: object.id, debug: true}
   ],
   [OBJECT_KIND.REGION]: object => [
-    {label: "类型", value: object.type || "区域"},
+    {label: "类型", value: OBJECT_KIND_LABEL[object.type] || object.type || "区域"},
     {label: "对象 id", value: object.id, debug: true}
   ],
   [OBJECT_KIND.ZONE]: object => [
-    {label: "类型", value: object.type},
-    {label: "类别", value: object.category},
-    {label: "覆盖层", value: object.coverage},
+    {label: "类型", value: object.customTypeName || zoneTypeLabel(object.type)},
+    {label: "类别", value: zoneCategoryLabel(object.category)},
+    {label: "覆盖层", value: object.coverage === "base" ? "底区" : "覆盖区"},
     {label: "说明", value: object.description || "无"},
     {label: "基础影响", value: formatZoneEffects(object.effects)},
     {label: "事件摘要", value: object.summary},
     {label: "事件状态", value: object.statusLabel},
     ...(object.participants || []).map(participant => ({label: participantRoleLabel(participant.role), value: participant.name})),
-    {label: "纹理", value: object.pattern},
+    {label: "纹理", value: zonePatternLabel(object.pattern)},
     {label: "颜色", value: object.color},
     {label: "区域数", value: formatNumberValue(object.cells)},
     {label: "对象 id", value: object.id, debug: true}
@@ -336,16 +371,9 @@ function formatMarkerTitle(object) {
   return `${icon ? `${icon} ` : ""}${playerText(object.name || object.label || object.type)}`;
 }
 
-function lakeTypeLabel(type) {
-  return {
-    lake: "湖泊",
-    frozen: "冰湖",
-    lava: "熔岩湖",
-    dry: "干湖",
-    sinkhole: "落水洞",
-    salt: "盐湖",
-    fresh: "淡水湖"
-  }[type] || type || "湖泊";
+function routeEndpoint(name, id) {
+  if (id === -1 || (id == null && name === "unknown")) return "无城市端点";
+  return playerText(name, id >= 0 ? `#${id}` : "无城市端点");
 }
 
 function formatDistanceValue(value) {

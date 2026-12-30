@@ -103,7 +103,7 @@ async function waitForMapReady(page) {
 async function verifyCityRelocation(page, cellsTarget) {
   const phaseMarks = [];
   const markPhase = async label => phaseMarks.push({label, time: await page.evaluate(() => performance.now())});
-  const setup = await page.evaluate(() => {
+  const setup = await page.evaluate(async () => {
     const app = window.__webglGeneratorApp;
     const map = app.map;
     const api = window.webglGeneratorApi;
@@ -119,10 +119,12 @@ async function verifyCityRelocation(page, cellsTarget) {
     for (let packCell = 1; packCell < map.pack.cells.i.length; packCell++) {
       const gridCell = Number(map.pack.cells.g[packCell]);
       if (!Number.isInteger(gridCell) || gridCell === city.cell) continue;
+      // 一个沿海格可关联多个 Pack。鼠标从 Grid 拾取的是其正式代表格。
+      if (map.grid.cells.pack[gridCell] !== packCell || map.grid.cells.h[gridCell] < 20) continue;
       if (Number(map.pack.cells.burg?.[packCell]) > 0) continue;
       if (Number(map.pack.cells.h?.[packCell]) < 20) continue;
       if (Number(map.pack.cells.state?.[packCell]) !== Number(city.state)) continue;
-      const point = map.pack.cells.p?.[packCell];
+      const point = map.grid.points[gridCell];
       if (!Array.isArray(point)) continue;
       candidates.push({
         gridCell,
@@ -135,7 +137,8 @@ async function verifyCityRelocation(page, cellsTarget) {
     let chosen = null;
     let repeatChosen = null;
     for (const candidate of candidates.slice(0, 120)) {
-      const result = api.edit.cities.inspectMove(city.id, candidate);
+      const result = await api.edit.cities.inspectMove(city.id, {...candidate, x: candidate.point[0], y: candidate.point[1]});
+      if (!result.ok) throw new Error(`城市 #${city.id} 移动预检失败：${result.error.message}`);
       const preview = result?.data ?? result;
       if (preview?.valid && preview.changed) {
         if (!chosen) chosen = {...candidate, preview};
@@ -182,6 +185,9 @@ async function verifyCityRelocation(page, cellsTarget) {
   await markPhase("move-control");
   const moveButton = page.locator(`${panel} [data-action-id="CityPanel:move"]`);
   await moveButton.waitFor({state: "visible"});
+  for (const attribute of ["aria-label", "title"]) {
+    assert.equal(await moveButton.getAttribute(attribute), "连续拖动城市到目标位置", `城市移动入口 ${attribute} 缺少连续拖动提示`);
+  }
   await page.evaluate(() => import("/src/runtime/settlement-cell-index.js"));
   const sameCellFixture = await findSameCellRelocationFixture(page, [setup.city.id]);
   const crossBorderFixture = await findCrossBorderCapitalFixture(page);
@@ -225,10 +231,56 @@ async function verifyCityRelocation(page, cellsTarget) {
       const screen = renderer.worldToScreen(point[0], point[1], rect);
       return {x: rect.left + screen.x, y: rect.top + screen.y};
     };
-    return {start: project(cityPoint), end: project(targetPoint), repeatEnd: project(repeatTargetPoint)};
+    const anchor = renderer.map.pack.cells.p[25400];
+    return {
+      start: project(cityPoint), end: project(targetPoint), repeatEnd: project(repeatTargetPoint),
+      coastalWater: anchor && project(anchor)
+    };
   }, {cityPoint: setup.city.point, targetPoint: setup.targetPoint, repeatTargetPoint: setup.repeatTargetPoint});
 
   const beforeCancel = await readCityState(page, setup.city.id);
+  await page.evaluate(() => {
+    const r = window.__webglGeneratorApp.renderer;
+    window.__cityMoveOtherIcons = [...r.markerIconItems, ...r.militaryIconItems].map(item => item.node);
+  });
+  const visibility = await page.evaluate(({x, y}) => {
+    const hint = document.getElementById("canvas-tool-mode-feedback").getBoundingClientRect();
+    const scale = document.getElementById("map-scale-bar").getBoundingClientRect();
+    return {
+      hit: document.elementFromPoint(x, y)?.id,
+      hint: hint.height > 0 && scale.height > 0 && hint.bottom < scale.top,
+      covered: [...document.querySelectorAll(".floating-panel:not(.hidden)")].some(panel => {
+        const r = panel.getBoundingClientRect();
+        return x + 18 > r.left && x - 18 < r.right && y + 18 > r.top && y - 18 < r.bottom;
+      })
+    };
+  }, interactionPoints.start);
+  assert.deepEqual(visibility, {hit: "map-canvas", hint: true, covered: false}, "起拖环必须在浮窗外，工具提示不得与比例尺重叠");
+  const hits = await page.evaluate(points => points.map(({x, y}) => {
+    const {gridCell, packCell} = window.__webglGeneratorApp.renderer.pickCellClientPoint(x, y);
+    return {gridCell, packCell};
+  }), [interactionPoints.end, interactionPoints.repeatEnd]);
+  assert.deepEqual(hits, [setup.target, setup.repeatTarget], "两次拖动前都必须精确命中预检的两层归属");
+  assert.notEqual(setup.target.gridCell, setup.repeatTarget.gridCell);
+  if (cellsTarget === 100000) {
+    const water = interactionPoints.coastalWater;
+    const raw = await page.evaluate(({x, y}) => {
+      const {gridCell, packCell, height} = window.__webglGeneratorApp.renderer.pickCellClientPoint(x, y);
+      return [gridCell, packCell, height];
+    }, water);
+    assert.deepEqual(raw, [39448, 25398, 17], "沿岸附加 Pack 的生成点在相邻海格");
+    await page.mouse.move(interactionPoints.start.x, interactionPoints.start.y);
+    await page.mouse.down();
+    await movePointerInAnimationFrames(page, interactionPoints.start, water, 8);
+    await dispatchPointerUp(page, water);
+    await page.mouse.up();
+    const rejected = await readCityState(page, setup.city.id);
+    assert.deepEqual(rejected.city, beforeCancel.city);
+    assert.deepEqual(rejected.history, beforeCancel.history);
+    assert.equal(rejected.revision, beforeCancel.revision);
+    assert.equal(rejected.ghostActive, true);
+    assert.equal(await page.evaluate(() => window.__webglGeneratorApp.cityEdit.movePreview?.valid), false);
+  }
   await markPhase("cancel-drag");
   await page.mouse.move(interactionPoints.start.x, interactionPoints.start.y);
   await page.mouse.down();
@@ -292,7 +344,10 @@ async function verifyCityRelocation(page, cellsTarget) {
   await markPhase("commit-preflight");
   await dispatchPointerUp(page, interactionPoints.end);
   await page.mouse.up();
-  await page.waitForFunction(({id, gridCell}) => window.__webglGeneratorApp?.map?.settlements?.cities?.[id]?.cell === gridCell, {id: setup.city.id, gridCell: setup.target.gridCell});
+  await page.waitForFunction(({id, gridCell}) => {
+    const app = window.__webglGeneratorApp;
+    return app.map.settlements.cities[id].cell === gridCell && !app.cityEdit.movePending && !app.runtimeOperation.getSnapshot().busy;
+  }, {id: setup.city.id, gridCell: setup.target.gridCell});
   await page.waitForTimeout(180);
   const afterCommit = await readCityState(page, setup.city.id);
   const commitStages = afterCommit.commitPerformance;
@@ -308,6 +363,10 @@ async function verifyCityRelocation(page, cellsTarget) {
   assert.equal(afterCommit.ghostActive, true, `${cellsTarget} 首次提交后必须在新位置恢复起拖环`);
   assert.equal(afterCommit.movePending, false, `${cellsTarget} 提交后 pending 未清理`);
   assert(Math.abs(afterCommit.city.x - setup.targetPoint[0]) < 0.05 && Math.abs(afterCommit.city.y - setup.targetPoint[1]) < 0.05, `${cellsTarget} 非港城未保留精确释放坐标`);
+  await page.evaluate(() => {
+    const r = window.__webglGeneratorApp.renderer;
+    window.__cityMoveLabels = r.labelItems.map(({node, layout}) => ({node, key: layout.key}));
+  });
   const readyAfterCommit = await page.evaluate(() => {
     const app = window.__webglGeneratorApp;
     const stats = app.renderer.getStats().cityMoveGhost;
@@ -328,7 +387,7 @@ async function verifyCityRelocation(page, cellsTarget) {
   await dispatchPointerUp(page, repeatTarget.screen);
   await page.waitForFunction(({id, gridCell}) => {
     const app = window.__webglGeneratorApp;
-    return app.map.settlements.cities[id].cell === gridCell && app.cityEdit.movePending === false;
+    return app.map.settlements.cities[id].cell === gridCell && app.cityEdit.movePending === false && !app.runtimeOperation.getSnapshot().busy;
   }, {id: setup.city.id, gridCell: repeatTarget.gridCell}, {timeout: 15000});
   await page.waitForTimeout(120);
   const afterRepeatCommit = await readCityState(page, setup.city.id);
@@ -363,18 +422,49 @@ async function verifyCityRelocation(page, cellsTarget) {
   assert.equal(afterOutsideExit.movePending, false, `${cellsTarget} 点击别处退出后 pending 未清理`);
 
   await markPhase("undo-redo");
+  const waitForHistory = undo => page.waitForFunction(expected => {
+    const app = window.__webglGeneratorApp;
+    const history = app.editHistory.getStats();
+    return history.undo === expected && !app.runtimeOperation.getSnapshot().busy;
+  }, undo, {timeout: 15000});
   await page.keyboard.press("Control+z");
-  await page.waitForTimeout(220);
+  await waitForHistory(afterCommit.history.undo);
   const afterUndo = await readCityState(page, setup.city.id);
   assert.equal(afterUndo.city.cell, setup.target.gridCell, `${cellsTarget} Ctrl+Z 未撤销连续第二次移动`);
   assert.equal(afterUndo.city.packCell, setup.target.packCell, `${cellsTarget} Ctrl+Z 未恢复第一次移动目标`);
   await page.keyboard.press("Control+y");
-  await page.waitForTimeout(220);
+  await waitForHistory(afterRepeatCommit.history.undo);
   const afterRedo = await readCityState(page, setup.city.id);
+  assert.equal(await page.evaluate(() => {
+    const r = window.__webglGeneratorApp.renderer;
+    const icons = [...r.markerIconItems, ...r.militaryIconItems];
+    const before = window.__cityMoveOtherIcons;
+    delete window.__cityMoveOtherIcons;
+    return icons.length > 0 && icons.length === before.length
+      && icons.every((item, i) => item.node === before[i] && item.node.parentNode === r.overlay);
+  }), true, "连续迁城和撤销重做不应重建无关的军团和标记图标");
+  const labels = await page.evaluate(id => {
+    const r = window.__webglGeneratorApp.renderer;
+    const previous = window.__cityMoveLabels;
+    delete window.__cityMoveLabels;
+    const other = r.labelItems.filter((item, index) => item.targetKind === "city" && item.targetId !== id
+      && item.layout.key === previous[index]?.key && !item.manualPath);
+    const oldNodes = new Map(previous.map(old => [old.key, old.node]));
+    return {
+      count: other.length, lost: other.filter(item => oldNodes.get(item.layout.key) !== item.node).map(item => item.targetId),
+      attached: r.labelItems.every(item => item.node.parentNode === r.overlay),
+      fresh: r.labelItems.filter(item => item.targetKind === "city").every(item => {
+        const source = r.map.settlements.cities[item.targetId];
+        return item.x === source.x && item.y === source.y && item.text === source.name && item.contentNode.textContent === source.name;
+      })
+    };
+  }, setup.city.id);
+  assert(labels.count > 0 && labels.attached && labels.fresh, `迁城标签的位置、名称及挂接必须正确：${JSON.stringify(labels)}`);
+  assert.deepEqual(labels.lost, [], "连续迁城和撤销重做应保留同序且未变的其他城市标签");
   assert.equal(afterRedo.city.cell, repeatTarget.gridCell, `${cellsTarget} Ctrl+Y 未重做连续第二次移动`);
   assert.equal(afterRedo.city.packCell, repeatTarget.packCell, `${cellsTarget} Ctrl+Y 未重做第二次目标`);
   await page.keyboard.press("Control+z");
-  await page.waitForTimeout(220);
+  await waitForHistory(afterCommit.history.undo);
   assert.equal((await readCityState(page, setup.city.id)).city.cell, setup.target.gridCell, `${cellsTarget} 后续夹具前未恢复第一次移动结果`);
 
   await markPhase("same-cell");
@@ -473,8 +563,10 @@ async function findSameCellRelocationFixture(page, excludedIds = []) {
 }
 
 async function verifySameCellRelocation(page, fixture, markPhase) {
+  const undo = await page.evaluate(() => window.__webglGeneratorApp.editHistory.getStats().undo);
   await performCityRelocationDrag(page, fixture.sourceId, fixture.targetPoint, {markPhase, phasePrefix: "same"});
   await markPhase?.("same-committed");
+  assert.equal(await page.evaluate(() => window.__webglGeneratorApp.editHistory.getStats().undo), undo + 1);
   await page.waitForFunction(() => window.__webglGeneratorApp?.renderer?.getStats?.().routeRefreshPending === false);
   await markPhase?.("same-route-ready");
   const indexed = await page.evaluate(async ({sourceId, targetPoint}) => {
@@ -523,7 +615,10 @@ async function verifySameCellRelocation(page, fixture, markPhase) {
     window.__webglGeneratorApp.renderer.cityPickCycle = {key: "", index: -1};
   });
   await markPhase?.("same-cycle-select");
+  await waitForCitySelectionDraw(page);
+  assert.equal(await page.evaluate(({x, y}) => document.elementFromPoint(x, y)?.id, result.clientPoint), "map-canvas", "完全重合的城市必须真实可点");
   const firstDrawBefore = await readCitySelectionDrawState(page);
+  assert.equal(firstDrawBefore.animationPending, false, "迁城显隐动画必须已结束");
   await page.mouse.click(result.clientPoint.x, result.clientPoint.y);
   await waitForCitySelectionDraw(page);
   const firstDrawAfter = await readCitySelectionDrawState(page);
@@ -555,7 +650,35 @@ async function verifySameCellRelocation(page, fixture, markPhase) {
     return !app.cityEdit.activeDrag && !app.cityEdit.movePending && !app.renderer.getStats().cityMoveGhost.active && app.canvasToolModes.getSnapshot().active === null;
   });
   await page.keyboard.press("Control+z");
-  await page.waitForFunction(({id, cell}) => window.__webglGeneratorApp.map.settlements.cities[id].cell === cell, {id: result.sourceId, cell: result.before.cell});
+  // 在领域已经写回、图标尚未安装完的真实窗口选择另一行。不能让选择使撤销过期。
+  const clicked = await page.waitForFunction(({id, cell}) => {
+    const app = window.__webglGeneratorApp;
+    if (app.map.settlements.cities[id].cell !== cell || !app.workerAtomicCommitGuard) return false;
+    const rows = document.querySelectorAll('.floating-panel[data-panel-id="city-panel"] tr[data-row-key^="n:"]');
+    for (const row of rows) {
+      const rowId = Number(row.dataset.rowKey.slice(2));
+      if (rowId === app.renderer.selection?.id || rowId === id) continue;
+      const cell = row.querySelector('td[data-column-key="name"]');
+      const text = cell?.querySelector("span") || cell;
+      if (!text?.getClientRects().length) continue;
+      text.click();
+      return {rowId};
+    }
+    return false;
+  }, {id: result.sourceId, cell: result.before.cell}, {timeout: 15000});
+  const {rowId} = await clicked.jsonValue();
+  await clicked.dispose();
+  await page.waitForFunction(() => !window.__webglGeneratorApp.runtimeOperation.getSnapshot().busy);
+  await waitForCitySelectionDraw(page);
+  const afterUndo = await readCityState(page, result.sourceId);
+  assert.equal(afterUndo.city.cell, result.before.cell);
+  assert.equal(afterUndo.city.packCell, result.before.packCell);
+  assert.equal(afterUndo.history.undo, undo);
+  assert.equal(afterUndo.history.redo, 1);
+  assert.equal(await page.evaluate(() => window.__webglGeneratorApp.selectionStore.getSnapshot().selection?.object?.id), rowId);
+  assert.deepEqual((await readCitySelectionDrawState(page)).selectedInstanceIds, [rowId]);
+  assert.deepEqual(await page.locator('.floating-panel[data-panel-id="city-panel"] tr[aria-current="true"]')
+    .evaluateAll(rows => rows.map(row => row.dataset.rowKey)), ["n:" + rowId]);
   return {passed: true, sourceId: result.sourceId, targetId: result.targetId, cityIds: result.cityIds, burgIds: result.burgIds};
 }
 
@@ -630,8 +753,10 @@ async function findCrossBorderCapitalFixture(page) {
 }
 
 async function verifyCrossBorderCapitalRelocation(page, fixture, markPhase) {
+  const undo = await page.evaluate(() => window.__webglGeneratorApp.editHistory.getStats().undo);
   await performCityRelocationDrag(page, fixture.cityId, fixture.target, {markPhase, phasePrefix: "cross"});
   await markPhase?.("cross-committed");
+  assert.equal(await page.evaluate(() => window.__webglGeneratorApp.editHistory.getStats().undo), undo + 1);
   await page.waitForFunction(() => window.__webglGeneratorApp?.renderer?.getStats?.().routeRefreshPending === false);
   await markPhase?.("cross-route-ready");
   const observed = await page.evaluate(({cityId, sourceStateId, targetStateId}) => {
@@ -662,24 +787,41 @@ async function verifyCrossBorderCapitalRelocation(page, fixture, markPhase) {
   await markPhase?.("cross-undo");
   await page.keyboard.press("Control+z");
   await markPhase?.("cross-undo-dispatched");
-  await page.waitForFunction(({id, state}) => window.__webglGeneratorApp.map.settlements.cities[id].state === state, {id: result.cityId, state: result.before.state});
+  await page.waitForFunction(({id, before, undo}) => {
+    const app = window.__webglGeneratorApp;
+    const city = app.map.settlements.cities[id];
+    return city.state === before.state && city.cell === before.cell && city.packCell === before.packCell && city.capital
+      && app.editHistory.getStats().undo === undo && !app.runtimeOperation.getSnapshot().busy;
+  }, {id: result.cityId, before: result.before, undo});
   return {passed: true, cityId: result.cityId, sourceStateId: result.sourceStateId, targetStateId: result.targetStateId, replacementCityId: result.replacementCityId};
 }
 
 async function performCityRelocationDrag(page, cityId, target, {markPhase = null, phasePrefix = "drag"} = {}) {
   await markPhase?.(`${phasePrefix}-select`);
-  const geometry = await page.evaluate(({cityId, target}) => {
+  await page.evaluate(cityId => {
     const app = window.__webglGeneratorApp;
     const city = app.map.settlements.cities[cityId];
     if (!city || city.removed) throw new Error(`找不到拖动城市 #${cityId}`);
     app.selectionStore.setSelection({object: {kind: "city", id: cityId}});
     app.panels.city.updateRelocationContext(app.map, {object: {kind: "city", id: cityId}}, app.editHistory.getStats());
     app.panels.city.setSelectedCityId(cityId);
+  }, cityId);
+  await markPhase?.(`${phasePrefix}-selected`);
+  const moveButton = page.locator('.floating-panel[data-panel-id="city-panel"]:not(.hidden) [data-action-id="CityPanel:move"]');
+  await moveButton.waitFor({state: "visible"});
+  await moveButton.click();
+  await page.waitForFunction(cityId => {
+    const app = window.__webglGeneratorApp;
+    return app.canvasToolModes.getSnapshot().active?.id === "city:move" && app.cityEdit.moveCityId === cityId;
+  }, cityId);
+  await markPhase?.(`${phasePrefix}-active`);
+  const geometry = await page.evaluate(({cityId, target}) => {
+    const app = window.__webglGeneratorApp;
+    const city = app.map.settlements.cities[cityId];
     const rect = app.renderer.canvas.getBoundingClientRect();
     const project = point => app.renderer.worldToScreen(point[0], point[1], rect);
     return {start: project([city.x, city.y]), end: project([target.x, target.y])};
   }, {cityId, target});
-  await markPhase?.(`${phasePrefix}-selected`);
   const startPick = await page.evaluate(({x, y}) => window.__webglGeneratorApp.renderer.pickClientPoint(x, y)?.cityObject?.id ?? null, geometry.start);
   assert.equal(Number(startPick), Number(cityId), `拖动起点 picking 未命中城市 #${cityId}，实际 #${startPick}`);
   const targetPick = await page.evaluate(({x, y}) => {
@@ -689,14 +831,6 @@ async function performCityRelocationDrag(page, cityId, target, {markPhase = null
   assert.equal(Number(targetPick?.gridCell), Number(target.gridCell), `拖动终点 grid picking 偏移：${JSON.stringify(targetPick)}`);
   assert.equal(Number(targetPick?.packCell), Number(target.packCell), `拖动终点 pack picking 偏移：${JSON.stringify(targetPick)}`);
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  const moveButton = page.locator('.floating-panel[data-panel-id="city-panel"]:not(.hidden) [data-action-id="CityPanel:move"]');
-  await moveButton.waitFor({state: "visible"});
-  await moveButton.click();
-  await page.waitForFunction(cityId => {
-    const app = window.__webglGeneratorApp;
-    return app.canvasToolModes.getSnapshot().active?.id === "city:move" && app.cityEdit.moveCityId === cityId;
-  }, cityId);
-  await markPhase?.(`${phasePrefix}-active`);
   await dispatchPointerDown(page, geometry.start);
   await markPhase?.(`${phasePrefix}-pointerdown`);
   await movePointerInAnimationFrames(page, geometry.start, geometry.end, 12);
@@ -707,7 +841,7 @@ async function performCityRelocationDrag(page, cityId, target, {markPhase = null
     await page.waitForFunction(({cityId, target}) => {
       const app = window.__webglGeneratorApp;
       const city = app?.map?.settlements?.cities?.[cityId];
-      return city?.cell === target.gridCell && city?.packCell === target.packCell && app.cityEdit.movePending === false;
+      return city?.cell === target.gridCell && city?.packCell === target.packCell && app.cityEdit.movePending === false && !app.runtimeOperation.getSnapshot().busy;
     }, {cityId, target}, {timeout: 15000});
   } catch (error) {
     const diagnostic = await page.evaluate(({cityId, target}) => {
@@ -764,6 +898,8 @@ async function readCityState(page, cityId) {
   return page.evaluate(id => {
     const app = window.__webglGeneratorApp;
     const city = app.map.settlements.cities[id];
+    const icon = app.renderer.cityIconItemsById.get(String(id));
+    if (!icon || icon.x !== city.x || icon.y !== city.y) throw Error(`城市 #${id} 图标与实际落点不符`);
     return {
       city: {cell: city.cell, packCell: city.packCell, x: city.x, y: city.y},
       gridBurg: app.map.grid.cells.burg[city.cell],

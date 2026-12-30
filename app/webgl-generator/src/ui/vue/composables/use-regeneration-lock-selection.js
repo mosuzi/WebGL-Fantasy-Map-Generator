@@ -111,7 +111,7 @@ export function useRegenerationLockSelection({
     }
   });
   const actionListeners = {
-    "map-select": () => session?.beginMapSelection(panelId, activeKind.value, unref(mapSelectionContext) || {}),
+    "map-select": () => session?.toggleMapSelection(panelId, activeKind.value, unref(mapSelectionContext) || {}),
     lock: () => session?.setMany(references.value, true),
     unlock: () => session?.setMany(references.value, false),
     clear: () => session?.clear()

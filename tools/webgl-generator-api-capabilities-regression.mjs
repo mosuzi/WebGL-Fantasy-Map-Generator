@@ -144,9 +144,10 @@ async function inspectCapabilities(page, {cells, seed, template, expectedConfirm
     if (capabilities.contract?.stableCompatibility !== "same-major") failures.push("capabilities 缺少同主版本兼容策略");
     if (capabilities.contract?.deprecatedRemoval !== "next-major-only") failures.push("capabilities 缺少 deprecated 移除策略");
     if (Object.keys(capabilities.capabilityGroups || {}).length !== 21) failures.push("capabilities 能力组不是 21 个");
-    if (JSON.stringify(capabilities.stabilitySummary) !== JSON.stringify({stable: 317, experimental: 8, deprecated: 1})) failures.push("稳定等级统计不是 317 / 8 / 1");
+    if (JSON.stringify(capabilities.stabilitySummary) !== JSON.stringify({stable: 322, experimental: 8, deprecated: 1})) failures.push("稳定等级统计不是 322 / 8 / 1");
     if (!Object.prototype.hasOwnProperty.call(runtimeStats, "lastEditRefresh")) failures.push("runtimeStats 缺少 lastEditRefresh 字段");
     const coverage = capabilities.methodMetadataCoverage || {};
+    if (coverage.methods !== 331) failures.push("公开方法总数不是 331");
     if (coverage.complete !== true) failures.push("methodMetadataCoverage.complete 不是 true");
     if (coverage.methods !== coverage.documented || coverage.methods !== coverage.metadata || coverage.methods !== coverage.runtime) {
       failures.push(`覆盖数量不一致：methods=${coverage.methods}, documented=${coverage.documented}, metadata=${coverage.metadata}, runtime=${coverage.runtime}`);
@@ -174,7 +175,9 @@ async function inspectCapabilities(page, {cells, seed, template, expectedConfirm
         if (!capabilities.capabilityGroups?.[metadata.capabilityGroup]) failures.push(`${qualifiedName} 能力组未声明：${metadata.capabilityGroup}`);
       }
     }
-    for (const qualifiedName of ["info.mapSummary", "selection.locate", "layers.setVisible", "history.undo", "data.exportMap", "data.importMap", "edit.states.rename"]) {
+    for (const qualifiedName of ["info.mapSummary", "selection.locate", "layers.setVisible",
+      "analysis.resolvePlace", "analysis.measureDistance", "analysis.getDirection",
+      "layers.setMapEdgeFade", "layers.setStateBorderBlend", "history.undo", "data.exportMap", "data.importMap", "edit.states.rename"]) {
       if (getMethodMetadata(capabilities.methodMetadata, qualifiedName)?.stability !== "stable") failures.push(`${qualifiedName} 没有标记 stable`);
     }
     for (const method of capabilities.methods?.debug || []) {
@@ -431,7 +434,7 @@ async function inspectCapabilities(page, {cells, seed, template, expectedConfirm
         cellFailures.push("cells.scan bbox / limit 结果异常");
       }
 
-      unwrap(api.layers.setVisible("gridCells", false), "layers.setVisible.gridCells.off.initial");
+      unwrap(await api.layers.setVisible("gridCells", false), "layers.setVisible.gridCells.off.initial");
       await waitUntil(() => window.__webglGeneratorApp?.renderer?.getStats?.()?.draw?.gridCellsDrawCalls === 0);
       const disabledStats = renderer?.getStats?.() || {};
       const gridLocate = unwrap(api.cells.locate(gridRef, {fit: true, flash: true, openLayer: true}), "cells.locate.grid");
@@ -448,7 +451,7 @@ async function inspectCapabilities(page, {cells, seed, template, expectedConfirm
       if (enabledStats.draw?.glError !== 0) cellFailures.push(`Grid Cells 开启后 WebGL error 非 0：${enabledStats.draw?.glError}`);
       if (!forcedIdVisible) cellFailures.push("cells.locate 没有强制显示目标 Grid Cell ID");
       renderer?.clearGridCellDiagnosticHighlight?.({draw: false});
-      unwrap(api.layers.setVisible("gridCells", false), "layers.setVisible.gridCells.off.final");
+      unwrap(await api.layers.setVisible("gridCells", false), "layers.setVisible.gridCells.off.final");
       await waitUntil(() => window.__webglGeneratorApp?.renderer?.getStats?.()?.draw?.gridCellsDrawCalls === 0);
 
       const createAtCell = [];

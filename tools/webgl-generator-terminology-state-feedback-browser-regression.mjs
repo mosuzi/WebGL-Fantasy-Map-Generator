@@ -51,11 +51,16 @@ try {
   assert.equal(await firstMarkerRow.getAttribute("aria-selected"), "true", "选中行缺少 aria-selected");
   assert.equal(await firstMarkerRow.getAttribute("data-ui-state"), "selected", "选中行缺少共享状态");
   await firstMarkerRow.dblclick();
-  const editingPanel = page.locator('.ui-secondary-action-panel[data-ui-state="editing"]');
-  await editingPanel.waitFor();
-  await editingPanel.getByText("编辑中", {exact: true}).waitFor();
-  await editingPanel.getByRole("button", {name: "关闭二级编辑面板", exact: true}).click();
-  await editingPanel.waitFor({state: "hidden"});
+  const name = markerPanel.locator('[data-inline-label="名称"]');
+  const editing = name.locator(".ui-inline-input");
+  await editing.waitFor();
+  const original = await editing.inputValue();
+  assert.ok(original);
+  await editing.fill("退出标记编辑验收");
+  await editing.press("Escape");
+  await editing.waitFor({state: "hidden"});
+  assert.equal((await name.locator(".ui-inline-trigger").innerText()).trim(), original);
+  assert.ok(await markerPanel.isVisible(), "取消行内编辑不应关掉整个管理面板");
 
   const markerFilter = markerPanel.locator('.ui-filter-input input[type="search"]');
   await markerFilter.fill("__不存在的对象__");
@@ -70,6 +75,7 @@ try {
   await measurementReadout.getByRole("button", {name: "测量对象", exact: true}).waitFor();
   await page.locator("#toggle-measurement").click();
 
+  await page.evaluate(() => {window.__webglGeneratorDebug.enabled = true;window.__webglGeneratorDebug.collapse();});
   await openPanel(page, "open-height-panel", "height-panel");
   const heightPanel = page.locator('.floating-panel[data-panel-id="height-panel"]');
   await heightPanel.getByRole("button", {name: "启用高度编辑", exact: true}).click();
@@ -80,10 +86,12 @@ try {
   await previewBanner.getByRole("button", {name: "退出预览", exact: true}).click();
   await previewBanner.waitFor({state: "hidden"});
   await heightPanel.getByRole("button", {name: "停止高度编辑", exact: true}).click();
+  await page.evaluate(() => {window.__webglGeneratorDebug.enabled = false;});
 
   await page.locator("#open-generation-panel").click();
   await page.getByRole("tab", {name: "简介", exact: true}).click();
   assert.equal(await page.locator('label.file-import-action:has(#import-map-file) span').innerText(), "导入", "地图导入入口文案没有精简为“导入”");
+  const beforeImport = await page.evaluate(() => window.__webglGeneratorApp.map.metadata.checksum);
   await page.locator("#import-map-file").setInputFiles({
     name: "invalid-map.json",
     mimeType: "application/json",
@@ -93,6 +101,10 @@ try {
   await errorStatus.waitFor();
   assert.match(await errorStatus.innerText(), /失败|错误/);
   const errorRecovery = page.locator("#file-operation-clear-error");
+  assert.equal(await page.evaluate(() => window.__webglGeneratorApp.map.metadata.checksum), beforeImport);
+  assert.equal(await errorRecovery.isVisible(), false, "普通模式不应显示诊断操作");
+  assert.equal(await page.locator("#file-operation-error-details").isVisible(), false);
+  await page.evaluate(() => {window.__webglGeneratorDebug.enabled = true;window.__webglGeneratorDebug.collapse();});
   await errorRecovery.waitFor({state: "visible"});
   await errorRecovery.click();
   assert.equal(await page.locator("#file-operation-status").innerText(), "", "错误恢复没有清空反馈");

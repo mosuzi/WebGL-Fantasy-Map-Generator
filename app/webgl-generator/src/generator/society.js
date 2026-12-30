@@ -255,6 +255,67 @@ function buildGridReligions(grid, features, rivers, random, options) {
   };
 }
 
+// 正式重生成先独立选址、扩张。只有完成后才让出显式锁的编号及两层各自的旧归属。
+export function reserveMergedReligionSlots({pack, grid, society}, entries) {
+  const {religions} = society;
+  const reserved = new Set(), usedNames = new Set();
+  for (const {snapshot, related} of entries) {
+    reserved.add(Number(snapshot.i ?? snapshot.id));
+    usedNames.add(snapshot.name);
+    for (const cell of related.packCells) pack.cells.religion[cell] = 0;
+    for (const cell of related.gridCells) grid.cells.religion[cell] = 0;
+  }
+  const first = new Map(), moved = new Map();
+  for (const cell of pack.cells.i) {
+    const id = pack.cells.religion[cell];
+    if (id && !first.has(id)) first.set(id, cell);
+  }
+  const generated = religions.filter(r => r?.i && !r.removed);
+  let next = religions.length;
+  for (const r of generated) {
+    const id = r.i;
+    // 仅剩待归还地块的临时结果不再是一个新宗教。旧档中的空锁对象仍原样并回。
+    if (!first.has(id) && (r.cells || reserved.has(id))) {
+      religions[id] = null;
+      moved.set(id, 0);
+      continue;
+    }
+    if (first.has(id) && pack.cells.religion[r.center] !== id) r.center = first.get(id);
+    r.gridCenter = pack.cells.g[r.center];
+    if (reserved.has(id)) {
+      while (reserved.has(next)) next++;
+      religions[id] = null;
+      religions[next] = r;
+      moved.set(id, next);
+      r.i = r.id = next++;
+    }
+    r.name = uniqueName(r.name, usedNames);
+    r.code = createReligionCode(r.name, r.i);
+  }
+  for (const r of generated) r.parent = moved.get(r.parent) ?? r.parent;
+  for (const owners of [pack.cells.religion, grid.cells.religion]) {
+    for (let i = 0; i < owners.length; i++) owners[i] = moved.get(owners[i]) ?? owners[i];
+  }
+}
+
+export function refreshMergedReligions({pack, grid, society, settlements}, preserved) {
+  const protectedIds = protectedSocialSupportIds(preserved.lockedReligions);
+  const {religions} = society;
+  // 只在临时副本中遍历锁定节点，不能用新树改写其旧父系、子项或统计。
+  rebuildInheritanceTree(religions.map(r => r && protectedIds.has(r.i) ? {...r} : r));
+  summarizeReligionCoverage(pack, religions, {protectedIds});
+  syncReligionsToSettlementsAndPolitics(pack, settlements, preserved, {protectDependents: false});
+  const active = religions.filter(r => r?.i && !r.removed);
+  Object.assign(society.metadata, {
+    religions: active.length,
+    religionNames: active.map(r => r.name),
+    religionTree: summarizeInheritanceTree(religions),
+    religionCenters: active.map(r => r.center),
+    religionPackCells: countPositive(pack.cells.religion),
+    religionGridCells: countPositive(grid.cells.religion)
+  });
+}
+
 function buildPackReligions(grid, pack, society, random, settlements, options) {
   const {cells} = pack;
   const lockContext = prepareReligionLocks(grid, pack, options);
@@ -687,8 +748,9 @@ function mirrorPackReligionToGrid(grid, pack, lockContext = null) {
   return countPositive(values);
 }
 
-function syncReligionsToSettlementsAndPolitics(pack, settlements, options = {}) {
+function syncReligionsToSettlementsAndPolitics(pack, settlements, options = {}, {protectDependents = true} = {}) {
   const protectedStateIds = protectedSocialSupportIds(options.lockedStates);
+  // 生成完成后只保护显式对象，不把国家或省份的锁扩展到下辖城镇。
   const protectedProvinceIds = protectedSocialSupportIds(options.lockedProvinces);
   const protectedCityIds = new Set((options.lockedCities || []).map(city => String(city?.id ?? city?.i)));
   const protectedBurgIds = new Set((options.lockedCities || [])
@@ -697,8 +759,7 @@ function syncReligionsToSettlementsAndPolitics(pack, settlements, options = {}) 
   for (const burg of pack.burgs || []) {
     if (!burg?.i) continue;
     if (protectedBurgIds.has(Number(burg.i))
-      || protectedStateIds.has(Number(burg.state))
-      || protectedProvinceIds.has(Number(burg.province))) continue;
+      || protectDependents && (protectedStateIds.has(Number(burg.state)) || protectedProvinceIds.has(Number(burg.province)))) continue;
     burg.religion = pack.cells.religion[burg.cell] || 0;
   }
   for (const city of settlements?.cities || []) {
@@ -707,8 +768,7 @@ function syncReligionsToSettlementsAndPolitics(pack, settlements, options = {}) 
     const provinceId = Number(pack.cells.province?.[city.packCell] ?? city.province);
     if (protectedCityIds.has(String(city.id ?? city.i))
       || protectedBurgIds.has(Number(city.burgId))
-      || protectedStateIds.has(stateId)
-      || protectedProvinceIds.has(provinceId)) continue;
+      || protectDependents && (protectedStateIds.has(stateId) || protectedProvinceIds.has(provinceId))) continue;
     city.religion = pack.cells.religion[city.packCell] || 0;
   }
   for (const state of pack.states || []) {
@@ -719,7 +779,7 @@ function syncReligionsToSettlementsAndPolitics(pack, settlements, options = {}) 
   for (const province of pack.provinces || []) {
     if (!province?.i
       || protectedProvinceIds.has(Number(province.i))
-      || protectedStateIds.has(Number(province.state))) continue;
+      || protectDependents && protectedStateIds.has(Number(province.state))) continue;
     province.religion = pack.cells.religion[province.center] || 0;
   }
 }
@@ -1185,6 +1245,16 @@ function getTypeCost(distanceFromCoast, type) {
   if (distanceFromCoast === 2) return type === CULTURE_TYPES.naval || type === CULTURE_TYPES.nomadic ? 30 : 0;
   if (distanceFromCoast !== -1) return type === CULTURE_TYPES.naval || type === CULTURE_TYPES.lake ? 100 : 0;
   return 0;
+}
+
+export function refreshSocialCoverage({pack, society}, kind, protectedIds) {
+  if (kind === "religion") {
+    summarizeReligionCoverage(pack, society?.religions || pack.religions, {protectedIds});
+  } else {
+    const cultures = society?.cultures || pack.cultures;
+    resetCultureCoverage(cultures, {protectedIds});
+    summarizeCultureCoverage(pack, cultures, {protectedIds});
+  }
 }
 
 function summarizeCultureCoverage(pack, cultures, lockContext = null) {

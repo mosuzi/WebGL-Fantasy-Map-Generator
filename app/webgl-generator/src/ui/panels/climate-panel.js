@@ -124,6 +124,7 @@ export function createClimatePanel(documentRef, manager, callbacks = {}) {
   }
 
   const record = manager.registerPanel(CLIMATE_PANEL_ID, {
+    historyActions: callbacks.historyActions,
     title: "气候统计",
     left: 536,
     top: 124,

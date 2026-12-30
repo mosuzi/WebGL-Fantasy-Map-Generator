@@ -103,6 +103,13 @@ export default defineConfig(({mode}) => {
     root: "app/webgl-generator",
     envDir: projectRoot,
     base: "./",
+    // 自动注册的样式在 Vue 转换后才出现。让冷启动首轮扫描同时打包，避免刷新两次并使在途模块失效。
+    optimizeDeps: {
+      include: ["element-plus/es", ...[
+        "base", "button", "color-picker-panel", "config-provider", "dropdown", "dropdown-item", "dropdown-menu",
+        "icon", "input", "input-number", "option", "popover", "segmented", "select", "slider", "switch", "tab-pane", "tabs"
+      ].map(component => `element-plus/es/components/${component}/style/css`)]
+    },
     define: {
       __FMG_APP_BUILD_ID__: JSON.stringify(packageJson.version)
     },

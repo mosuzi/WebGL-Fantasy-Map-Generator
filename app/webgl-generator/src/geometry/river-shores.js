@@ -1,3 +1,4 @@
+import {isActiveLake} from "./lake-feature.js";
 export function sharedShore(grid, land, water, target) {
   const ring = grid?.cells?.v?.[land], adjacent = grid?.cells?.v?.[water];
   const site = grid?.points?.[water];
@@ -24,7 +25,7 @@ export function lakeOutletBank(map, river) {
   let best = null;
   for (const n of pack?.cells?.c?.[source] || []) {
     const lake = pack.features?.[pack.cells.f[n]];
-    if (lake?.type !== "lake" || lake.outlet == null || Number(lake.outlet) !== Number(river.id ?? river.i)) continue;
+    if (!isActiveLake(lake) || lake.outlet == null || Number(lake.outlet) !== Number(river.id ?? river.i)) continue;
     const shore = sharedShore(map.grid, pack.cells.g[source], pack.cells.g[n], river.points[0]);
     if (shore && (!best || shore.distance < best.distance)) best = shore;
   }
@@ -43,6 +44,18 @@ export function riverShorePoints(map, river, points = river.points, lakeBank = u
   if (!source && !mouth) return points;
   const adjusted = points.slice();
   if (source) adjusted[0] = source;
-  if (mouth) adjusted[adjusted.length - 1] = mouth.point;
+  if (mouth) {
+    adjusted[adjusted.length - 1] = mouth.point;
+    // An old meander point may already be beyond the new bank. Never turn back through the mouth.
+    if (adjusted.length > 2) straightenOvershoot(adjusted, adjusted.length - 2, -1);
+  }
+  if (source && adjusted.length > 2) straightenOvershoot(adjusted, 1, 1);
   return adjusted;
+}
+
+function straightenOvershoot(points, index, step) {
+  const a = points[index + step], b = points[index], c = points[index - step];
+  const dx = c[0] - a[0], dy = c[1] - a[1];
+  if ((b[0] - c[0]) * dx + (b[1] - c[1]) * dy <= 0) return;
+  points[index] = [a[0] + dx / 2, a[1] + dy / 2, ...b.slice(2)];
 }

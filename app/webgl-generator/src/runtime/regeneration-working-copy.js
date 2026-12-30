@@ -1,10 +1,10 @@
 import {discardInvalidSettlementCellObjects} from "./settlement-cell-index.js";
 import {syncStateProvinceLists} from "../generator/state-provinces.js";
 
-export function normalizeRegenerationWorkingCopy(map) {
+export function normalizeRegenerationWorkingCopy(map, {scoped = false} = {}) {
   if (!map || typeof map !== "object") return map;
   discardInvalidSettlementCellObjects(map);
-  normalizePoliticalMirrors(map);
+  normalizePoliticalMirrors(map, scoped);
   normalizeMarkerMirrors(map);
   normalizeSocialMirrors(map);
   normalizeZoneMirrors(map);
@@ -23,17 +23,20 @@ function normalizeEconomyMirrors(map) {
   }
 }
 
-function normalizePoliticalMirrors(map) {
+function normalizePoliticalMirrors(map, scoped) {
   if (!map?.pack) return;
   map.politics ||= {};
   const states = canonicalRows(map.pack.states, map.politics.states);
   const provinces = canonicalRows(map.pack.provinces, map.politics.provinces);
-  for (const state of states) {
-    if (!state || state.removed) continue;
-    if (!Array.isArray(state.military)) state.military = [];
+  // 局部重建时锁省暂时不可见，此时重建全图列表会删除其他国家对锁省的引用。
+  if (!scoped) {
+    for (const state of states) {
+      if (!state || state.removed) continue;
+      if (!Array.isArray(state.military)) state.military = [];
+    }
+    const lockedStates = new Set((map.regenerationLocks?.entries || []).filter(ref => ref?.kind === "state").map(ref => Number(ref.id)));
+    syncStateProvinceLists(states, provinces, lockedStates);
   }
-  const lockedStates = new Set((map.regenerationLocks?.entries || []).filter(ref => ref?.kind === "state").map(ref => Number(ref.id)));
-  syncStateProvinceLists(states, provinces, lockedStates);
   map.pack.states = map.politics.states = states;
   map.pack.provinces = map.politics.provinces = provinces;
 }
@@ -80,6 +83,7 @@ function normalizeEconomyCenters(map) {
   const locked = new Set((map.regenerationLocks?.entries || []).filter(ref => ref?.kind === "economy-market").map(ref => Number(ref.id)));
   for (const market of markets) {
     if (!market || market.removed) continue;
+    if (market.centerBurgId === 0) continue;
     const current = map.pack.burgs?.[Number(market.centerBurgId)];
     if (current?.i && !current.removed) continue;
     const marketId = Number(market.i ?? market.id);

@@ -1,5 +1,5 @@
 import {createRenderContext, worldToScreenPixel} from "./render-context.js";
-import {smoothWorldPath} from "./geometry.js";
+import {sampleRiverCenterline} from "../geometry/river-centerline.js";
 import {riverShorePoints} from "../geometry/river-shores.js";
 import {riverDeltaBranches} from "../geometry/river-deltas.js";
 import {pushScreenPolyline, pushScreenTriangle} from "./mesh-writer.js";
@@ -33,10 +33,6 @@ const SELECTION_HIGHLIGHT_MODES = Object.freeze({
   [OBJECT_KIND.FEATURE]: "feature translucent cells",
   [OBJECT_KIND.OCEAN_CURRENT]: "ocean current screen-space mesh",
   [OBJECT_KIND.ECONOMY_MARKET]: "economy market translucent cells"
-});
-
-const SELECTION_SMOOTHING = Object.freeze({
-  river: Object.freeze({iterations: 1, factor: 0.18})
 });
 
 const MULTI_HIGHLIGHT_COLOR = Object.freeze([1, 0.46, 0.12, 0.72]);
@@ -244,11 +240,10 @@ function pushSelectionTarget(vertices, context, selection, locateFlash, override
   const fluxFactor = Math.sqrt(Math.max(0, river.flux || 0) / maxFlux);
   const widthPx = (4.2 + fluxFactor * 2.4) * pixelRatio;
   const color = overrideColor || locateFlashColor(selection, locateFlash) || [0.62, 0.88, 1, 1];
-  const points = isSharedCubicCurve(river.visualCurve)
-    ? sampleCentripetalCatmullRom(river.points).points
-    : smoothWorldPath(riverShorePoints(map, river), SELECTION_SMOOTHING.river);
+  const shore = riverShorePoints(map, river);
+  const {points} = sampleRiverCenterline(river, shore);
   pushScreenPolyline(vertices, context, points, color, widthPx);
-  for (const branch of riverDeltaBranches(map, river)) pushScreenPolyline(vertices, context, branch, color, widthPx * 0.7);
+  for (const branch of riverDeltaBranches(map, river, shore)) pushScreenPolyline(vertices, context, branch, color, widthPx * 0.7);
 }
 
 function pushCellFieldSelection(vertices, context, selection, field, fallbackColor, overrideColor) {

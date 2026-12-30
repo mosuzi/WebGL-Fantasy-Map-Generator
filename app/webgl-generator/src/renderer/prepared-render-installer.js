@@ -48,7 +48,6 @@ import {assertPreparedDisplayIntent} from "./prepared-display-intent.js";
 
 const FLOATS_PER_VERTEX = 6;
 const DEFAULT_UPLOAD_SLICE_BYTES = 256 * 1024;
-const PICKING_REBIND_BUDGET_MS = 24;
 const surfaceBaseBufferOwners = new WeakMap();
 const cellVisualCorrectionBufferOwners = new WeakMap();
 
@@ -103,16 +102,14 @@ export async function prepareRendererWorkerInstall(renderer, map, prepared, opti
     reportInstallProfile(options, "render-cache-decode", profileStartedAt);
     profileStartedAt = now();
     if (layers.picking) {
+      // Rebinding can construct river mouths. Account for work already spent decoding before starting it.
+      await gate.checkpoint("picking-start", 0, 1);
       if (options.rebuildPickingFromMap === true) {
-        // 各图层各有切片预算；开始同步拾取构建前先结算累计用时。
-        await gate.checkpoint("picking-start", 0, 1);
         decoded.picking = rebuildObjectPickingIndexFromDto(layers.picking, map, binding);
         await gate.checkpoint("picking-direct", decoded.picking.bucketCount, decoded.picking.bucketCount);
       } else {
-        decoded.picking = await rebindObjectPickingDtoInChunks(layers.picking, map, binding, {
-          ...gate.options("picking"),
-          budgetMs: PICKING_REBIND_BUDGET_MS
-        });
+        decoded.picking = await rebindObjectPickingDtoInChunks(layers.picking, map, binding, gate.options("picking"));
+        await gate.checkpoint("picking-complete", 1, 1);
       }
     }
     reportInstallProfile(options, "picking", profileStartedAt);
@@ -122,6 +119,7 @@ export async function prepareRendererWorkerInstall(renderer, map, prepared, opti
       decoded.overlay = await renderer.prepareOverlayBundleFromDescriptors?.(map, decoded.labels, {
         ...gate.options("overlay"),
         unitPreferences: prepared.presentation?.unitPreferences,
+        retainUnchangedIcons: options.retainUnchangedIcons === true && !options.deferOverlayLayout,
         prewarmStateLabels: options.prewarmStateLabels,
         stateLabelScale: options.resetViewport ? 1 : undefined
       });
@@ -361,6 +359,11 @@ function createPreparedInstallTransaction(renderer, map, prepared, decoded, buff
         assignNested("camera", "offsetY", 0);
       }
       const replacingMap = renderer.map !== map;
+      if (replacingMap) {
+        // 完成首屏时还会重置动态绘制区间。失败时这些引用必须和旧图的资源绑定一起恢复。
+        for (const key of ["tradeFlowPickItems", "tradeFlowVertexCount", "tradeFlowBuildMs", "tradeFlowRenderStats",
+          "selectionDrawRanges", "selectionVertexCount", "objectHighlights", "oceanCurrentHighlights"]) remember(key);
+      }
       assign("map", map);
       assignCellAttributeStore(cellAttributeStore);
       if (decoded.cellVisual) assign("cellVisualMesh", decoded.cellVisual);
@@ -666,9 +669,13 @@ function createPreparedInstallTransaction(renderer, map, prepared, decoded, buff
     return true;
   }
 
-  function assign(key, value) {
+  function remember(key) {
     if (!before.has(key)) before.set(key, renderer[key]);
     if (!assigned.includes(key)) assigned.push(key);
+  }
+
+  function assign(key, value) {
+    remember(key);
     renderer[key] = value;
   }
 
@@ -831,7 +838,22 @@ function createPreparedInstallTransaction(renderer, map, prepared, decoded, buff
       : bundle.fragment;
     before.set("overlay:nodes", [...renderer.overlay.childNodes]);
     assigned.push("overlay:nodes");
-    renderer.overlay.replaceChildren(fragment);
+    if (bundle.retainedIconStart) {
+      // 保持标记和军团的节点、层次与图标解码结果。完整旧子节点序列仍供失败时回滚。
+      if (bundle.retainedLabelSlots) {
+        if (renderer.labelItems !== bundle.retainedLabelSlots) throw renderInstallError("render-overlay-obsolete", "标签已更新");
+        for (const [index, item] of bundle.labelItems.entries()) {
+          const previous = renderer.labelItems[index].node;
+          if (previous !== item.node) previous.replaceWith(item.node);
+        }
+      } else {
+        for (const item of renderer.labelItems) item.node.remove();
+      }
+      renderer.selectionMarker?.remove();
+      renderer.gridCellIdLayer?.remove();
+      renderer.overlay.insertBefore(fragment, bundle.retainedIconStart);
+      renderer.overlay.append(bundle.selectionMarker, bundle.gridCellIdLayer);
+    } else renderer.overlay.replaceChildren(fragment);
     before.set("overlay:cityIconInstances", snapshotCityIconLayer(renderer.cityIconLayer));
     assigned.push("overlay:cityIconInstances");
     for (const [key, value] of [

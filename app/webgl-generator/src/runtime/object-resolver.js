@@ -1,6 +1,6 @@
 import {LABEL_TARGET_KIND, OBJECT_KIND} from "./object-kinds.js";
 import {resolveDiplomacyRelation} from "./diplomacy-relations.js";
-import {goodDisplayName} from "../generator/economy-display-properties.js";
+import {goodDisplayName, tradeFlowPriceSignal, tradeFlowPriceSignalLabel} from "../generator/economy-display-properties.js";
 import {describeRiverRelation} from "../generator/river-network.js";
 import {resolveZoneContext} from "./zone-context.js";
 import {normalizeZoneTypeRecord} from "./zone-types.js";
@@ -194,6 +194,7 @@ export function resolveTradeFlow(map, object, deal = (map?.pack?.deals || []).fi
   const good = map.pack?.goods?.find(item => item?.i === deal.good) || map.pack?.goods?.[deal.good];
   const seller = tradePartyInfo(map, deal.sellerType, deal.seller);
   const buyer = tradePartyInfo(map, deal.buyerType, deal.buyer);
+  const priceSignal = tradeFlowPriceSignal(map, deal);
   const tradeDistance = Number.isFinite(deal.distance) ? Number(deal.distance) : pointDistance(seller.point, buyer.point);
   return {
     ...object,
@@ -210,6 +211,10 @@ export function resolveTradeFlow(map, object, deal = (map?.pack?.deals || []).fi
     units: Number(deal.units || 0),
     basePrice: Number(deal.basePrice ?? deal.price ?? 0),
     price: Number(deal.price || 0),
+    effectivePrice: priceSignal?.effectivePrice ?? null,
+    priceDelta: priceSignal?.priceDelta ?? null,
+    pricePressure: priceSignal?.pricePressure ?? null,
+    priceSignalLabel: priceSignal ? tradeFlowPriceSignalLabel(priceSignal) : null,
     value: roundValue(Number(deal.units || 0) * Number(deal.price || 0)),
     tradeDistance,
     distanceCost: Number(deal.distanceCost || 0),

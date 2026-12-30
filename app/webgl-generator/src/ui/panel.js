@@ -25,7 +25,7 @@ import {buildHoverRowEntries, formatHoverObjectTitle, hoverViewTitle, isNamedHov
 import {updateStartupLoadingStatus} from "./startup-loading.js";
 import {regenerationPanelCopy} from "./regeneration-user-copy.js";
 import {buildShortcutDisplayModel} from "../runtime/keyboard-shortcuts.js";
-import {DEFAULT_MAX_CITY_LABELS} from "../runtime/display-defaults.js";
+import {DEFAULT_LAYER_VISIBILITY, DEFAULT_MAX_CITY_LABELS} from "../runtime/display-defaults.js";
 import {MAP_CELLS_MAX, MAP_CELLS_MIN, normalizeMapCellTarget} from "../generator/map-size.js";
 
 export const CONTROL_PREFERENCES_KEY = "webgl-generator-control-preferences";
@@ -189,18 +189,47 @@ export function bindRuntimePanel(documentRef, handlers) {
     const file = event.detail?.file;
     if (file) handlers.onImportHeightmapImage?.(event.detail);
   });
+  const zoneGroup = documentRef.querySelector('[data-layer-group^="zones,"]');
+  const zoneMembers = layerGroupMembers(zoneGroup);
+
+  function toggleLayers(members, visible) {
+    const layers = {};
+    for (const layer of members) Object.assign(layers, layerVisibilityPreferencePatch(layer, visible));
+    if (members.length === 1 && zoneMembers.includes(members[0])) {
+      // 总开关和分项共用一次完整选择。连续点击时后一次选择包含前面尚未绘制的分项。
+      const children = zoneMembers.slice(1);
+      for (const layer of children) {
+        const control = documentRef.querySelector(`[data-layer="${layer}"]`);
+        layers[layer] ??= control?.getAttribute("aria-pressed") === "true";
+      }
+      layers.zones = children.some(layer => layers[layer]);
+      members = zoneMembers;
+    }
+    // 同一帧的下一次点击也应读到新的选中状态。
+    if (members.length > 1) {
+      for (const layer of members) {
+        const control = documentRef.querySelector(`[data-layer="${layer}"]`);
+        if (control) setLayerControlState(control, layers[layer]);
+      }
+      if (members === zoneMembers) setLayerGroupControlState(zoneGroup, members.map(layer => layers[layer]));
+    }
+    if ((!handlers.onLayerVisible && !handlers.onLayerGroupVisible) || !patchGlobalConfigPreferences({layers})) {
+      updateControlPreferences(documentRef, {layers});
+    }
+    if (members.length > 1 && handlers.onLayerGroupVisible) handlers.onLayerGroupVisible(members, visible, layers);
+    else for (const layer of members) handlers.onLayerVisible?.(layer, layers[layer]);
+  }
+
   for (const control of documentRef.querySelectorAll("[data-layer]")) {
     if (control.tagName === "BUTTON") {
       control.addEventListener("click", () => {
         const visible = control.getAttribute("aria-pressed") !== "true";
         setLayerControlState(control, visible);
-        updateLayerPreference(documentRef, control.dataset.layer, visible);
-        handlers.onLayerVisible?.(control.dataset.layer, visible);
+        toggleLayers([control.dataset.layer], visible);
       });
     } else {
       control.addEventListener("change", () => {
-        updateLayerPreference(documentRef, control.dataset.layer, control.checked);
-        handlers.onLayerVisible?.(control.dataset.layer, control.checked);
+        toggleLayers([control.dataset.layer], control.checked);
       });
     }
   }
@@ -208,11 +237,7 @@ export function bindRuntimePanel(documentRef, handlers) {
     control.addEventListener("click", () => {
       const visible = control.getAttribute("aria-pressed") !== "true";
       const members = layerGroupMembers(control);
-      for (const layer of members) {
-        updateLayerPreference(documentRef, layer, visible);
-      }
-      if (handlers.onLayerGroupVisible) handlers.onLayerGroupVisible(members, visible);
-      else for (const layer of members) handlers.onLayerVisible?.(layer, visible);
+      toggleLayers(members, visible);
       setLayerGroupControlState(control, members.map(() => visible));
     });
   }
@@ -269,17 +294,32 @@ export function readControlPreferences(documentRef) {
 export function setEditingInteractionLock(documentRef, locked, {allowedPanelIds = []} = {}) {
   documentRef.body.classList.toggle("editing-locked", locked);
   for (const control of editLockControls(documentRef)) {
-    control.disabled = locked;
-    control.dataset.editLockDisabled = locked ? "true" : "false";
+    // 固定启动按钮还会被快捷键或菜单用 click() 触发，inert 只拦截真实输入。
+    if (control.matches(".management-panel-actions button")) {
+      if (locked && !control.disabled) {
+        control.disabled = true;
+        control.dataset.editLockDisabled = "true";
+      } else if (!locked && control.dataset.editLockDisabled === "true") {
+        control.disabled = false;
+        delete control.dataset.editLockDisabled;
+      }
+      continue;
+    }
+    if (control.closest(".floating-panel-body")) continue;
+    if (locked && !control.inert) {
+      control.inert = true;
+      control.dataset.editLockDisabled = "true";
+    } else if (!locked && control.dataset.editLockDisabled === "true") {
+      control.inert = false;
+      delete control.dataset.editLockDisabled;
+    }
   }
+  // 保留组件自己的禁用条件。面板体还会在编辑中换行、重建或虚拟滚动。
   for (const panel of documentRef.querySelectorAll(".floating-panel[data-panel-id]")) {
     const allowed = !locked || allowedPanelIds.includes(panel.dataset.panelId);
     panel.classList.toggle("editing-panel-disabled", !allowed);
-    for (const control of panel.querySelectorAll("button, input, select, textarea")) {
-      if (control.closest(".floating-panel-header-actions")) continue;
-      control.disabled = !allowed;
-      control.dataset.editLockDisabled = !allowed ? "true" : "false";
-    }
+    const body = panel.querySelector(":scope > .floating-panel-body");
+    if (body && body.inert !== !allowed) body.inert = !allowed;
   }
 }
 
@@ -440,9 +480,7 @@ function applyControlPreferences(documentRef) {
     if (control.tagName === "BUTTON") setLayerControlState(control, visible);
     else control.checked = Boolean(visible);
   }
-  const visibility = {...preferences.layers};
-  if (!Object.prototype.hasOwnProperty.call(visibility, "gridCells")) visibility.gridCells = false;
-  syncLayerGroupControls(documentRef, visibility);
+  syncLayerGroupControls(documentRef, preferences.layers);
 }
 
 function setLabelLimitControlValue(documentRef, value) {
@@ -522,7 +560,7 @@ function setLayerControlState(control, visible) {
 export function syncLayerGroupControls(documentRef, visibility = {}) {
   for (const control of documentRef.querySelectorAll("[data-layer-group]")) {
     const members = layerGroupMembers(control);
-    setLayerGroupControlState(control, members.map(layer => visibility[layer] !== false));
+    setLayerGroupControlState(control, members.map(layer => typeof visibility[layer] === "boolean" ? visibility[layer] : DEFAULT_LAYER_VISIBILITY[layer] !== false));
   }
 }
 
@@ -920,7 +958,7 @@ function updateMapLegend(documentRef, map, stats) {
   legend.replaceChildren();
 }
 
-function updateMapScaleBar(documentRef, map, stats, unitPreferences) {
+export function updateMapScaleBar(documentRef, map, stats, unitPreferences) {
   const scaleBar = documentRef.getElementById("map-scale-bar");
   const line = scaleBar?.querySelector(".map-scale-line");
   const label = scaleBar?.querySelector(".map-scale-label");

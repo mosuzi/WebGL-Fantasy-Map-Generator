@@ -155,7 +155,7 @@ export function createEditRefreshScheduler({state, documentRef, updateRuntimePan
           ...(sourceEffects?.brushCityIds?.length ? {cityIds: sourceEffects.brushCityIds} : {}),
           provinceIds: sourceEffects?.brushProvinceIds
         };
-        if (politicalLabelsOnly) nextOptions.stateIds = effects.affected.filter(target => target.kind === "state").map(target => Number(target.id));
+        if (politicalLabelsOnly) nextOptions.stateIds = sourceEffects?.brushStateIds ?? effects.affected.filter(target => target.kind === "state").map(target => Number(target.id));
         // 连续落笔可能先于上一笔的标签排版，两笔的变动都须保留。
         const pending = pendingLabelRefresh?.map === map ? pendingLabelRefresh.options : null;
         let options = nextOptions;
@@ -359,7 +359,7 @@ export function createEditRefreshScheduler({state, documentRef, updateRuntimePan
             provinceIds: sourceEffects?.brushProvinceIds,
             politicalOnly: politicalLabelsOnly,
             namesOnly: sourceEffects?.scopedNameLabels === true,
-            stateIds: politicalLabelsOnly ? effects.affected.filter(target => target.kind === "state").map(target => Number(target.id)) : labelRefreshOptions(effects).stateIds
+            stateIds: politicalLabelsOnly ? sourceEffects?.brushStateIds ?? effects.affected.filter(target => target.kind === "state").map(target => Number(target.id)) : labelRefreshOptions(effects).stateIds
           });
         });
       }

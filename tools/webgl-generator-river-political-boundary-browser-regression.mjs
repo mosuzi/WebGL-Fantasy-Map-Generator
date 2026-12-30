@@ -13,10 +13,12 @@ const cellsTarget = Number(process.argv.find(value => value.startsWith("--cells=
 const diagnoseTopology = process.argv.includes("--diagnose-topology");
 const diagnoseDomain = process.argv.includes("--diagnose-domain");
 const diagnosePerformance = process.argv.includes("--diagnose-performance");
+// 在修正人口潜力、沿岸城镇位置和网格共享顶点精度后的 v0.8.10 独立固定。
+// 10k 在小图回退后继承两国、两文化、50% 省份的正式生成设置。
 const expected = new Map([
-  [10_000, {actual: 10_004, topology: {initial: [2670938683, 1140895987], states: [1730797020, 4254544681], provinces: [1730797020, 1466562821], undo: [1730797020, 4254544681], redo: [1730797020, 1466562821], "scoped-provinces": [1730797020, 1403560435]}}],
-  [50_000, {actual: 50_142, topology: {initial: [3210466766, 1560097514], states: [368487075, 311697555], provinces: [368487075, 929352987]}}],
-  [100_000, {actual: 99_846, topology: {initial: [2538270575, 2907504870], states: [3518234334, 2690100839], provinces: [3518234334, 1671331210]}}]
+  [10_000, {actual: 10_004, topology: {initial: [2670938683, 1999466978], states: [164041971, 3754647513], provinces: [164041971, 2493365360], undo: [164041971, 3754647513], redo: [164041971, 2493365360], "scoped-provinces": [164041971, 842442161]}}],
+  [50_000, {actual: 50_142, topology: {initial: [228901022, 2339573647], states: [3439594285, 478654037], provinces: [3439594285, 493065850]}}],
+  [100_000, {actual: 99_846, topology: {initial: [2600221563, 907948097], states: [2674663329, 2607674427], provinces: [2674663329, 2962312941]}}]
 ]).get(cellsTarget);
 assert.ok(expected, "--cells 只允许 10000 / 50000 / 100000");
 assert.ok(existsSync(distDir), `构建产物不存在：${distDir}`);
@@ -54,6 +56,8 @@ try {
   assert.equal(report.initial.stateFragments, 0);
   assert.equal(report.initial.provinceFragments, 0);
   assert.equal(report.initial.unassigned, 0);
+  assert.equal(report.initial.centerMismatches, 0);
+  assert.deepEqual(["initial", ...report.operations.filter(op => op.topology).map(op => op.label)], Object.keys(expected.topology));
   assert.deepEqual([report.initial.stateChecksum, report.initial.provinceChecksum], expected.topology.initial, "初始政治 topology checksum 漂移");
   if (report.fallbackCompatibility) {
     assert.equal(report.fallbackCompatibility.operation.longTasks.length <= 1, true, "fallback-provinces LongTask 数量超过登记上限");

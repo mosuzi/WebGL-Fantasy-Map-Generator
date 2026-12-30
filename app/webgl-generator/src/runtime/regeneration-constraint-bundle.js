@@ -1,3 +1,10 @@
+import {refreshMergedRoutes, reserveMergedCitySlots, reserveMergedRouteSlots} from "../generator/settlements.js";
+import {reserveMergedPoliticalSlots} from "../generator/politics.js";
+import {refreshMergedReligions, reserveMergedReligionSlots} from "../generator/society.js";
+import {refreshDiplomacySummaries, summarizeDiplomacy} from "../generator/diplomacy.js";
+import {lockedDiplomacyChronicle, mergeDiplomacyChronicle} from "../generator/diplomacy-regeneration-locks.js";
+import {updateZoneMetadata} from "../generator/war-consistency.js";
+import {refreshMergedRivers, reserveMergedRiverSlots} from "../generator/rivers.js";
 import {OBJECT_KIND} from "./object-kinds.js";
 import {
   assertLockedRegenerationSnapshots,
@@ -145,6 +152,9 @@ export function captureRegenerationConstraintBundle(map, {domains = null, closur
     ])
   );
 
+  const chronicle = lockedDiplomacyChronicle(map.pack?.states, topLevelSlices.lockedDiplomacyRelations);
+  const diplomacyBefore = map.pack?.diplomacy;
+  const riversBefore = map.rivers;
   const bundle = {
     version: 1,
     selectedDomains: Object.freeze([...requestedDomains]),
@@ -153,6 +163,9 @@ export function captureRegenerationConstraintBundle(map, {domains = null, closur
     ...topLevelSlices,
     snapshots: snapshotFor,
     ids: idsFor,
+    featureEntriesForMerge() {
+      return captures.get(OBJECT_KIND.FEATURE)?.entries || EMPTY_ARRAY;
+    },
     cityEntriesForMerge() {
       return captures.get(OBJECT_KIND.CITY)?.entries || EMPTY_ARRAY;
     },
@@ -179,12 +192,33 @@ export function captureRegenerationConstraintBundle(map, {domains = null, closur
         return {entries: bundle.cityEntriesForMerge(), anchors};
       }
     },
-    restore(targetMap = map) {
-      for (const capture of captures.values()) restoreLockedRegenerationSnapshots(targetMap, capture);
+    restore(targetMap = map, {rebuiltRoutes = false, scope = null, domain = null, domains = [domain]} = {}) {
+      const rebuiltPolitics = domains.find(name => name === "states" || name === "provinces");
+      const reconcile = rebuiltRoutes && (bundle.lockedRoutes.length || bundle.lockedCities.length);
+      if (rebuiltRoutes && !scope && (bundle.lockedCities.length || domains.includes("cities"))) {
+        const anchors = domains.includes("cities") ? bundle.worldMerge.settlementSlots().anchors : null;
+        reserveMergedCitySlots(targetMap, bundle.cityEntriesForMerge(), anchors);
+      }
+      if (reconcile && bundle.lockedRoutes.length) reserveMergedRouteSlots(targetMap, bundle.lockedRoutes);
+      if (rebuiltPolitics && !scope) reserveMergedPoliticalSlots(targetMap, rebuiltPolitics,
+        captures.get(OBJECT_KIND.STATE)?.entries || EMPTY_ARRAY, captures.get(OBJECT_KIND.PROVINCE)?.entries || EMPTY_ARRAY);
+      const rebuiltRivers = targetMap.rivers !== riversBefore && targetMap.rivers?.rivers && bundle.lockedRivers.length;
+      if (rebuiltRivers) reserveMergedRiverSlots(targetMap, captures.get(OBJECT_KIND.RIVER).entries);
+      const rebuiltReligions = domains.includes("religions") && bundle.lockedReligions.length;
+      if (rebuiltReligions) reserveMergedReligionSlots(targetMap, captures.get(OBJECT_KIND.RELIGION).entries);
+      for (const capture of captures.values()) restoreLockedRegenerationSnapshots(targetMap, capture, rebuiltPolitics);
+      if (rebuiltRivers) refreshMergedRivers(targetMap);
+      if (rebuiltReligions) refreshMergedReligions(targetMap, bundle);
+      if (bundle.lockedDiplomacyRelations.length && targetMap.pack?.diplomacy !== diplomacyBefore) {
+        refreshMergedDiplomacy(targetMap, bundle, chronicle);
+      }
+      if (reconcile) refreshMergedRoutes(targetMap, bundle, scope);
       return targetMap;
     },
-    hide(targetMap = map) {
-      for (const capture of captures.values()) hideLockedRegenerationSnapshots(targetMap, capture);
+    hide(targetMap = map, {except = []} = {}) {
+      for (const capture of captures.values()) {
+        if (!except.includes(capture.kind)) hideLockedRegenerationSnapshots(targetMap, capture);
+      }
       return targetMap;
     },
     isDomainFullyLocked(domain) {
@@ -212,8 +246,30 @@ export function captureRegenerationConstraintBundle(map, {domains = null, closur
   return deepFreeze(bundle, frozen);
 }
 
-export function createRegenerationPostMergeSession(map, options = {closure: ["world"]}) {
-  const preserved = captureRegenerationConstraintBundle(map, options);
+function refreshMergedDiplomacy({pack, politics, diplomacy, military, zones}, bundle, previous) {
+  // 锁定国家对带回的战区、战役和战线不在中间结果的计数内。
+  updateZoneMetadata(zones?.metadata, zones?.zones, pack.cells);
+  for (const army of new Set([pack.military, military])) {
+    if (!army?.metadata) continue;
+    army.metadata.fronts = army.fronts?.length || 0;
+    army.metadata.campaigns = army.campaigns?.length || 0;
+  }
+  const protectedIds = new Set(bundle.lockedStates.map(state => Number(state.i ?? state.id)));
+  const chronicle = mergeDiplomacyChronicle(pack.states, bundle.lockedDiplomacyRelations, previous);
+  for (const states of new Set([pack.states, politics?.states])) {
+    if (!states) continue;
+    if (states[0]) states[0].diplomacy = chronicle;
+    refreshDiplomacySummaries(states, protectedIds);
+  }
+  for (const system of new Set([pack.diplomacy, diplomacy])) {
+    if (!system) continue;
+    system.chronicle = chronicle;
+    Object.assign(system.metadata ||= {}, summarizeDiplomacy(pack.states, system.metadata?.buildMs));
+  }
+}
+
+export function createRegenerationPostMergeSession(map, options = {closure: ["world"]}, preserved = captureRegenerationConstraintBundle(map, options)) {
+  const routesBefore = map.settlements?.routes;
   const restoreLockStore = hideRegenerationLocks(map);
   preserved.hide(map);
   const generation = captureRegenerationConstraintBundle(map, options);
@@ -221,8 +277,8 @@ export function createRegenerationPostMergeSession(map, options = {closure: ["wo
   return {
     preserved,
     generation,
-    commit(phase = "after") {
-      preserved.restore(map);
+    commit(phase = "after", domains) {
+      preserved.restore(map, {domains, rebuiltRoutes: Boolean(map.settlements?.routes && map.settlements.routes !== routesBefore)});
       preserved.assertDomain(map, "world", phase);
       return map;
     },

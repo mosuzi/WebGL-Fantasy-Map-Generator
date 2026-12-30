@@ -2,7 +2,7 @@
   <div :class="className" @keydown.enter="applyOnEnter" @compositionstart="composing = true" @compositionend="composing = false">
     <label>
       <span>{{ label }}</span>
-      <ElInputNumber v-model="value" v-bind="numberAttrs" controls-position="right" aria-keyshortcuts="Enter" title="按回车或离开输入框确认数值" @update:model-value="onValueUpdate" @blur="applyOnBlur" />
+      <ElInputNumber v-model="value" v-bind="numberAttrs" :aria-label="label" controls-position="right" aria-keyshortcuts="Enter" title="按回车或离开输入框确认数值" @update:model-value="onValueUpdate" @blur="applyOnBlur" />
     </label>
   </div>
 </template>

@@ -1,5 +1,6 @@
 import {createApp} from "vue";
 import {pinia} from "../vue/pinia.js";
+import {installPanelLocale} from "../vue/panel-locale.js";
 
 const lazyVuePanelEntries = new Set();
 const LAZY_PANEL_ERROR_MESSAGE_LIMIT = 240;
@@ -135,7 +136,9 @@ export function createLazyVuePanel(documentRef, root, loadComponent, props, mess
     root.textContent = "";
     root.dataset.lazyPanelLoading = "pending";
     scheduleLoadingMessage();
-    appPromise = loadComponentModule().then(module => {
+    appPromise = loadComponentModule().then(async module => {
+      // Keep module evaluation and simultaneous first mounts out of the same layout task.
+      if (view.scheduler?.yield) await view.scheduler.yield();
       if (disposed) return null;
       if (app) return app;
       clearLoadingTimer();
@@ -143,6 +146,7 @@ export function createLazyVuePanel(documentRef, root, loadComponent, props, mess
       root.textContent = "";
       app = createVueApp(module.default || module, props);
       app.use(pinia);
+      app.use(installPanelLocale);
       app.mount(root);
       return app;
     }).catch(error => {

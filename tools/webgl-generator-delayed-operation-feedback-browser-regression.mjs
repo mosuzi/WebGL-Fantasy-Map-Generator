@@ -218,8 +218,8 @@ async function verifyPanelChunkRecovery(browser, port) {
   const recovery = page.locator('.floating-panel[data-panel-id="state-panel"] .lazy-panel-recovery[data-error-kind="module-fetch"]');
   await recovery.waitFor({state: "visible"});
   const text = await recovery.innerText();
-  assert.match(text, /页面版本可能已经更新/);
-  assert.match(text, /先保存尚未保存的地图/);
+  assert.match(text, /暂时无法打开此面板。/);
+  assert.match(text, /页面可能已经更新。请先保存当前地图，确认保存成功后刷新页面，再打开面板。/);
   const buttons = await recovery.locator("button").allTextContents();
   assert.deepEqual(buttons, ["刷新页面"]);
   const longTasks = await collectTask350LongTaskWindow(page, "feedback-chunk-failure");

@@ -3,6 +3,8 @@ import {planProvinceDeletion, writeProvinceDeletion} from "./province-deletion.j
 import {packCellsByGrid} from "./grid-pack-index.js";
 import {createChineseNameGenerator} from "../generator/names.js";
 import {provinceFormForState} from "../generator/province-naming.js";
+import {routeAdministrativePriority} from "../generator/settlements.js";
+import {stableHash} from "../generator/random.js";
 import {newObjectAffected, objectAffected, systemAffected} from "./edit-command-effects.js";
 
 const PROVINCE_CELL_SURFACE_EFFECTS = Object.freeze({
@@ -139,6 +141,11 @@ export function createAddProvinceAtCellCommand(gridCell, {label = "新增省份"
     domain: "province",
     effects: {
       ...PROVINCE_COLLECTION_EFFECTS,
+      cellAttributePatch: true,
+      // 道路只原地更新端点角色，河道和道路几何不变。撤销会替换城市对象，需重新绑定点拾取。
+      pointsOnlyPicking: true,
+      deferLabels: "after-paint",
+      derived: [...PROVINCE_COLLECTION_EFFECTS.derived, "point-layers", "labels"],
       affected: newObjectAffected("province")
     },
     apply(context) {
@@ -146,7 +153,12 @@ export function createAddProvinceAtCellCommand(gridCell, {label = "新增省份"
       if (!inspection.valid) throw new Error(inspection.summary);
       snapshot ??= captureProvinceCollectionSnapshot(context.map);
       try {
-        result = addProvinceAtGridCell(context.map, targetGridCell);
+        const {stateId} = inspection.details;
+        const cells = initialProvinceCells(context.map, targetGridCell, stateId);
+        result = addProvinceAtGridCell(context.map, targetGridCell, cells, snapshot);
+        // 新增、撤销及重做覆盖同一组格。先补齐新省的色板，再按实际领土刷新边界。
+        this.effects.changedGridCells = cells;
+        this.effects.politicalPaletteEntries = {stateId, provinceId: result.provinceId, gridCell: targetGridCell};
         faultInjector?.({stage: "after-create", result, map: context.map});
       } catch (error) {
         restoreProvinceCollectionSnapshot(context.map, snapshot);
@@ -158,6 +170,8 @@ export function createAddProvinceAtCellCommand(gridCell, {label = "新增省份"
       if (!snapshot) throw new Error("缺少可撤销的省份新增快照");
       restoreProvinceCollectionSnapshot(context.map, snapshot);
     },
+    getReplicaRows: () => snapshot.rows,
+    getReplicaFields: () => snapshot.fields,
     isNoop(context) {
       inspection = inspectProvinceCreation(context.map, targetGridCell);
       return !inspection.valid;
@@ -239,7 +253,7 @@ export function applyProvinceBrushPreview(map, changes, originalPackProvinces) {
   applyProvinceChanges(map, normalizeChanges(changes), "after", originalPackProvinces);
 }
 
-function addProvinceAtGridCell(map, gridCell) {
+function addProvinceAtGridCell(map, gridCell, cells, snapshot) {
   const packCell = choosePackCellForGridCell(map, gridCell);
   if (!Number.isInteger(packCell)) throw new Error("无法在当前 cell 创建省份");
   const stateId = normalizeStateId(map?.grid?.cells?.state?.[gridCell] || map?.pack?.cells?.state?.[packCell]);
@@ -281,16 +295,21 @@ function addProvinceAtGridCell(map, gridCell) {
   };
   writeProvince(map, provinceId, province);
   attachProvinceToState(map, stateId, provinceId);
-  const changes = initialProvinceCells(map, gridCell, stateId).map(cell => ({
+  const changes = cells.map(cell => ({
     gridCell: cell,
     before: normalizeProvinceId(map?.grid?.cells?.province?.[cell]),
     after: provinceId
   }));
-  applyProvinceChanges(map, changes, "after");
-  repairProvinceDerivatives(map, changes);
+  const previous = new Map();
+  const affected = captureProvinceSnapshot(map, changes).provinces.map(item => item.provinceId).filter(Boolean);
+  applyProvinceChanges(map, changes, "after", previous);
+  repairProvinceDerivatives(map, changes, previous, affected);
   syncBurgProvincesForChanges(map, changes);
-  markProvinceCapitalCity(map, provinceId, packCell, gridCell);
-  refreshStateProvinceLists(map);
+  if (map.pack.provinces && map.pack.provinces !== map.politics.provinces) {
+    restoreProvinces(map, snapshotProvinces(map, affected), map.pack.provinces);
+  }
+  snapshot.rows = {"grid.cells.province": cells, "pack.cells.province": [...previous.keys()]};
+  syncNewProvinceSeats(map, province, snapshot);
   refreshPoliticsMetadata(map);
   delete map.__provinceEditorPackCellsByGrid;
   return {provinceId, stateId, cells: changes.length};
@@ -544,6 +563,14 @@ function restoreProvinces(map, snapshots = [], provinces = map?.politics?.provin
 
 function captureProvinceCollectionSnapshot(map) {
   return {
+    fields: ["politics.provinces", "politics.states", "politics.metadata", "pack.provinces", "pack.states",
+      "pack.politicsMetadata", "settlements.metadata", "summary.politics", "summary.checksum", "metadata.checksum"],
+    routes: [],
+    packMetadata: clonePlain(map.pack?.politicsMetadata),
+    settlementMetadata: clonePlain(map.settlements?.metadata),
+    summaryPolitics: clonePlain(map.summary?.politics),
+    checksum: map.metadata?.checksum,
+    summaryChecksum: map.summary?.checksum,
     provinces: clonePlain(map?.politics?.provinces || []),
     packProvinces: map?.pack?.provinces === map?.politics?.provinces ? null : clonePlain(map?.pack?.provinces || []),
     states: clonePlain(map?.politics?.states || []),
@@ -558,6 +585,18 @@ function captureProvinceCollectionSnapshot(map) {
 
 function restoreProvinceCollectionSnapshot(map, snapshot) {
   if (!map || !snapshot) return;
+  for (const {section, index, roles} of snapshot.routes) {
+    const route = map[section].routes[index];
+    for (const key of ["fromProvincial", "toProvincial", "administrativePriority"]) {
+      if (Object.hasOwn(roles, key)) route[key] = roles[key];
+      else delete route[key];
+    }
+  }
+  if (snapshot.packMetadata) map.pack.politicsMetadata = clonePlain(snapshot.packMetadata);
+  if (snapshot.settlementMetadata) map.settlements.metadata = clonePlain(snapshot.settlementMetadata);
+  if (snapshot.summaryPolitics) map.summary.politics = clonePlain(snapshot.summaryPolitics);
+  if (snapshot.summaryChecksum !== undefined) map.summary.checksum = snapshot.summaryChecksum;
+  if (snapshot.checksum !== undefined) map.metadata.checksum = snapshot.checksum;
   if (map.politics) {
     map.politics.provinces = clonePlain(snapshot.provinces);
     map.politics.states = clonePlain(snapshot.states);
@@ -627,19 +666,6 @@ function attachProvinceToState(map, stateId, provinceId) {
 }
 
 
-function refreshStateProvinceLists(map) {
-  const provinces = map?.politics?.provinces || map?.pack?.provinces || [];
-  for (const states of [map?.politics?.states, map?.pack?.states]) {
-    for (const state of states || []) {
-      if (!state) continue;
-      state.provinces = provinces
-        .filter(province => province && !province.removed && normalizeStateId(province.state) === normalizeStateId(state.i ?? state.id))
-        .map(province => province.i ?? province.id);
-    }
-  }
-}
-
-
 function syncBurgProvincesForChanges(map, changes) {
   const changedPackCells = new Set(uniquePackCellsForChanges(map, changes));
   for (const burg of map?.pack?.burgs || []) {
@@ -648,15 +674,59 @@ function syncBurgProvincesForChanges(map, changes) {
   }
 }
 
-function markProvinceCapitalCity(map, provinceId, packCell, gridCell) {
-  const city = (map?.settlements?.cities || []).find(item => item && (item.packCell === packCell || item.cell === gridCell));
-  if (!city) return;
-  city.province = provinceId;
-  city.provincial = true;
-  const province = getProvince(map, provinceId);
-  if (province) province.burg = city.burgId || province.burg || 0;
-  const burg = map?.pack?.burgs?.[city.burgId];
-  if (burg) burg.province = provinceId;
+function syncNewProvinceSeats(map, province, snapshot) {
+  const {pack, settlements, politics} = map;
+  const cities = settlements.cities.filter(c => c && !c.removed && pack.burgs[c.burgId] && !pack.burgs[c.burgId].removed);
+  const moved = cities.filter(c => c.province === province.i);
+  const transferred = new Set(moved.map(c => c.burgId));
+  const roleChanges = new Set();
+  const update = (city, seat) => {
+    const burg = pack.burgs[city.burgId];
+    if (Boolean(city.provincial) === seat && Boolean(burg.provincial) === seat) return;
+    city.provincial = seat;
+    burg.provincial = typeof burg.provincial === "number" ? Number(seat) : seat;
+    roleChanges.add(city.id);
+  };
+  // 保留玩家指定的中心。中心无城时不把邻格的旧省会直接设为新省会。
+  const eligible = moved.filter(c => c.state === province.state);
+  const seat = eligible.find(c => c.burgId === province.burg) || eligible.find(c => c.packCell === province.center)
+    || eligible.find(c => c.cell === province.gridCenter);
+  province.burg = seat?.burgId || 0;
+  if (seat) setProvinceCenter(map, province, seat.packCell);
+  for (const city of moved) update(city, city === seat);
+  for (const owner of politics.provinces) {
+    if (!owner || owner.removed || owner === province || !transferred.has(owner.burg)) continue;
+    const id = owner.i ?? owner.id;
+    // 旧省只在省会已被转出时按修复后的中心接替。没有可用城市则清空指针。
+    const next = cities.find(c => c.province === id && c.state === owner.state && c.packCell === owner.center);
+    owner.burg = next?.burgId || 0;
+    if (pack.provinces?.[id]) pack.provinces[id].burg = owner.burg;
+    if (next) update(next, true);
+  }
+  snapshot.rows["settlements.cities"] = [...new Set([...moved.map(c => c.id), ...roleChanges])];
+  snapshot.rows["pack.burgs"] = snapshot.rows["settlements.cities"].map(id => settlements.cities[id].burgId);
+  // 两套道路可能共享对象。先采集所有前像，再更新实际改变的端点。
+  const changes = [];
+  for (const section of ["settlements", "pack"]) {
+    for (const [index, route] of (map[section].routes || []).entries()) {
+      if (!route || route.removed || !roleChanges.has(route.from) && !roleChanges.has(route.to)) continue;
+      const roles = {};
+      for (const key of ["fromProvincial", "toProvincial", "administrativePriority"]) {
+        if (Object.hasOwn(route, key)) roles[key] = route[key];
+      }
+      changes.push({section, index, roles});
+      (snapshot.rows[section + ".routes"] ??= []).push(index);
+    }
+  }
+  snapshot.routes = changes;
+  for (const {section, index} of changes) {
+    const route = map[section].routes[index];
+    const from = settlements.cities[route.from], to = settlements.cities[route.to];
+    route.fromProvincial = Boolean(from?.provincial);
+    route.toProvincial = Boolean(to?.provincial);
+    route.administrativePriority = routeAdministrativePriority(from, to, route.fromProvincial, route.toProvincial);
+  }
+  if (settlements.metadata) settlements.metadata.provincialCapitals = cities.filter(c => c.provincial).length;
 }
 
 function refreshPoliticsMetadata(map) {
@@ -665,6 +735,17 @@ function refreshPoliticsMetadata(map) {
   const provinces = map?.politics?.provinces || [];
   metadata.provinces = provinces.filter(item => item && !item.removed && normalizeProvinceId(item.i ?? item.id) > 0).length;
   metadata.provinceNames = provinces.filter(item => item && !item.removed && normalizeProvinceId(item.i ?? item.id) > 0).map(item => item.fullName || item.name);
+  if (map.pack?.politicsMetadata) {
+    map.pack.politicsMetadata.provinces = metadata.provinces;
+    if (Array.isArray(map.pack.politicsMetadata.provinceNames)) map.pack.politicsMetadata.provinceNames = [...metadata.provinceNames];
+  }
+  if (!map.summary?.politics) return;
+  map.summary.politics.provinceCount = metadata.provinces;
+  const {checksum, ...payload} = map.summary;
+  if (checksum !== undefined) {
+    map.summary.checksum = stableHash(JSON.stringify(payload));
+    if (map.metadata?.checksum !== undefined) map.metadata.checksum = map.summary.checksum;
+  }
 }
 
 function getProvince(map, provinceId) {
@@ -713,8 +794,8 @@ function roundValue(value, digits = 1) {
 }
 
 function clonePlain(value) {
-  if (value === null || value === undefined) return value;
-  return JSON.parse(JSON.stringify(value));
+  // 省份数组自身还带有生成统计，JSON 往返会丢失这些字段和旧档的类型。
+  return structuredClone(value);
 }
 
 function cloneArrayLike(value) {

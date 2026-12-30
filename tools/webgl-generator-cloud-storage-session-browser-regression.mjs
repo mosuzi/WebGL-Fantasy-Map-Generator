@@ -166,7 +166,8 @@ async function selectProvider(page, label) {
 async function assertProviderConnected(page, label) {
   await selectProvider(page, label);
   await page.locator('.cloud-storage-connection[data-cloud-state="connected"]').waitFor();
-  await page.getByText("已连接；短期令牌保留在当前标签页", {exact: true}).waitFor();
+  await page.locator('[data-cloud-state="connected"]').getByText("已连接当前标签页", {exact: true}).waitFor();
+  await page.getByText("刷新页面会自动恢复连接。关闭标签页或授权到期后需重新连接。", {exact: true}).waitFor();
 }
 
 function readSessionState(page) {

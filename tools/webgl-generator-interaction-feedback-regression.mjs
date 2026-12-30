@@ -35,6 +35,7 @@ const expectedFeedbackSemantics = Object.freeze({
   ROUTE_DRAW: ["one-shot", "crosshair"],
   ROUTE_EDIT_WAYPOINT: ["pick", "cell"],
   RIVER_ADD: ["one-shot", "crosshair"],
+  RIVER_EDIT_WAYPOINT: ["pick", "crosshair"],
   LAKE_EXCAVATE: ["one-shot", "crosshair"],
   FEATURE_PATCH_SELECT: ["pick", "cell"],
   FEATURE_TOPOLOGY_SELECT: ["persistent", "cell"],
@@ -43,13 +44,13 @@ const expectedFeedbackSemantics = Object.freeze({
   REGENERATION_LOCK_SELECT: ["persistent", "cell"]
 });
 
-assert.equal(modeKeys.length, 29, "画布模式分母必须保持 29 项");
+assert.equal(modeKeys.length, 30, "含河道控制点的画布模式必须保持 30 项");
 assert.deepEqual(feedbackRows.map(row => row.key).sort(), modeKeys, "画布模式提示字典与运行时模式键双向差集必须为零");
 assert.ok(feedbackRows.every(row => row.name && row.nextAction && row.category && row.cursor), "每项提示必须包含模式名、下一步、类别和光标");
 assert.deepEqual(
   Object.fromEntries(feedbackRows.map(row => [row.key, [row.category, row.cursor]])),
   expectedFeedbackSemantics,
-  "29 个模式必须逐项符合持续、两阶段一次性、创建、移动与拾取的原始语义"
+  "30 个模式必须逐项符合持续、两阶段一次性、创建、移动与拾取的原始语义"
 );
 assert.match(feedbackRows.find(row => row.key === "ROUTE_DRAW")?.nextAction || "", /起点和终点.*退出/, "路线绘制必须表达两阶段一次性语义");
 assert.match(feedbackRows.find(row => row.key === "FEATURE_TOPOLOGY_SELECT")?.nextAction || "", /持续选区/, "feature 拓扑选择必须表达持续模式语义");
@@ -59,7 +60,7 @@ assert.equal(feedbackRows.filter(row => row.category === "brush").length, 8, "�
 assert.equal(feedbackRows.filter(row => row.category === "persistent").length, 3, "非笔刷持续模式必须保持三项");
 assert.equal(feedbackRows.filter(row => row.category === "one-shot").length, 12, "单次创建 / 删除模式必须保持十二项");
 assert.equal(feedbackRows.filter(row => row.category === "move").length, 2, "移动模式必须保持两项");
-assert.equal(feedbackRows.filter(row => row.category === "pick").length, 4, "拾取模式必须保持四项");
+assert.equal(feedbackRows.filter(row => row.category === "pick").length, 5, "含河道控制点的拾取模式必须保持五项");
 assert.ok(feedbackRows.filter(row => row.category === "brush").every(row => row.cursor === "none"), "连续笔刷必须让 brush overlay 接管光标");
 assert.equal(feedbackRows.find(row => row.key === "MEASUREMENT_DRAW")?.cursor, "crosshair", "测量模式必须使用 crosshair");
 assert.ok(feedbackRows.filter(row => row.category !== "brush").every(row => !["", "auto", "default", "none"].includes(row.cursor)), "非笔刷模式不得回落默认光标");

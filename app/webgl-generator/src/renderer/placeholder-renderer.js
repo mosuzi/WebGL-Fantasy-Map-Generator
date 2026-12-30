@@ -1,13 +1,14 @@
+import {isActiveLake} from "../geometry/lake-feature.js";
 import {GLACIER_BIOME, TERRAIN_CLASSES, TERRAIN_ID} from "./terrain-classes.js";
+import {gridCellForLabel} from "../geometry/grid-point.js";
 import {buildObjectPickingIndex, CITY_PICK_RADIUS_CSS_PX, pickCity, pickGridCell, pickMarker, pickMilitary, pickPoliticalObject, pickRiver, pickRiverControlPoint, pickRoute, rebuildRoutesInPickingIndex, refreshNonRoutePickingIndexPreservingRoutes, refreshRiversInPickingIndex, refreshRoutesInPickingIndex, relocateCityInPickingIndex} from "./picking.js";
-import {goodDisplayName} from "../generator/economy-display-properties.js";
+import {goodDisplayName, tradeFlowPriceSignal, tradeFlowPriceSignalLabel} from "../generator/economy-display-properties.js";
 import {manualLabelPlacement} from "./manual-label-path.js";
-import {isSharedCubicCurve, sampleCentripetalCatmullRom} from "../geometry/cubic-path.js";
 import {routeCurveTolerance, routeVisualPath, ROUTE_VISUAL_MAX_OFFSET} from "../geometry/route-visual-path.js";
 import {sampleRiverCenterline} from "../geometry/river-centerline.js";
 import {invalidateRouteRiverPaths} from "../geometry/route-river-path.js";
 import {invalidateSeaRouteWater, setSeaRouteShoreSurface} from "../geometry/sea-route-water.js";
-import {bindVertexBuffer, createProgram} from "./gl-utils.js";
+import {bindVertexBuffer, createProgram, drawStableBlend} from "./gl-utils.js";
 import {createRenderContext, worldToNdcPoint, worldToScreenPixel} from "./render-context.js";
 import {colorForCell, colorForHeight, isLandCell, unassignedLandColor} from "./color-modes.js";
 import {ANCIENT_COLOR_PROJECTION_GLSL, ancientDisplayColor, ancientDisplayHex, isAncientTheme} from "./ancient-colors.js";
@@ -80,6 +81,7 @@ import {
   PROVINCE_COLLISION_OPACITY,
   automaticPoliticalLabelOrder,
   placeHomelandLabel,
+  provinceLabelSites,
   resolvePoliticalLabelPlacement,
   restorePoliticalLabelPlacementSnapshot
 } from "./political-label-layout.js";
@@ -103,7 +105,7 @@ import {
   cityIconScaleVisibility,
   createCityIconWebglLayer
 } from "./city-icon-layer.js";
-import {resizeCanvasToDisplaySize} from "./canvas-display-size.js";
+import {resizeCanvasToDisplaySize, visibleLocateArea} from "./canvas-display-size.js";
 import {createStateBorderHazeCompositor} from "./state-border-haze-compositor.js";
 import {createCellMetricLayer} from "./cell-metric-layer.js";
 import {
@@ -190,7 +192,7 @@ import {
   riverWorldWidth,
   withProjectedLineAlpha
 } from "./line-width-projection.js";
-import {createRiverBankBudget, riverGridSpacing} from "./river-banks.js";
+import {createRiverBankBudget, prepareRiverBankGeometry, riverGridSpacing} from "./river-banks.js";
 import {lakeOutletBank, riverShorePoints} from "../geometry/river-shores.js";
 import {riverDeltaBranches} from "../geometry/river-deltas.js";
 
@@ -442,6 +444,7 @@ function initializeWebGlBorderHaze(renderer) {
 
 function initializeWebGlBindingsAndBuffers(renderer) {
   const gl = renderer.gl;
+  renderer.multisampled = gl.getParameter?.(gl.SAMPLES) > 1;
   renderer.locations = {
     position: gl.getAttribLocation(renderer.program, "a_position"), color: gl.getAttribLocation(renderer.program, "a_color"),
     scale: gl.getUniformLocation(renderer.program, "u_scale"), offset: gl.getUniformLocation(renderer.program, "u_offset"),
@@ -589,7 +592,7 @@ export class PlaceholderMapRenderer {
     this.canvasSize = resizeCanvasToDisplaySize(canvas, this.overlay, this.stage).size;
     this.gl = canvas.getContext("webgl2", {
       alpha: false,
-      antialias: false,
+      antialias: true,
       depth: true,
       powerPreference: "high-performance",
       stencil: false
@@ -1288,10 +1291,14 @@ export class PlaceholderMapRenderer {
     this.resizeCityMovePreviewCanvas();
     if (!result.changed) return false;
     if (this.workerRenderInstallSuspended > 0) this.workerRenderInstallViewportChanged = true;
+    this.viewportCommitVersion++;
     this.markViewportBuffersDirty();
     if (draw) {
-      this.draw();
+      // 画布尺寸变动时路河顶点仍可按世界坐标投影。先对齐标签，沿用缩放结束时的分帧重建。
+      if (this.map && !this.workerRenderInstallSuspended && (this.selection || this.objectHighlights?.length)) this.updateSelectionBuffer();
+      this.draw({updateDynamicBuffers: false, checkGlError: false});
       this.onViewChange();
+      if (this.map && !this.viewportPointerInteractionKind) this.scheduleViewportCommit({delayMs: 80});
     }
     return true;
   }
@@ -1308,6 +1315,7 @@ export class PlaceholderMapRenderer {
 
   loadMap(map, binding = null) {
     const profile = createRendererLoadProfile();
+    this.cancelCityIconAnimation();
     this.cancelScheduledRouteBufferRefresh();
     this.map = map;
     this.resetPoliticalBrushWorker();
@@ -1341,6 +1349,7 @@ export class PlaceholderMapRenderer {
     const pointLayer = profile.stage("point-vertices", "构建点图层顶点", () => buildPointLayer(map));
     const pointVertices = pointLayer.vertices;
     this.surfaceVertices = vertices;
+    this.surfaceCompactGeometry = new Float32Array();
     this.cellVisualCorrectionGeometry = surfaceBundle.cellVisualCorrection;
     this.editedCellEdges = null;
     this.editedHardShore = null;
@@ -1441,6 +1450,7 @@ export class PlaceholderMapRenderer {
   }
 
   async loadMapAsync(map, {onStage = () => {}, onStageEnd = () => {}, yieldToBrowser = () => Promise.resolve(), binding = null} = {}) {
+    this.cancelCityIconAnimation();
     this.cancelScheduledRouteBufferRefresh();
     const profile = createRendererLoadProfile();
     const stage = async (id, label, task) => {
@@ -1490,6 +1500,7 @@ export class PlaceholderMapRenderer {
     const pointLayer = await stage("point-vertices", "构建点图层顶点", () => buildPointLayer(map));
     const pointVertices = pointLayer.vertices;
     this.surfaceVertices = vertices;
+    this.surfaceCompactGeometry = new Float32Array();
     this.cellVisualCorrectionGeometry = surfaceBundle.cellVisualCorrection;
     this.editedCellEdges = null;
     this.editedHardShore = null;
@@ -1605,6 +1616,7 @@ export class PlaceholderMapRenderer {
     signal = null,
     isCurrent = null
   } = {}) {
+    this.cancelCityIconAnimation();
     this.cancelScheduledRouteBufferRefresh();
     const profile = createRendererLoadProfile();
     const stage = async (id, label, task) => {
@@ -1729,6 +1741,7 @@ export class PlaceholderMapRenderer {
     const pointLayers = new Set(["cities", "population", "markers", "resources", "military"]);
     const directLayers = new Set(["iceFields", "routes", "rivers", "labels", "stateLabels", "provinceLabels", "zoneLabels", "measurements", "scaleBar", "mapBadge", ...pointLayers]);
     for (const [layer, visible] of requested) {
+      if (!directLayers.has(layer) && this.layerVisibility[layer] === visible) continue;
       if (!directLayers.has(layer)) return false;
       if (pointLayers.has(layer) && (!Array.isArray(this.pointDrawRanges) || !Number.isInteger(this.pointBufferVertexCount) || this.pointBufferVertexCount < 0)) return false;
       if (visible && layer === "routes" && this.dynamicBuffersDirty.routes) return false;
@@ -2121,6 +2134,7 @@ export class PlaceholderMapRenderer {
       const vertices = surfaceBundle.base;
       const surfaceOwner = createRendererSurfaceResourceOwner(this, this.map, surfaceBundle, surfaceBinding);
       this.surfaceVertices = vertices;
+      this.surfaceCompactGeometry = new Float32Array();
       this.cellVisualCorrectionGeometry = surfaceBundle.cellVisualCorrection;
       this.editedCellEdges = null;
       this.editedHardShore = null;
@@ -3110,7 +3124,7 @@ export class PlaceholderMapRenderer {
         const ids = new Set(cityIds);
         let offset = cityRange.first;
         for (const city of map.settlements.cities) {
-          if (!city) continue;
+          if (!city || city.removed) continue;
           if (ids.has(city.id)) {
             const vertex = [];
             appendCityPoint(vertex, context, city);
@@ -3313,7 +3327,7 @@ export class PlaceholderMapRenderer {
     const ordinaryBoxes = renderedLabels.filter(item => item.targetKind !== LABEL_TARGET_KIND.STATE && item.targetKind !== LABEL_TARGET_KIND.PROVINCE).map(item => item.box);
     const cityLabelBoxes = renderedLabels.filter(item => item.targetKind === LABEL_TARGET_KIND.CITY).slice(-MAX_OVERLAY_COLLISION_BOXES).map(item => item.box);
     const cityStartedAt = performance.now();
-    const cityIconBoxes = this.updateCityIcons(rect, politicalBoxes);
+    const cityIconBoxes = this.updateCityIcons(rect, politicalBoxes, cityLabelBoxes);
     const cityIconsMs = roundMs(performance.now() - cityStartedAt);
     const markerStartedAt = performance.now();
     this.updateMarkerIcons(rect, [...ordinaryBoxes, ...politicalBoxes, ...cityIconBoxes], cityIconBoxes);
@@ -3728,9 +3742,11 @@ export class PlaceholderMapRenderer {
         this.workerRenderInstallPendingDraw = false;
         if (draw && (pendingDraw || deferredCount)) {
           const startedAt = performance.now();
+          // 路线高亮还会提交一次正式绘制，在那一帧读取错误，避免这里同步等 GPU 两次。
+          const checkGlError = !this.routeRefreshTimer;
           this.draw(deferred.mapEdgeFadeOnly
-            ? {updateDynamicBuffers: false, updateOverlay: false, drawDirtyDynamicBuffers: false}
-            : {updateDynamicBuffers: false});
+            ? {updateDynamicBuffers: false, updateOverlay: false, drawDirtyDynamicBuffers: false, checkGlError}
+            : {updateDynamicBuffers: false, checkGlError});
           if (deferred.mapEdgeFadeOnly) {
             this.lastBoundaryRefreshTimings = {
               draw: Math.round((performance.now() - startedAt) * 10) / 10
@@ -3779,7 +3795,7 @@ export class PlaceholderMapRenderer {
         if (this.dynamicBuffersDirty.selection) this.updateSelectionBuffer();
         if (!preserveRoutes && this.dynamicBuffersDirty.routes && this.layerVisibility.routes) this.scheduleRouteBufferRefresh();
         this.workerRenderInstallPendingDraw = false;
-        if (draw && (pendingDraw || deferredCount)) this.draw({updateDynamicBuffers: false});
+        if (draw && (pendingDraw || deferredCount)) this.draw({updateDynamicBuffers: false, checkGlError: !this.routeRefreshTimer});
       }
       if (deferredCount) this.onViewChange({phase: "worker-render-context"});
       if (this.workerRenderInstallEnsureGridDiagnostics) {
@@ -3867,7 +3883,7 @@ export class PlaceholderMapRenderer {
     });
   }
 
-  draw({updateDynamicBuffers = true, updateOverlay = true, drawDirtyDynamicBuffers = true, drawCityIcons = true, viewportPreview = false, checkGlError = !viewportPreview, trackPerformance = true} = {}) {
+  draw({updateDynamicBuffers = true, updateOverlay = true, drawDirtyDynamicBuffers = true, drawCityIcons = true, viewportPreview = false, checkGlError = !viewportPreview, trackPerformance = true, lineLayers = this} = {}) {
     this.listHoverOutline?.update();
     if (this.webGlContextLost || this.webGlContextResourceState !== "ready") return;
     if (this.retainedResourcePublishSuspended > 0) {
@@ -3895,9 +3911,9 @@ export class PlaceholderMapRenderer {
       }
       this.lastSurfaceResourceOwnerError = null;
     this.bindSeaRouteShore();
-    if (updateDynamicBuffers && this.dynamicBuffersDirty.routes && this.layerVisibility.routes) this.updateRouteBuffer();
+    if (lineLayers === this && updateDynamicBuffers && this.dynamicBuffersDirty.routes && this.layerVisibility.routes) this.updateRouteBuffer();
     if (updateDynamicBuffers && this.dynamicBuffersDirty.tradeFlows && this.layerVisibility.tradeFlows) this.updateTradeFlowBuffer();
-    if (updateDynamicBuffers && this.dynamicBuffersDirty.rivers && this.layerVisibility.rivers) this.updateRiverBuffer();
+    if (lineLayers === this && updateDynamicBuffers && this.dynamicBuffersDirty.rivers && this.layerVisibility.rivers) this.updateRiverBuffer();
     const surfaceAreas = usesCellIdentitySurface(this);
     if (this.selectionUsesSurfaceAreas !== surfaceAreas) {
       this.selectionUsesSurfaceAreas = surfaceAreas;
@@ -3990,7 +4006,7 @@ export class PlaceholderMapRenderer {
       bindVertexBuffer(gl, this.locations);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.drawArrays(gl.TRIANGLES, 0, this.heightCellSelectionVertexCount);
+      drawStableBlend(gl, this.multisampled, () => gl.drawArrays(gl.TRIANGLES, 0, this.heightCellSelectionVertexCount));
       gl.disable(gl.BLEND);
     }
     if (this.heightTransformPreviewVertexCount > 0) {
@@ -4000,7 +4016,7 @@ export class PlaceholderMapRenderer {
       bindVertexBuffer(gl, this.locations);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.drawArrays(gl.TRIANGLES, 0, this.heightTransformPreviewVertexCount);
+      drawStableBlend(gl, this.multisampled, () => gl.drawArrays(gl.TRIANGLES, 0, this.heightTransformPreviewVertexCount));
       gl.disable(gl.BLEND);
     }
     if (this.politicalMeshDebugVertexCount > 0) {
@@ -4033,27 +4049,27 @@ export class PlaceholderMapRenderer {
     gl.drawArrays(gl.TRIANGLES, 0, this.shoreLineVertexCount);
     if (this.shoreLineVertexCount > 0 && visibleLineVertexCount === 0) layerOrder.push("lines");
     gl.disable(gl.BLEND);
-    const riverPreviewTransform = viewportBufferTransform(this.riverBufferCamera, this.camera);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.riverBuffer);
+    const riverPreviewTransform = viewportBufferTransform(lineLayers.riverBufferCamera, this.camera);
+    gl.bindBuffer(gl.ARRAY_BUFFER, lineLayers.riverBuffer);
     gl.uniform1f(this.locations.scale, riverPreviewTransform.scale);
     gl.uniform2f(this.locations.offset, riverPreviewTransform.offsetX, riverPreviewTransform.offsetY);
     bindVertexBuffer(gl, this.locations);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    if (this.layerVisibility.rivers) {
-      drawLandMaskedTriangles(gl, {first: 0, count: this.riverVertexCount});
-      if (this.riverVertexCount > 0) layerOrder.push("rivers");
+    if (this.layerVisibility.rivers && lineLayers.riverVertexCount > 0) {
+      drawStableBlend(gl, this.multisampled, () => drawLandMaskedTriangles(gl, {first: 0, count: lineLayers.riverVertexCount}));
+      layerOrder.push("rivers");
     }
     gl.disable(gl.BLEND);
-    if (this.layerVisibility.routes && this.routeVertexCount > 0) {
-      const routePreviewTransform = viewportBufferTransform(this.routeBufferCamera, this.camera);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.routeBuffer);
+    if (this.layerVisibility.routes && lineLayers.routeVertexCount > 0) {
+      const routePreviewTransform = viewportBufferTransform(lineLayers.routeBufferCamera, this.camera);
+      gl.bindBuffer(gl.ARRAY_BUFFER, lineLayers.routeBuffer);
       gl.uniform1f(this.locations.scale, routePreviewTransform.scale);
       gl.uniform2f(this.locations.offset, routePreviewTransform.offsetX, routePreviewTransform.offsetY);
       bindVertexBuffer(gl, this.locations);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      drawRouteMeshBatches(gl, this.routeDrawRanges);
+      drawStableBlend(gl, this.multisampled, () => drawRouteMeshBatches(gl, lineLayers.routeDrawRanges));
       gl.disable(gl.BLEND);
       layerOrder.push("routes");
     }
@@ -4397,10 +4413,18 @@ export class PlaceholderMapRenderer {
       }
     };
     const cityPickRadiusWorld = this.pickThresholdWorld(CITY_PICK_RADIUS_CSS_PX);
-    let cityObject = labelHit?.kind === OBJECT_KIND.CITY ? labelHit : null;
-    if (!cityObject && (this.layerVisibility.cities || this.layerVisibility.population)) {
+    let cityObject = null;
+    if (this.layerVisibility.cities || this.layerVisibility.population) {
       cityObject = pickCity(this.map, this.objectPickingIndex, world.x, world.y, cityPickRadiusWorld, cityPickOptions);
     }
+    // 岸边城镇的图标可跨越湖面，近景还可能压到相邻城名。只在实际图标范围内提高优先级。
+    const icon = cityObject && this.layerVisibility.cities ? this.cityIconItemsById.get(String(cityObject.id)) : null;
+    const iconBox = icon && this.overlayInteractionSuspended && (icon.visible || icon.buffered)
+      ? cityIconBoxForItem(icon, this.worldToScreen(icon.x, icon.y, rect), cityIconScale(this.camera.scale, icon))
+      : icon?.box;
+    const iconHit = iconBox && clientX - rect.left >= iconBox.left && clientX - rect.left <= iconBox.right
+      && clientY - rect.top >= iconBox.top && clientY - rect.top <= iconBox.bottom;
+    if (labelHit?.kind === OBJECT_KIND.CITY && !iconHit && cityObject?.id !== labelHit.id) cityObject = labelHit;
     if (cycleCities && cityObject?.overlapCandidateIds?.length > 1) {
       const key = `${result.gridCell}:${cityObject.overlapCandidateIds.join(",")}`;
       const index = this.cityPickCycle.key === key
@@ -4426,7 +4450,8 @@ export class PlaceholderMapRenderer {
     const lake = hasGridCell ? pickLakeObject(this.map, result) : null;
     const politicalObject = hasGridCell ? pickPoliticalObject(this.map, result, this.colorMode) : null;
     const riverOrRoute = route?.riverNavigation ? route : river || route;
-    const object = militaryIcon || markerIcon || labelHit || diplomacyRelation || tradeFlow || lake || cityObject || marker || military || riverControlPoint || riverOrRoute || politicalObject;
+    const labelObject = labelHit?.kind === OBJECT_KIND.CITY ? cityObject : labelHit;
+    const object = militaryIcon || markerIcon || labelObject || diplomacyRelation || tradeFlow || (iconHit && cityObject) || lake || cityObject || marker || military || riverControlPoint || riverOrRoute || politicalObject;
     this.lastObjectCandidateCount = (labelHit ? 1 : 0) + (cityObject?.candidateCount || 0) + (marker?.candidateCount || 0) + (military?.candidateCount || 0) + (highlightedConnector?.candidateCount || tradeFlow?.candidateCount || 0) + (route?.candidateCount || 0) + (river?.candidateCount || 0) + (riverControlPoint ? 1 : 0) + (lake ? 1 : 0) + (politicalObject ? 1 : 0);
     const gridPackCellCount = Number.isInteger(result.gridCell)
       ? Number(this.gridCellDiagnostics.packCounts?.[result.gridCell] || 0)
@@ -4444,7 +4469,49 @@ export class PlaceholderMapRenderer {
   }
 
   bindSeaRouteShore() {
-    setSeaRouteShoreSurface(this.map, this.shoreVisualPaths, this.landCorrectionVertices, this.shorePathEnds?.landCorrections);
+    setSeaRouteShoreSurface(this.map, this.shoreVisualPaths, this.landCorrectionVertices, this.shorePathEnds?.landCorrections,
+      this.waterCorrectionVertices, this.shorePathEnds?.waterCorrections);
+  }
+
+  // 用导出尺寸分片准备线层。临时缓冲只供这一次绘制使用，原视口不失效。
+  async preparePngLines(camera, dimensions) {
+    const {canvas, gl, map, layerVisibility, visualTheme} = this;
+    const size = {width: dimensions?.width || canvas.width, height: dimensions?.height || canvas.height,
+      clientWidth: canvas.clientWidth, clientHeight: canvas.clientHeight};
+    const binding = currentRendererRenderCacheBinding(this);
+    const current = () => !this.webGlContextLost && this.map === map && isCurrentRendererRenderCacheBinding(this, binding);
+    const yieldToBrowser = async () => {
+      await defaultRendererYield();
+      if (!current()) throw new Error("地图已变化，请重新导出图片。");
+    };
+    this.bindSeaRouteShore();
+    const route = layerVisibility.routes
+      ? await buildRouteMeshVerticesAsync(map, camera, size, this.selection, this.objectHighlights, {yieldToBrowser}, visualTheme)
+      : null;
+    const river = layerVisibility.rivers ? await buildRiverMeshVerticesAsync(map, camera, size, {yieldToBrowser}) : null;
+    await yieldToBrowser();
+    const buffers = [];
+    const dispose = () => buffers.splice(0).forEach(buffer => gl.deleteBuffer(buffer));
+    const upload = (layer, fallback) => {
+      if (!layer) return fallback;
+      const buffer = gl.createBuffer();
+      if (!buffer) throw new Error("无法绘制导出图片，请减小图片尺寸。");
+      buffers.push(buffer);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, layer.vertices, gl.STREAM_DRAW);
+      return buffer;
+    };
+    try {
+      return {
+        routeBuffer: upload(route, this.routeBuffer), riverBuffer: upload(river, this.riverBuffer),
+        routeBufferCamera: camera, riverBufferCamera: camera, routeDrawRanges: route?.drawRanges,
+        routeVertexCount: (route?.vertices.length || 0) / 6, riverVertexCount: (river?.vertices.length || 0) / 6,
+        dispose
+      };
+    } catch (error) {
+      dispose();
+      throw error;
+    }
   }
 
   updateRouteBuffer(binding = null) {
@@ -4826,7 +4893,8 @@ export class PlaceholderMapRenderer {
       element.style.display = "none";
       return false;
     }
-    const screen = this.worldToScreen(this.cityMovePreview.target.x, this.cityMovePreview.target.y, this.canvas.getBoundingClientRect());
+    const {cssWidth: width, cssHeight: height} = this.canvasSize;
+    const screen = this.worldToScreen(this.cityMovePreview.target.x, this.cityMovePreview.target.y, {width, height});
     const ready = this.cityMovePreview.phase === "ready";
     element.style.width = ready ? "36px" : "18px";
     element.style.height = ready ? "36px" : "18px";
@@ -4972,8 +5040,9 @@ export class PlaceholderMapRenderer {
   }
 
   beginViewportPointerInteraction(interaction = null) {
-    if (interaction?.kind !== "pan") return;
-    this.viewportPointerInteractionKind = "pan";
+    if (interaction?.kind !== "pan" && interaction?.kind !== "city-move") return;
+    if (interaction.kind === "city-move" && (!this.overlayInteractionSuspended || this.viewportPointerInteractionKind)) return;
+    this.viewportPointerInteractionKind = interaction.kind;
     if (this.workerRenderInstallSuspended > 0) {
       this.workerRenderInstallViewportChanged = true;
       this.viewportCommitVersion += 1;
@@ -4992,7 +5061,7 @@ export class PlaceholderMapRenderer {
   }
 
   endViewportPointerInteraction(interaction = null) {
-    if (interaction?.kind !== "pan" || this.viewportPointerInteractionKind !== "pan") return;
+    if (!interaction?.kind || interaction.kind !== this.viewportPointerInteractionKind) return;
     this.viewportPointerInteractionKind = null;
     if (this.workerRenderInstallSuspended > 0) {
       this.workerRenderInstallViewportChanged = true;
@@ -5028,15 +5097,16 @@ export class PlaceholderMapRenderer {
   suspendOverlayForInteraction() {
     if (this.overlayInteractionSuspended) return;
     this.overlayInteractionSuspended = true;
-    this.stage?.classList.add("map-stage--interaction-transform");
-    this.overlay?.classList.add("map-overlay--interaction-transform");
+    // 通用 class 选择器会让整棵标签树失效，仅变换两个容器自身。
+    this.overlay?.setAttribute("data-viewport-preview", "");
+    this.measurementSvg?.setAttribute("data-viewport-preview", "");
   }
 
   resumeOverlayAfterInteraction() {
     if (!this.overlayInteractionSuspended) return;
     this.overlayInteractionSuspended = false;
-    this.stage?.classList.remove("map-stage--interaction-transform");
-    this.overlay?.classList.remove("map-overlay--interaction-transform");
+    this.overlay?.removeAttribute("data-viewport-preview");
+    this.measurementSvg?.removeAttribute("data-viewport-preview");
     this.overlay?.style.removeProperty("transform");
     this.measurementSvg?.style.removeProperty("transform");
     this.stage?.style.removeProperty("--map-interaction-inverse-scale");
@@ -5142,9 +5212,21 @@ export class PlaceholderMapRenderer {
   async rebuildViewportDynamicBuffersAsync(shouldContinue) {
     if (!this.map) return false;
     if (!shouldContinue()) return false;
+    const view = this.canvas.ownerDocument?.defaultView || globalThis;
+    const clock = view.performance || performance;
+    let frameStart = clock.now();
+    const yieldToBrowser = async () => {
+      // 连续的 scheduler.yield 可能在同一个显示帧内全部恢复。给浏览器机会先呈现已平移的画面。
+      if (clock.now() - frameStart >= 10 && view.document?.visibilityState === "visible"
+        && typeof view.requestAnimationFrame === "function" && typeof view.scheduler?.yield === "function") {
+        await new Promise(resolve => view.requestAnimationFrame(resolve));
+        frameStart = clock.now();
+      }
+      await this.yieldViewportCommitFrame();
+    };
     if (this.dynamicBuffersDirty.routes && this.layerVisibility.routes) {
       const routesReady = await this.updateRouteBufferAsync({
-        yieldToBrowser: () => this.yieldViewportCommitFrame(),
+        yieldToBrowser,
         sliceMs: ROUTE_BUILD_SLICE_MS,
         shouldContinue
       });
@@ -5154,7 +5236,7 @@ export class PlaceholderMapRenderer {
     if (!shouldContinue()) return false;
     if (this.dynamicBuffersDirty.rivers && this.layerVisibility.rivers) {
       const riversReady = await this.updateRiverBufferAsync({
-        yieldToBrowser: () => this.yieldViewportCommitFrame(),
+        yieldToBrowser,
         sliceMs: RIVER_BUILD_SLICE_MS,
         shouldContinue
       });
@@ -5171,6 +5253,11 @@ export class PlaceholderMapRenderer {
 
   async yieldViewportCommitFrame() {
     const view = this.canvas.ownerDocument?.defaultView || globalThis;
+    // 顶点构建切片只需交还主线程，不必让每个 5ms 切片独占一个显示帧。
+    if (typeof view.scheduler?.yield === "function") {
+      await view.scheduler.yield();
+      return;
+    }
     if (typeof view.requestAnimationFrame === "function") {
       await new Promise(resolve => view.requestAnimationFrame(() => resolve()));
       return;
@@ -5198,15 +5285,17 @@ export class PlaceholderMapRenderer {
     const ndcWidth = (boundsWidth / this.map.metadata.graphWidth) * 2;
     const ndcHeight = (boundsHeight / this.map.metadata.graphHeight) * 2;
     const available = 2 * (1 - padding);
-    const nextScale = clamp(Math.min(available / ndcWidth, available / ndcHeight), minScale, maxScale);
+    const area = visibleLocateArea(this.canvas);
+    const fit = isPointObjectKind(object.kind) ? {width: 1, height: 1} : area;
+    const nextScale = clamp(available * Math.min(fit.width / ndcWidth, fit.height / ndcHeight), minScale, maxScale);
     const focus = object.kind === OBJECT_KIND.ZONE ? selectionPoint(this.map, object) : null;
     const centerX = focus?.x ?? (bounds.minX + bounds.maxX) / 2;
     const centerY = focus?.y ?? (bounds.minY + bounds.maxY) / 2;
     const [ndcX, ndcY] = worldToNdcPoint(createRenderContext(this.map), [centerX, centerY]);
 
     this.camera.scale = nextScale;
-    this.camera.offsetX = -ndcX * nextScale;
-    this.camera.offsetY = -ndcY * nextScale;
+    this.camera.offsetX = area.offsetX - ndcX * nextScale;
+    this.camera.offsetY = area.offsetY - ndcY * nextScale;
     this.locateStatus = `${object.kind} #${object.id}`;
     this.startLocateFlash(object, {deferAnimation: true});
     this.setSelection(object, {draw: false});
@@ -5228,14 +5317,15 @@ export class PlaceholderMapRenderer {
     const ndcWidth = (boundsWidth / this.map.metadata.graphWidth) * 2;
     const ndcHeight = (boundsHeight / this.map.metadata.graphHeight) * 2;
     const available = 2 * (1 - padding);
-    const nextScale = clamp(Math.min(available / ndcWidth, available / ndcHeight), minScale, maxScale);
+    const area = visibleLocateArea(this.canvas);
+    const nextScale = clamp(available * Math.min(area.width / ndcWidth, area.height / ndcHeight), minScale, maxScale);
     const centerX = (Number(bounds.minX) + Number(bounds.maxX)) / 2;
     const centerY = (Number(bounds.minY) + Number(bounds.maxY)) / 2;
     const [ndcX, ndcY] = worldToNdcPoint(createRenderContext(this.map), [centerX, centerY]);
 
     this.camera.scale = nextScale;
-    this.camera.offsetX = -ndcX * nextScale;
-    this.camera.offsetY = -ndcY * nextScale;
+    this.camera.offsetX = area.offsetX - ndcX * nextScale;
+    this.camera.offsetY = area.offsetY - ndcY * nextScale;
     this.locateStatus = options.status || "bounds";
     this.drawViewportPreview();
     return true;
@@ -5281,7 +5371,7 @@ export class PlaceholderMapRenderer {
   }
 
   async prepareOverlayBundleFromDescriptors(map, descriptors, {
-    signal = null, isCurrent = null, yieldToMain = defaultRendererYield, budgetMs = 6,
+    signal = null, isCurrent = null, yieldToMain = defaultRendererYield, budgetMs = 6, retainUnchangedIcons = false,
     onProgress = null, unitPreferences = null, prewarmStateLabels = false, stateLabelScale = this.camera.scale
   } = {}) {
     if (!this.overlay) return emptyPreparedOverlayBundle();
@@ -5289,13 +5379,31 @@ export class PlaceholderMapRenderer {
     const frozenUnitPreferences = normalizeUnitPreferences(unitPreferences || this.unitPreferences);
     const documentRef = this.overlay.ownerDocument || document;
     const fragment = documentRef.createDocumentFragment();
+    const markerSources = getMarkerIconItems(map);
+    const militarySources = getMilitaryIconItems(map, frozenUnitPreferences);
+    const retainedIconStart = retainUnchangedIcons && this.map === map
+      && reusableIconNodes(this.overlay, markerSources, this.markerIconItems)
+      && reusableIconNodes(this.overlay, militarySources, this.militaryIconItems)
+      && (this.markerIconItems[0]?.node || this.militaryIconItems[0]?.node);
+    // 只在旧节点仍按描述顺序连续排列时原位替换。带自定义顺序的覆盖层可以回退整批安装。
+    const retainedLabelSlots = retainedIconStart && this.labelItems.length === descriptors?.length
+      && this.labelItems.every(({node}, i, items) => node.parentNode === this.overlay
+        && node.nextSibling === (items[i + 1]?.node || retainedIconStart)) && this.labelItems;
     const labels = [];
     for (let index = 0; index < (descriptors || []).length; index++) {
       const item = descriptors[index];
+      const manualPath = map.labels?.layout?.overrides?.[item.layout.key]?.path;
+      const previous = retainedLabelSlots?.[index];
+      if (previous && !manualPath && reusableRelocationLabel(previous, item)) {
+        // 地图引用、排字与碰撞信息始终来自新结果，复用节点不改变提交前的可见状态。
+        const {node, contentNode, glyphNodes, box, visible, buffered} = previous;
+        labels.push({...item, manualPath, node, contentNode, glyphNodes, box, visible, buffered, politicalCandidateIndex: null});
+        await gate.checkpoint("labels", index + 1, descriptors.length);
+        continue;
+      }
       const node = documentRef.createElement("span");
       node.className = semanticLabelClassName(item.targetKind, item.city);
       markDynamicCanvasTextNode(node, item.styleType);
-      const manualPath = map.labels?.layout?.overrides?.[item.layout.key]?.path;
       const {contentNode, glyphNodes} = appendLabelNodeText(node, item, documentRef, item.styleType, manualPath);
       node.dataset.labelTargetKind = item.targetKind;
       node.dataset.labelTargetId = String(item.targetId);
@@ -5312,11 +5420,6 @@ export class PlaceholderMapRenderer {
       applyResolvedLabelStyle(node, item.resolvedStyle);
       fragment.append(node);
       const label = {...item, manualPath, node, contentNode, glyphNodes, box: null, visible: false, buffered: false, politicalCandidateIndex: null};
-      if (prewarmStateLabels && label.targetKind === LABEL_TARGET_KIND.STATE && !manualPath && !label.layout.locked) {
-        // 先准备与障碍物无关的国土内排字，正式帧再计算当前碰撞和可见性。
-        const rect = {width: this.canvasSize.cssWidth, height: this.canvasSize.cssHeight};
-        layoutStateInHomeland(this, label, {x: 0, y: 0}, rect, [], [], 0, map, stateLabelScale);
-      }
       labels.push(label);
       await gate.checkpoint("labels", index + 1, descriptors.length);
     }
@@ -5339,10 +5442,18 @@ export class PlaceholderMapRenderer {
       selected: false
     }));
     await gate.checkpoint("city-icons", cityIconItems.length, cityIconItems.length);
+    bindHomelandSeats(labels, cityIconItems);
+    if (prewarmStateLabels) {
+      const rect = {width: this.canvasSize.cssWidth, height: this.canvasSize.cssHeight};
+      for (const [index, label] of labels.entries()) {
+        if (label.targetKind !== LABEL_TARGET_KIND.STATE || label.manualPath || label.layout.locked) continue;
+        layoutStateInHomeland(this, label, {x: 0, y: 0}, rect, [], [], 0, map, stateLabelScale);
+        await gate.checkpoint("state-labels", index + 1, labels.length);
+      }
+    }
 
-    const markerIconItems = [];
-    const markerSources = getMarkerIconItems(map);
-    for (let index = 0; index < markerSources.length; index++) {
+    const markerIconItems = retainedIconStart ? this.markerIconItems : [];
+    for (let index = 0; !retainedIconStart && index < markerSources.length; index++) {
       const item = markerSources[index];
       const node = documentRef.createElement("span");
       node.className = markerIconClassName(item);
@@ -5360,9 +5471,10 @@ export class PlaceholderMapRenderer {
       await gate.checkpoint("marker-icons", index + 1, markerSources.length);
     }
 
-    const militaryIconItems = [];
-    const militarySources = getMilitaryIconItems(map, frozenUnitPreferences);
-    for (let index = 0; index < militarySources.length; index++) {
+    // 军团来源包含本次投影的国家信息。只复用已验证过的图标节点，保留最新的记录。
+    const militaryIconItems = retainedIconStart
+      ? militarySources.map((item, index) => ({...this.militaryIconItems[index], ...item})) : [];
+    for (let index = 0; !retainedIconStart && index < militarySources.length; index++) {
       const item = militarySources[index];
       const node = documentRef.createElement("span");
       node.className = militaryIconClassName(item);
@@ -5401,6 +5513,8 @@ export class PlaceholderMapRenderer {
     gate.assertCurrent();
     return {
       fragment,
+      retainedIconStart,
+      retainedLabelSlots,
       labelItems: labels,
       cityIconItems,
       markerIconItems,
@@ -5530,7 +5644,7 @@ export class PlaceholderMapRenderer {
     const cityLabelWidths = !refreshCities ? null : new Map(labels
       .filter(item => item.targetKind === LABEL_TARGET_KIND.CITY)
       .map(item => [String(item.targetId), item.metrics?.width]));
-    const retainedIcons = politicalOnly && cityIds?.length && this.cityIconItems.length === (map.settlements?.cities || []).filter(Boolean).length
+    const retainedIcons = politicalOnly && cityIds?.length && this.cityIconItems.length === (map.settlements?.cities || []).filter(city => city && !city.removed).length
       ? {models: this.cityIconItemsById, changed: cityIdSet} : null;
     if (refreshCities) this.cityIconItems = getCityIconItems(map, retainedIcons).map(item => {
       const old = localEdit && this.cityIconItemsById.get(String(item.id));
@@ -5552,6 +5666,7 @@ export class PlaceholderMapRenderer {
       else this.cityIconLayer.setInstances(this.cityIconItems, {nowMs: performance.now()});
       this.cityIconItemsById = new Map(this.cityIconItems.map(item => [String(item.id), item]));
     }
+    bindHomelandSeats(this.labelItems, this.cityIconItems);
     if (scoped) {
       const firstMarker = this.markerIconItems[0]?.node || this.militaryIconItems[0]?.node || this.selectionMarker;
       this.overlay.insertBefore(fragment, firstMarker);
@@ -5639,6 +5754,7 @@ export class PlaceholderMapRenderer {
     const rect = {left: 0, top: 0, width: this.canvasSize.cssWidth, height: this.canvasSize.cssHeight};
     const occupied = [];
     const occupiedCityLabels = [];
+    let nearbyCityIcons;
     const occupiedStates = [];
     const occupiedProvinces = [];
     const occupiedByPriority = [];
@@ -5660,7 +5776,9 @@ export class PlaceholderMapRenderer {
     const labelItems = priorityLayout ? this.labelItems : automaticPoliticalLabelOrder(this.labelItems);
 
     const labelStartedAt = performance.now();
-    for (const item of labelItems) {
+    const provinceSites = !priorityLayout && this.layerVisibility.provinceLabels !== false
+      ? provinceLabelSites(labelItems, item => this.worldToScreen(item.x, item.y, rect)) : null;
+    for (const [order, item] of labelItems.entries()) {
       const selected = isLabelTargetHighlighted(this.selection, this.objectHighlights, item.targetKind, item.targetId);
       const zoneLabel = item.targetKind === LABEL_TARGET_KIND.ZONE;
       const forceVisible = selected && (item.targetKind === LABEL_TARGET_KIND.CUSTOM || zoneLabel);
@@ -5688,6 +5806,16 @@ export class PlaceholderMapRenderer {
       const politicalSnapshot = unchangedObstacles && (item.visible || item.buffered)
         ? restorePoliticalLabelPlacementSnapshot(item, baseScreen)
         : null;
+      const automaticCity = item.targetKind === LABEL_TARGET_KIND.CITY && !priorityLayout && !item.manualPath && !item.layout?.locked;
+      if ((provinceLabel || automaticCity) && !nearbyCityIcons && scale >= CITY_ICON_RELAXED_SCALE && this.layerVisibility.cities !== false) {
+        nearbyCityIcons = [];
+        for (const icon of this.cityIconItems) {
+          if (cityIconScaleVisibility(scale, icon.minScale, CITY_ICON_SCALE_FADE_WIDTH) <= 0) continue;
+          const point = this.worldToScreen(icon.x, icon.y, rect);
+          if (point.x < -labelPrewarm || point.y < -labelPrewarm || point.x > rect.width + labelPrewarm || point.y > rect.height + labelPrewarm) continue;
+          nearbyCityIcons.push(cityIconBoxForItem(icon, point, cityIconScale(scale, icon)));
+        }
+      }
       const politicalPlacement = item.manualPath
         ? manualLabelPlacement(item, baseScreen, item.manualPath, rect.width * scale / this.map.metadata.graphWidth,
           rect.height * scale / this.map.metadata.graphHeight, scale)
@@ -5696,8 +5824,11 @@ export class PlaceholderMapRenderer {
         : politicalLabel ? resolvePoliticalLabelPlacement({
         item,
         screen: baseScreen,
-        obstacles: occupied,
+        obstacles: provinceLabel && nearbyCityIcons ? occupied.concat(nearbyCityIcons) : occupied,
         peers: stateLabel ? occupiedStates : [...occupiedStates, ...occupiedProvinces],
+        provinceSites,
+        order,
+        provinceAnchorRank: provinceLabel ? provinceLabelAnchorRank(this.map, item, baseScreen, rect, scale) : null,
         viewport: expandedViewport(rect, politicalPrewarm),
         padding,
         locked: item.layout?.locked,
@@ -5707,7 +5838,11 @@ export class PlaceholderMapRenderer {
       const screen = politicalPlacement?.anchor || baseScreen;
       const labelAnchor = politicalPlacement ? screen : overlayLabelAnchor(this, item, screen, scale);
       const box = politicalPlacement?.box || labelBoxForItem(item, screen, labelAnchor);
-      if ((stateLabel || item.manualPath) && politicalPlacement) box.parts ??= politicalPlacement.glyphs.filter(g => g.character.trim()).map(g => g.box);
+      if (automaticCity && nearbyCityIcons && box.right > -labelPrewarm && box.left < rect.width + labelPrewarm
+        && box.bottom > -labelPrewarm && box.top < rect.height + labelPrewarm) {
+        avoidNeighborCityIcons(box, labelAnchor, nearbyCityIcons, occupied, padding);
+      }
+      if (politicalPlacement) box.parts ??= politicalPlacement.glyphs.filter(g => g.character.trim()).map(g => g.box);
       const onScreen = box.right > 8 && box.bottom > 8 && box.left < rect.width - 8 && box.top < rect.height - 8;
       const prewarm = politicalLabel ? politicalPrewarm : labelPrewarm;
       const canBuffer = box.right > -prewarm && box.bottom > -prewarm && box.left < rect.width + prewarm && box.top < rect.height + prewarm;
@@ -5800,7 +5935,7 @@ export class PlaceholderMapRenderer {
     const setupMs = roundMs(labelStartedAt - startedAt);
     const labelsMs = roundMs(performance.now() - labelStartedAt);
     const cityStartedAt = performance.now();
-    const cityIconBoxes = this.updateCityIcons(rect, [...occupiedStates, ...occupiedProvinces]);
+    const cityIconBoxes = this.updateCityIcons(rect, [...occupiedStates, ...occupiedProvinces], occupiedCityLabels);
     const cityIconsMs = roundMs(performance.now() - cityStartedAt);
     const markerStartedAt = performance.now();
     this.updateMarkerIcons(rect, [...occupied, ...occupiedStates, ...occupiedProvinces, ...cityIconBoxes], cityIconBoxes);
@@ -5926,7 +6061,7 @@ export class PlaceholderMapRenderer {
     setOverlayNodePosition(this.selectionMarker, screen.x, screen.y);
   }
 
-  updateCityIcons(rect, occupiedLabels = []) {
+  updateCityIcons(rect, occupiedLabels = [], cityLabels = []) {
     if (!this.cityIconItems.length) {
       this.visibleCityIconCount = 0;
       return [];
@@ -5954,7 +6089,8 @@ export class PlaceholderMapRenderer {
       const canRender = scaleVisible && inPrewarm;
       const blocked = canRender && scale < CITY_ICON_RELAXED_SCALE && (
         boxesOverlapAny(occupiedLabels, box, iconPadding) ||
-        boxesOverlapAny(collisionIcons, box, iconPadding)
+        boxesOverlapAny(collisionIcons, box, iconPadding) ||
+        (!selected && boxesOverlapAny(cityLabels, box, 0))
       );
       const visibilityTarget = canRender && !blocked ? 1 : 0;
       const shouldShow = onScreen && visibilityTarget === 1;
@@ -5987,16 +6123,27 @@ export class PlaceholderMapRenderer {
     this.requestCityIconAnimationFrame();
   }
 
+  cancelCityIconAnimation() {
+    const view = this.canvas.ownerDocument?.defaultView || globalThis;
+    if (this.cityIconAnimationFrame) {
+      if (view.cancelAnimationFrame) view.cancelAnimationFrame(this.cityIconAnimationFrame);
+      else clearTimeout(this.cityIconAnimationFrame);
+    }
+    this.cityIconAnimationFrame = 0;
+    this.cityIconAnimationUntil = 0;
+  }
+
   requestCityIconAnimationFrame() {
     if (this.cityIconAnimationFrame) return;
+    const map = this.map;
     const view = this.canvas.ownerDocument?.defaultView || globalThis;
     const requestFrame = typeof view.requestAnimationFrame === "function"
       ? view.requestAnimationFrame.bind(view)
       : callback => setTimeout(() => callback(performance.now()), 16);
     this.cityIconAnimationFrame = requestFrame(timestamp => {
       this.cityIconAnimationFrame = 0;
-      if (!this.map) return;
-      this.draw({updateDynamicBuffers: false, updateOverlay: false, drawDirtyDynamicBuffers: false});
+      if (!map || this.map !== map) return;
+      this.draw({updateDynamicBuffers: false, updateOverlay: false, drawDirtyDynamicBuffers: false, checkGlError: timestamp >= this.cityIconAnimationUntil});
       if (timestamp < this.cityIconAnimationUntil) this.requestCityIconAnimationFrame();
     });
   }
@@ -6155,17 +6302,32 @@ export class PlaceholderMapRenderer {
   pickLabel(clientX, clientY) {
     if (!this.overlay || !this.labelItems.length) return null;
     const rect = this.canvas.getBoundingClientRect();
-    const x = clientX - rect.left;
-    const y = clientY - rect.top;
+    const preview = this.overlayInteractionSuspended && this.overlayPreviewTransform;
+    const localX = clientX - rect.left - (preview?.translateX || 0);
+    const localY = clientY - rect.top - (preview?.translateY || 0);
+    let hit = null;
     for (const item of this.labelItems) {
-      if (!item.visible || !item.box) continue;
+      if (!item.box || !(item.visible || (preview && item.buffered))) continue;
+      if (hit && item.targetKind !== LABEL_TARGET_KIND.CITY) continue;
+      let x = localX, y = localY;
+      if (preview && preview.scale !== 1) {
+        // 预览中的自动国名随图缩放，其余字形仅锚点移动，保持屏幕字号。
+        if (item.targetKind === LABEL_TARGET_KIND.STATE && !item.layout?.locked) {
+          x /= preview.scale;
+          y /= preview.scale;
+        } else {
+          const base = this.worldToScreen(item.x, item.y, rect, this.overlayCommittedCamera);
+          x -= base.x * (preview.scale - 1);
+          y -= base.y * (preview.scale - 1);
+        }
+      }
       if (x < item.box.left || x > item.box.right || y < item.box.top || y > item.box.bottom) continue;
       if (item.box.parts && !item.box.parts.some(part => x >= part.left && x <= part.right && y >= part.top && y <= part.bottom)) continue;
+      // 城名画在行政名称上方。图标可能因避让或图层设置隐藏，仍须能点选可见文字。
       if (item.targetKind === LABEL_TARGET_KIND.CITY && !item.manualPath) {
-        if (!this.layerVisibility.cities || !this.cityIconItemsById.get(String(item.targetId))?.visible) continue;
         return resolveObject(this.map, {kind: OBJECT_KIND.CITY, id: item.targetId});
       }
-      return {
+      hit = {
         kind: OBJECT_KIND.LABEL,
         id: item.targetId,
         text: item.text,
@@ -6174,8 +6336,9 @@ export class PlaceholderMapRenderer {
         targetName: item.text,
         rank: item.rank
       };
+      if (item.targetKind !== LABEL_TARGET_KIND.STATE && item.targetKind !== LABEL_TARGET_KIND.PROVINCE) return hit;
     }
-    return null;
+    return hit;
   }
 
   pickMarkerIcon(clientX, clientY) {
@@ -6202,9 +6365,9 @@ export class PlaceholderMapRenderer {
     return null;
   }
 
-  worldToScreen(x, y, rect) {
-    const ndcX = ((x / this.map.metadata.graphWidth) * 2 - 1) * this.camera.scale + this.camera.offsetX;
-    const ndcY = (1 - (y / this.map.metadata.graphHeight) * 2) * this.camera.scale + this.camera.offsetY;
+  worldToScreen(x, y, rect, camera = this.camera) {
+    const ndcX = ((x / this.map.metadata.graphWidth) * 2 - 1) * camera.scale + camera.offsetX;
+    const ndcY = (1 - (y / this.map.metadata.graphHeight) * 2) * camera.scale + camera.offsetY;
     return {
       x: ((ndcX + 1) / 2) * rect.width,
       y: ((1 - ndcY) / 2) * rect.height
@@ -6237,9 +6400,10 @@ function createRendererChunkGate({signal = null, isCurrent = null, yieldToMain =
   return {checkpoint, assertCurrent};
 
   async function checkpoint(stage, completed, total) {
-    assertCurrent();
     const current = performance.now();
     const finished = Number(total) > 0 && Number(completed) >= Number(total);
+    // 一次同步分片内不反复序列化整份显示设置。让步前后以及发布前都要校验。
+    if (signal?.aborted || finished || current >= deadline) assertCurrent();
     if (finished || current >= deadline) onProgress?.(stage, {completed, total});
     if (current < deadline) return;
     await yieldToMain();
@@ -6455,7 +6619,7 @@ function selectionPoint(map, selection) {
   }
   if (selection?.kind === OBJECT_KIND.CITY || selection?.kind === OBJECT_KIND.LABEL) {
     const city = map.settlements.cities[selection.id];
-    return city ? {x: city.x, y: city.y} : null;
+    return city && !city.removed ? {x: city.x, y: city.y} : null;
   }
   if (selection?.kind === OBJECT_KIND.MARKER) {
     const marker = (map.markers?.markers || []).find(item => Number(item?.id) === Number(selection.id));
@@ -6507,7 +6671,7 @@ function getObjectBounds(map, object) {
   }
   if (object.kind === OBJECT_KIND.CITY || object.kind === OBJECT_KIND.LABEL) {
     const city = map.settlements.cities[object.id];
-    return city ? pointBounds(city.x, city.y, 42) : null;
+    return city && !city.removed ? pointBounds(city.x, city.y, 42) : null;
   }
   if (object.kind === OBJECT_KIND.MARKER) {
     const marker = (map.markers?.markers || []).find(item => Number(item?.id) === Number(object.id));
@@ -6536,8 +6700,10 @@ function getObjectBounds(map, object) {
   if (object.kind === OBJECT_KIND.RIVER) {
     const river = map.rivers.rivers.find(item => item.id === object.id);
     if (!isRiverVisibleForRendering(map, river)) return null;
-    const points = river && (isSharedCubicCurve(river.visualCurve) ? sampleCentripetalCatmullRom(river.points).points : riverShorePoints(map, river));
-    return points ? pointsBounds(points.concat(...riverDeltaBranches(map, river, points)), 42) : null;
+    if (!river) return null;
+    const shore = riverShorePoints(map, river);
+    const {points} = sampleRiverCenterline(river, shore);
+    return pointsBounds(points.concat(...riverDeltaBranches(map, river, shore)), 42);
   }
   if (object.kind === OBJECT_KIND.LAKE) {
     return lakeFeatureBounds(map, object.id, 42);
@@ -6581,12 +6747,12 @@ function lakeFeatureFromPickResult(map, pickResult) {
   if (!pickResult || pickResult.packCell === null || pickResult.packCell === undefined) return null;
   const featureId = map?.pack?.cells?.f?.[pickResult.packCell];
   const feature = map?.pack?.features?.[featureId];
-  return feature?.type === "lake" ? feature : null;
+  return isActiveLake(feature) ? feature : null;
 }
 
 function lakeFeature(map, featureId) {
   const id = Number(featureId);
-  return (map?.pack?.features || []).find(feature => feature?.type === "lake" && Number(feature.i ?? feature.id) === id) || null;
+  return (map?.pack?.features || []).find(feature => isActiveLake(feature) && Number(feature.i ?? feature.id) === id) || null;
 }
 
 function lakeFeaturePoints(map, featureId) {
@@ -6807,7 +6973,7 @@ function getLabelCities(map, labelOptions = {}) {
   const maxCityLabels = normalizeMaxCityLabels(labelOptions.maxCityLabels, DEFAULT_MAX_CITY_LABELS);
   const manualPriorities = hasManualLabelPriorities(map);
   const candidates = [...map.settlements.cities]
-    .filter(city => city && Number.isInteger(city.id))
+    .filter(city => city && !city.removed && Number.isInteger(city.id))
     .filter(city => !isGeneratedLabelHidden(map, LABEL_TARGET_KIND.CITY, city.id))
     .map(city => {
       const priority = scoreCityLabel(city);
@@ -6912,6 +7078,8 @@ function getLabelZones(map) {
 }
 
 function zoneLabelLayerVisible(zone, visibility) {
+  // 仅打开名称时可单看标注，有填色时只标注选中的类别。
+  if (visibility.zoneWilderness === false && visibility.zoneEvents === false && visibility.zoneNatural === false) return true;
   if (zone?.source === "auto-wilderness") return visibility.zoneWilderness !== false;
   if ((zone?.category || "event") === "event") return visibility.zoneEvents !== false;
   return visibility.zoneNatural !== false;
@@ -6967,7 +7135,7 @@ function getCityIconItems(map, retained = null) {
   const cities = [...(map?.settlements?.cities || [])];
   const scaleContext = createCityScaleContext(cities, map?.pack?.burgs);
   return cities
-    .filter(city => city && Number.isInteger(city.id) && Number.isFinite(city.x) && Number.isFinite(city.y))
+    .filter(city => city && !city.removed && Number.isInteger(city.id) && Number.isFinite(city.x) && Number.isFinite(city.y))
     .map(city => ({city, priority: scoreCityIcon(city)}))
     .sort((a, b) => b.priority - a.priority)
     .map(({city, priority}, rank) => {
@@ -7042,6 +7210,26 @@ function cityIconPrewarmCssPx(rect) {
   return clamp(Math.max(rect.width, rect.height) * CITY_ICON_PREWARM_RATIO, CITY_ICON_PREWARM_MIN_CSS_PX, CITY_ICON_PREWARM_MAX_CSS_PX);
 }
 
+function avoidNeighborCityIcons(box, anchor, icons, occupied, padding) {
+  let left = 0, right = 0;
+  for (const icon of icons) {
+    if (!boxesOverlap(icon, box, 1)) continue;
+    left = Math.min(left, icon.left - box.right - 2);
+    right = Math.max(right, icon.right - box.left + 2);
+  }
+  if (!left) return;
+  // 保持字底到本城图标的净空，且本城锚点须在文字正下方。
+  for (const dx of (-left <= right ? [left, right] : [right, left])) {
+    if (Math.abs(dx) > (box.right - box.left) / 2) continue;
+    const shifted = {...box, left: box.left + dx, right: box.right + dx};
+    if (boxesOverlapAny(icons, shifted, 1) || boxesOverlapAny(occupied, shifted, padding)) continue;
+    anchor.x += dx;
+    box.left = shifted.left;
+    box.right = shifted.right;
+    return;
+  }
+}
+
 function overlayLabelAnchor(renderer, item, screen, _scale) {
   if (item.targetKind !== LABEL_TARGET_KIND.CITY) return {x: screen.x, y: screen.y - 6};
   const cityIcon = renderer.cityIconItemsById?.get(String(item.targetId));
@@ -7054,6 +7242,52 @@ function overlayLabelAnchor(renderer, item, screen, _scale) {
   });
   item.node.dataset.cityIconClearance = String(Math.round(-offsetY * 100) / 100);
   return {x: screen.x, y: screen.y + offsetY};
+}
+
+function bindHomelandSeats(labels, icons) {
+  // 只在图文数据更新时取全图资料。滚轮、平移、图层开关和当前可见对象均不参与决定字位。
+  const iconById = new Map(icons.map(icon => [icon.id, icon]));
+  const groups = new Map();
+  for (const {targetKind, targetId, city, metrics, layout, manualPath, x, y} of labels) {
+    if (targetKind !== LABEL_TARGET_KIND.CITY || !(city?.capital || city?.provincial) || layout.locked || manualPath) continue;
+    const icon = iconById.get(targetId);
+    if (!icon) continue;
+    const gap = -cityLabelAnchorOffset({iconVisible: true, iconHeight: CITY_ICON_BASE_HEIGHT, iconScale: cityIconScale(12, icon)});
+    if (!groups.has(city.state)) groups.set(city.state, []);
+    groups.get(city.state).push({x, y, width: metrics.width, height: metrics.height, gap, capital: city.capital});
+  }
+  for (const item of labels) {
+    if (item.targetKind !== LABEL_TARGET_KIND.STATE || item.layout.locked || item.manualPath) continue;
+    const seats = groups.get(item.targetId);
+    if (item.homelandLayout && JSON.stringify(seats) !== JSON.stringify(item.homelandSeats)) item.homelandLayout = null;
+    item.homelandSeats = seats;
+  }
+}
+
+function reusableRelocationLabel(previous, item) {
+  if (item.targetKind !== LABEL_TARGET_KIND.CITY && item.targetKind !== LABEL_TARGET_KIND.PROVINCE) return false;
+  if (previous.targetKind !== item.targetKind || previous.targetId !== item.targetId || previous.manualPath
+    || previous.x !== item.x || previous.y !== item.y || previous.styleType !== item.styleType || previous.text !== item.text
+    || previous.layout.priority !== item.layout.priority || previous.layout.locked !== item.layout.locked
+    || previous.layout.manualPriority !== item.layout.manualPriority) return false;
+  if (item.targetKind === LABEL_TARGET_KIND.CITY && previous.node.classList.contains("capital") !== Boolean(item.city?.capital)) return false;
+  const keys = Object.keys(item.resolvedStyle);
+  return keys.length === Object.keys(previous.resolvedStyle).length
+    && keys.every(key => Object.is(item.resolvedStyle[key], previous.resolvedStyle[key]));
+}
+
+function reusableIconNodes(overlay, sources, items) {
+  if (sources.length !== items?.length) return false;
+  return sources.every((source, index) => {
+    const current = items[index];
+    if (current?.node?.parentNode !== overlay) return false;
+    for (const key of Object.keys(source)) {
+      if (key === "regiment" || Object.is(current[key], source[key])) continue;
+      if (key !== "visual" && key !== "rendererUnitPreferences") return false;
+      if (JSON.stringify(current[key]) !== JSON.stringify(source[key])) return false;
+    }
+    return true;
+  });
 }
 
 function getMarkerIconItems(map) {
@@ -7287,6 +7521,34 @@ function stateLabelPlacement(map, state, text = "") {
   return resolveStateLabelPlacement(map, state, text);
 }
 
+function provinceLabelAnchorRank(map, item, screen, rect, scale) {
+  const {grid, metadata} = map;
+  if (!grid?.metadata || !rect.width || !rect.height) return null;
+  const dx = metadata.graphWidth / (rect.width * scale);
+  const dy = metadata.graphHeight / (rect.height * scale);
+  const territory = box => {
+    const x = item.x + ((box.left + box.right) / 2 - screen.x) * dx;
+    const y = item.y + ((box.top + box.bottom) / 2 - screen.y) * dy;
+    if (x < 0 || y < 0 || x > metadata.graphWidth || y > metadata.graphHeight) return -1;
+    const cell = gridCellForLabel(grid, x, y, metadata);
+    return cell !== null && isLandCell(cell, map) ? grid.cells.province?.[cell] || 0 : -1;
+  };
+  return (box, glyphs) => {
+    const center = territory(box);
+    if (center < 0) return 1e6;
+    let penalty = center === item.targetId ? 0 : 0.75;
+    if (glyphs.length > 1) {
+      const firstAtSea = territory(glyphs[0].box) < 0;
+      const lastAtSea = territory(glyphs.at(-1).box) < 0;
+      if (firstAtSea) penalty += 0.25;
+      if (lastAtSea) penalty += 0.25;
+      // 弯排或偶数字数的小岛省名，中心可能恰好落在两个离岸字之间。
+      if (firstAtSea && lastAtSea && !glyphs.some(g => territory(g.box) >= 0)) penalty += 3;
+    }
+    return penalty;
+  };
+}
+
 function provinceLabelPlacement(map, province) {
   if (!province) return null;
   if (isWorldPoint(province.pole)) return {x: province.pole[0], y: province.pole[1], rotation: 0};
@@ -7367,7 +7629,7 @@ export function buildPlaceholderSurfaceBundle(map, colorMode, viewOptions, shore
     error.code = "cell-visual-surface-unfilled";
     throw error;
   }
-  const useGpuResidentSurface = Boolean(GPU_RESIDENT_COLOR_MODES[colorMode] && cellVisualMesh?.cells?.length);
+  const useGpuResidentSurface = Boolean(GPU_RESIDENT_COLOR_MODES[colorMode]);
   const useCellVisualMesh = smoothCellBorders && cellVisualMesh?.cells?.length && !useGpuResidentSurface;
   const usePoliticalSurface = smoothCellBorders && politicalSurface && !useGpuResidentSurface;
   const gridSurfaceCellRanges = new Map();
@@ -7406,9 +7668,13 @@ export function buildPlaceholderSurfaceBundle(map, colorMode, viewOptions, shore
   const completeGridSurfaceRanges = !usePoliticalSurface
     && gridSurfaceCellRanges.size === gridCellIds.length
     && gridSurfaceCellRanges.get(lastGridCell)?.end === base.length;
+  // 紧凑初载不保留逐格三角网。完整刷新仍须与初载使用相同的曲边校正面。
+  const cellVisualCorrection = !useGpuResidentSurface ? new Float32Array()
+    : cellVisualMesh?.cells?.length ? buildCellVisualSurfaceCorrection(map, cellVisualMesh)
+      : buildCellVisualSurfaceCorrectionFromMap(map);
   return {
     base,
-    cellVisualCorrection: useGpuResidentSurface ? buildCellVisualSurfaceCorrection(map, cellVisualMesh) : new Float32Array(),
+    cellVisualCorrection,
     shoreSurfaceEnabled: smoothCellBorders,
     smoothShoreSurfaceKey: useGpuResidentSurface ? gpuResidentShoreSurfaceKey(colorMode, viewOptions) : "",
     ...shoreVertices,
@@ -8476,9 +8742,12 @@ export function buildRiverMeshVertices(map, camera, canvas) {
 
 async function buildRiverMeshVerticesAsync(map, camera, canvas, {yieldToBrowser = () => Promise.resolve(), sliceMs = RIVER_BUILD_SLICE_MS, shouldContinue = () => true} = {}) {
   const build = createRiverMeshBuild(map, camera, canvas);
+  if (map.rivers.rivers.length && !(await prepareRiverBankGeometry(map, build.spacing, {sliceMs, yieldToBrowser, shouldContinue}))) {
+    build.stats.aborted = true;
+  }
   let sliceStartedAt = performance.now();
   for (const river of map.rivers.rivers) {
-    if (!shouldContinue()) {
+    if (build.stats.aborted || !shouldContinue()) {
       build.stats.aborted = true;
       break;
     }
@@ -8524,6 +8793,7 @@ function createRiverMeshBuild(map, camera, canvas) {
     hiddenRiverIds,
     viewportBounds: viewportWorldBounds(map, camera, canvas, viewportLineOverscanBackingPx(canvas)),
     vertices: [],
+    vertexBlocks: [],
     stats: emptyRiverBuildStats(projection)
   };
 }
@@ -8590,14 +8860,30 @@ function drawRiverPath(build, {river, points, widths, scales, distributary}) {
   const before = build.vertices.length;
   pushVariableScreenPolyline(build.vertices, build.context, points, widths, color, colors);
   if (build.vertices.length === before) return;
+  // 细分后的河道可产生数百万个数值，分批压入浮点数组，避免整图装箱与回收阻塞下一帧。
+  if (build.vertices.length >= 65536) {
+    build.vertexBlocks.push(Float32Array.from(build.vertices));
+    build.vertices = [];
+  }
   if (distributary) build.stats.distributaries++;
   else build.stats.rivers++;
   build.stats.segments += points.length - 1;
 }
 
 function finalizeRiverMeshBuild(build) {
+  const blocks = build.vertexBlocks;
+  const length = build.stats.aborted ? 0 : blocks.reduce((total, block) => total + block.length, build.vertices.length);
+  const vertices = new Float32Array(length);
+  if (length) {
+    let offset = 0;
+    for (const block of blocks) {
+      vertices.set(block, offset);
+      offset += block.length;
+    }
+    vertices.set(build.vertices, offset);
+  }
   return {
-    vertices: new Float32Array(build.vertices),
+    vertices,
     stats: normalizeRiverWidthStats(build.stats)
   };
 }
@@ -8861,32 +9147,6 @@ function tradeFlowBaseColor(deal) {
   return [0.92, 0.8, 0.46, 0.46];
 }
 
-function tradeFlowPriceSignal(map, deal) {
-  const buyerMarketId = tradePartyMarketId(map, deal.buyerType, deal.buyer);
-  const sellerMarketId = tradePartyMarketId(map, deal.sellerType, deal.seller);
-  const market = map?.pack?.markets?.[buyerMarketId] || map?.pack?.markets?.[sellerMarketId];
-  const record = market?.goods?.[deal.good];
-  if (!record) return null;
-  return {
-    marketId: market.i,
-    effectivePrice: Number(record.effectivePrice ?? record.price ?? deal.price ?? 0),
-    priceDelta: Number(record.priceDelta || 0),
-    pricePressure: Number(record.pricePressure || 0)
-  };
-}
-
-function tradePartyMarketId(map, type, id) {
-  if (type === "market") return Number(id || 0);
-  if (type === "burg") return Number(map?.pack?.burgs?.[id]?.market || 0);
-  return 0;
-}
-
-function tradeFlowPriceSignalLabel(priceSignal) {
-  const delta = Number(priceSignal?.priceDelta || 0);
-  if (delta > 0.05) return "涨价";
-  if (delta < -0.05) return "降价";
-  return "平稳";
-}
 
 function tradeSourceLabel(source) {
   return {
@@ -9190,7 +9450,7 @@ export function buildPointLayer(map) {
   appendRange("population", () => appendPopulationPoints(vertices, context, map.settlements));
   appendRange("cities", () => {
     for (const city of map.settlements.cities) {
-      if (!city) continue;
+      if (!city || city.removed) continue;
       appendCityPoint(vertices, context, city);
     }
   });

@@ -63,11 +63,11 @@
   <span v-if="populationFeedback" class="city-population-feedback" role="status">{{ populationFeedback }}</span>
 
   <section v-if="state.moveMode || state.movePreview" class="city-move-preview" :data-valid="state.movePreview?.valid === true">
-    <strong>{{ state.moveMode ? "连续拖动城市到目标位置" : "最近一次移动影响" }}</strong>
-    <span>{{ state.movePreview?.summary || "请从地图上所选城市的橙色圆环内按下并拖动；提交后可继续拖动，点击别处或手动退出结束。" }}</span>
+    <strong>{{ state.moveMode ? "移动城市" : "最近一次移动影响" }}</strong>
+    <span :class="{'city-move-preview-error': state.movePreview?.valid === false}">{{ state.movePreview?.summary || "拖动橙色圆环，提交后可继续拖动。" }}</span>
     <span v-if="state.movePreview?.owners">归属：国家 #{{ state.movePreview.owners.before.state }} → #{{ state.movePreview.owners.after.state }}；省份 #{{ state.movePreview.owners.before.province }} → #{{ state.movePreview.owners.after.province }}</span>
-    <span v-if="state.movePreview?.port">港口：{{ state.movePreview.port.status }}；关联路线重寻 {{ state.movePreview.routes.rerouted }} / 删除 {{ state.movePreview.routes.deleted }}</span>
-    <span v-if="state.movePreview?.reasons?.length" class="city-move-preview-error">拒绝：{{ state.movePreview.reasons.join("；") }}</span>
+    <span v-if="state.movePreview?.port?.oldFeature">港口{{ movePortLabels[state.movePreview.port.status] }}</span>
+    <span v-if="state.movePreview?.routes?.associated">关联路线改道 {{ state.movePreview.routes.rerouted }} 条，删除 {{ state.movePreview.routes.deleted }} 条</span>
     <span v-if="state.movePreview?.warnings?.length" class="city-move-preview-warning">提示：{{ state.movePreview.warnings.join("；") }}</span>
   </section>
 
@@ -131,6 +131,8 @@ const props = defineProps({
     default: () => ({})
   }
 });
+
+const movePortLabels = {kept: "保留", cleared: "移除", "changed-feature": "改连其他水域"};
 
 const sortOptions = Object.freeze([
   {key: "population", label: "人口"},
@@ -232,7 +234,7 @@ const silhouetteOptions = computed(() => {
 const cityActions = computed(() => [
   {key: "add", resultClass: "toggle-canvas-mode", label: props.state.addMode ? "取消新增城市" : "新增城市：下一次点击地图位置", icon: Plus, panel: false, active: props.state.addMode, disabled: props.state.deleteMode || props.state.moveMode},
   {key: "delete", resultClass: "toggle-canvas-mode", label: props.state.deleteMode ? "取消删除城市" : "删除城市：下一次点击地图城市", icon: Delete, panel: false, active: props.state.deleteMode, disabled: props.state.addMode || props.state.moveMode},
-  {key: "move", resultClass: "toggle-canvas-mode", label: props.state.moveMode ? "退出移动城市" : "移动城市：在地图上拖动所选城市", icon: Rank, panel: false, active: props.state.moveMode, disabled: props.state.addMode || props.state.deleteMode || !selected.value},
+  {key: "move", resultClass: "toggle-canvas-mode", label: props.state.moveMode ? "退出移动城市" : "连续拖动城市到目标位置", icon: Rank, panel: false, active: props.state.moveMode, disabled: props.state.addMode || props.state.deleteMode || !selected.value},
   {key: "owner", resultClass: "open-secondary", label: "同步归属", icon: Switch, disabled: modalActionActive.value || !selected.value?.canSyncOwner},
 ]);
 

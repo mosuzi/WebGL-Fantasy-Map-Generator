@@ -297,6 +297,45 @@ const overlap = place({obstacles:[{left:-500,right:500,top:-500,bottom:500}]});
 assert.ok(overlap.cityCollides);
 assert.deepEqual(overlap.glyphs, linear.glyphs, "城市出现只能改变国名显示强度");
 assert.deepEqual(overlap.anchor, linear.anchor);
+// 首都位置来自地图。平移或缩放导致的临时可见对象变化不能重排国名。
+const reserved = {...label, rotation: 0, homelandSeats: [{x: 0, y: 12, width: 26, height: 17, gap: 12, capital: true}]};
+const plain = place({item: {...label, rotation: 0}});
+const clear = place({item: reserved});
+assert.notDeepEqual(clear.anchor, plain.anchor);
+assert.equal(clear.fontSize, plain.fontSize);
+assert.equal(clear.spacing, plain.spacing);
+assert.equal(clear.lines, plain.lines);
+assert.ok(clear.glyphs.every(({box}) => box.right < -13 || box.left > 13 || box.bottom < -17 || box.top > 13));
+const panned = place({item: reserved, scale: 1.75, screen: {x: 85, y: 92},
+  obstacles: [{left: -500, right: 500, top: -500, bottom: 500}]});
+assert.equal(panned.anchor.x, 85 + 1.75 * clear.anchor.x);
+assert.equal(panned.anchor.y, 92 + 1.75 * clear.anchor.y);
+const confined = place({item: {...reserved, homelandLayout: null}, fits: (_box, _margin, site) => site.x === 0 && site.y === 0});
+assert.deepEqual(confined.glyphs, plain.glyphs, "避让空间不足时不得移出本土或缩小国名");
+{
+  const item = {...label, text: "燕联邦共和国", rotation: 0,
+    homelandSeats: [{x: 55, y: 12, width: 24, height: 15, gap: 12, capital: true}]};
+  const sites = [{x: 0, y: 0}];
+  const centered = (box, margin, site) => site.x === 0 && site.y === 0;
+  const full = place({item: {...item, homelandSeats: []}, sites, fits: centered});
+  assert.equal(full.lines, 1);
+  assert.ok(full.glyphs.at(-1).box.left < 55 && full.glyphs.at(-1).box.right > 55);
+  const wrapped = place({item, sites, fits: centered});
+  assert.equal(wrapped.lines, 2);
+  assert.equal(wrapped.fontSize, full.fontSize);
+  assert.equal(wrapped.glyphs.map(g => g.character).join(""), item.text);
+  assert.ok(wrapped.glyphs.every(g => g.box.right < 43), "完整国名不应盖住可避开的首都");
+  assert.equal(wrapped.glyphs[0].y, wrapped.glyphs[2].y);
+  assert.ok(wrapped.glyphs[3].y > wrapped.glyphs[2].y);
+  const detail = place({item, sites, fits: centered, scale: 1.65});
+  for (const [i, glyph] of detail.glyphs.entries()) {
+    assert.equal(glyph.x, wrapped.glyphs[i].x * 1.65);
+    assert.equal(glyph.y, wrapped.glyphs[i].y * 1.65);
+  }
+  const narrow = place({item: {...item, homelandLayout: null}, sites,
+    fits: (box, margin, site) => centered(box, margin, site) && box.bottom + margin < 18});
+  assert.deepEqual(narrow.glyphs, full.glyphs, "双行越出本土时保留完整原行");
+}
 const overview = place({scale:0.8});
 for (const [i, glyph] of overview.glyphs.entries()) {
   assert.ok(Math.abs(glyph.y / 0.8 - linear.glyphs[i].y) < 0.01);

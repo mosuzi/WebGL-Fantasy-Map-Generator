@@ -1,5 +1,6 @@
 import {createRandom} from "./random.js";
 import {isActiveEnemyPair} from "./war-consistency.js";
+import {zoneTypeLabel} from "../runtime/zone-context.js";
 import {rebuildWildernessZones} from "../runtime/zone-wilderness.js";
 
 const ZONE_TYPES = [
@@ -100,7 +101,7 @@ function createZone(type, pack, random, occupied, id) {
 
   const zone = {
     i: id,
-    name: result.name || `${type} ${id + 1}`,
+    name: result.name || `${zoneTypeLabel(type)} ${id + 1}`,
     type,
     category: "event",
     source: "generated",
@@ -172,7 +173,7 @@ function createInvasionZone(pack, random, occupied) {
     occupied,
     allow: cell => isLand(pack.cells, cell) && pack.cells.state[cell] === defender?.i
   });
-  return {name: `${stateName(attacker)} Invasion`, cells, attacker: attackerId, defender: defender?.i, context: eventContext([
+  return {name: `${stateName(attacker)}${zoneTypeLabel("Invasion")}`, cells, attacker: attackerId, defender: defender?.i, context: eventContext([
     participant("invader", "state", attackerId, stateName(attacker)),
     participant("defender", "state", defender?.i, stateName(defender))
   ])};
@@ -198,7 +199,7 @@ function createRebelsZone(pack, random, occupied) {
     allow: cell => isLand(pack.cells, cell) && pack.cells.state[cell] === state.i
   });
   const rebel = rebelParticipant(pack, state, cells, start);
-  return {name: `${stateName(state)} Rebels`, cells, context: eventContext([
+  return {name: `${stateName(state)}${zoneTypeLabel("Rebels")}`, cells, context: eventContext([
     rebel,
     participant("ruler", "state", state.i, stateName(state))
   ])};
@@ -219,7 +220,7 @@ function createProselytismZone(pack, random, occupied) {
     occupied,
     allow: cell => isPopulatedLand(pack.cells, cell) && (pack.cells.religion?.[cell] || 0) === targetReligion
   });
-  return {name: `${religionName(sourceReligion)} Proselytism`, cells, context: eventContext([
+  return {name: `${religionName(sourceReligion)}${zoneTypeLabel("Proselytism")}`, cells, context: eventContext([
     participant("source-religion", "religion", sourceReligion?.i, sourceReligion?.name),
     participant("target-religion", "religion", targetReligion, pack.religions?.[targetReligion]?.name)
   ])};
@@ -240,7 +241,7 @@ function createCrusadeZone(pack, random, occupied) {
   });
   const targetReligion = religion.type === "Heresy" ? religion : neighboringReligion(pack, cells, religion.i);
   const initiatorReligion = religion.type === "Heresy" ? pack.religions?.[religion.parent] : religion;
-  return {name: `${religionName(religion)} Crusade`, cells, context: eventContext([
+  return {name: `${religionName(religion)}${zoneTypeLabel("Crusade")}`, cells, context: eventContext([
     participant("initiator-religion", "religion", initiatorReligion?.i, initiatorReligion?.name),
     participant("target-religion", "religion", targetReligion?.i, targetReligion?.name)
   ])};
@@ -254,7 +255,7 @@ function createDiseaseZone(pack, random, occupied) {
     occupied,
     allow: cell => isPopulatedLand(pack.cells, cell)
   });
-  return {name: `${burg.name || "City"} Plague`, cells, context: hazardContext(
+  return {name: `${burg.name || "城镇"}${zoneTypeLabel("Disease")}`, cells, context: hazardContext(
     participant("origin", "burg", burg.i, burg.name),
     affectedParticipants(pack, cells)
   )};
@@ -268,7 +269,7 @@ function createDisasterZone(pack, random, occupied) {
     occupied,
     allow: cell => isLand(pack.cells, cell) && ((pack.cells.pop?.[cell] || 0) > 0 || pack.cells.burg?.[cell])
   });
-  return {name: `${burg.name || "Local"} Disaster`, cells, context: hazardContext(
+  return {name: `${burg.name || "当地"}${zoneTypeLabel("Disaster")}`, cells, context: hazardContext(
     participant("origin", "burg", burg.i, burg.name),
     affectedParticipants(pack, cells)
   )};
@@ -283,7 +284,7 @@ function createEruptionZone(pack, random, occupied) {
     occupied,
     allow: cell => isLand(pack.cells, cell) && pack.cells.h[cell] >= 45
   });
-  return {name: `${cultureName(pack, start)} Eruption`, cells, context: hazardContext(
+  return {name: `${cultureName(pack, start)}${zoneTypeLabel("Eruption")}`, cells, context: hazardContext(
     marker ? participant("origin", "marker", marker.id ?? marker.i, marker.name || marker.label || "火山") : participant("origin", "feature", pack.cells.f?.[start], "高地火山"),
     affectedParticipants(pack, cells)
   )};
@@ -297,7 +298,7 @@ function createAvalancheZone(pack, random, occupied) {
     occupied,
     allow: cell => isLand(pack.cells, cell) && pack.cells.h[cell] >= 65
   });
-  return {name: `${cultureName(pack, start)} Avalanche`, cells, context: hazardContext(
+  return {name: `${cultureName(pack, start)}${zoneTypeLabel("Avalanche")}`, cells, context: hazardContext(
     participant("origin", "region", `cell:${start}`, `${cultureName(pack, start)}高地`),
     affectedParticipants(pack, cells)
   )};
@@ -311,7 +312,7 @@ function createFaultZone(pack, random, occupied) {
     occupied,
     allow: cell => isLand(pack.cells, cell) && !pack.cells.r?.[cell] && pack.cells.h[cell] > 30
   });
-  return {name: `${cultureName(pack, start)} Fault`, cells, context: hazardContext(
+  return {name: `${cultureName(pack, start)}${zoneTypeLabel("Fault")}`, cells, context: hazardContext(
     participant("origin", "region", `cell:${start}`, `${cultureName(pack, start)}断层`),
     affectedParticipants(pack, cells)
   )};
@@ -332,7 +333,7 @@ function createFloodZone(pack, random, occupied) {
   });
   const burg = pack.burgs?.[pack.cells.burg?.[start]];
   const river = (pack.rivers || []).find(item => Number(item?.i ?? item?.id) === Number(riverId));
-  return {name: `${burg?.name || cultureName(pack, start)} Flood`, cells, context: hazardContext(
+  return {name: `${burg?.name || cultureName(pack, start)}${zoneTypeLabel("Flood")}`, cells, context: hazardContext(
     participant("origin", "river", riverId, river?.name || `河流 #${riverId}`),
     affectedParticipants(pack, cells)
   )};
@@ -352,7 +353,7 @@ function createTsunamiZone(pack, random, occupied) {
     occupied,
     allow: cell => isLand(pack.cells, cell) && pack.cells.t?.[cell] <= 2
   });
-  return {name: `${cultureName(pack, start)} Tsunami`, cells, context: hazardContext(
+  return {name: `${cultureName(pack, start)}${zoneTypeLabel("Tsunami")}`, cells, context: hazardContext(
     participant("origin", "region", `cell:${start}`, `${cultureName(pack, start)}近海`),
     affectedParticipants(pack, cells)
   )};
@@ -524,7 +525,7 @@ function isValidCell(cells, cell) {
 }
 
 function stateName(state) {
-  return state?.name || state?.fullName || "Foreign";
+  return state?.name || state?.fullName || "外邦";
 }
 
 function patternForZoneType(type) {
@@ -551,12 +552,12 @@ function colorForZoneType(type) {
 }
 
 function religionName(religion) {
-  return religion?.name?.split(" ")[0] || "Sacred";
+  return religion?.name?.split(" ")[0] || "圣地";
 }
 
 function cultureName(pack, cell) {
   const culture = pack.cultures?.[pack.cells.culture?.[cell]];
-  return culture?.root || culture?.name?.replace("文化", "") || "Local";
+  return culture?.root || culture?.name?.replace("文化", "") || "当地";
 }
 
 function pick(values, random) {

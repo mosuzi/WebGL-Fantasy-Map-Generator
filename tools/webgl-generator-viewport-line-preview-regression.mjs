@@ -1,10 +1,38 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import {PlaceholderMapRenderer} from "../app/webgl-generator/src/renderer/placeholder-renderer.js";
 
 import {
   snapshotViewportCamera,
   viewportBufferTransform
 } from "../app/webgl-generator/src/renderer/viewport-buffer-transform.js";
+
+// 两批几何共用显示帧预算。隐藏页可能不再产生显示帧，不能在这里挂起。
+for (const visibilityState of ["visible", "hidden"]) {
+  let now = 0;
+  const paints = [];
+  const view = {
+    document: {visibilityState}, performance: {now: () => now},
+    scheduler: {yield: async () => {}},
+    requestAnimationFrame(callback) { paints.push(now); callback(now); }
+  };
+  const build = async ({yieldToBrowser}) => {
+    for (let i = 0; i < 3; i++) {
+      now += 5;
+      await yieldToBrowser();
+    }
+    return true;
+  };
+  const renderer = Object.assign(Object.create(PlaceholderMapRenderer.prototype), {
+    map: {}, canvas: {ownerDocument: {defaultView: view}},
+    dynamicBuffersDirty: {routes: true, rivers: true}, layerVisibility: {routes: true, rivers: true},
+    updateRouteBufferAsync: build, updateRiverBufferAsync: build
+  });
+  assert.equal(await renderer.rebuildViewportDynamicBuffersAsync(() => true), true);
+  assert.deepEqual(paints, visibilityState === "visible" ? [10, 20, 30] : []);
+  assert.equal(await renderer.rebuildViewportDynamicBuffersAsync(() => false), false);
+  assert.equal(now, 30);
+}
 
 const identity = viewportBufferTransform(
   {scale: 2, offsetX: 0.25, offsetY: -0.4},
@@ -50,8 +78,10 @@ const rendererSource = fs.readFileSync(
 );
 assert.match(rendererSource, /viewportBufferTransform\(this\.routeBufferCamera, this\.camera\)/);
 assert.match(rendererSource, /viewportBufferTransform\(this\.riverBufferCamera, this\.camera\)/);
-assert.match(rendererSource, /if \(this\.layerVisibility\.routes && this\.routeVertexCount > 0\) \{[\s\S]*layerOrder\.push\("routes"\)/);
-assert.match(rendererSource, /if \(this\.layerVisibility\.rivers\) \{[\s\S]*layerOrder\.push\("rivers"\)/);
+assert.match(rendererSource, /draw\(\{[^\n]+lineLayers = this\} = \{\}\)/);
+assert.match(rendererSource, /viewportBufferTransform\(lineLayers\.riverBufferCamera, this\.camera\)/);
+assert.match(rendererSource, /if \(this\.layerVisibility\.routes && lineLayers\.routeVertexCount > 0\) \{\s+const routePreviewTransform = viewportBufferTransform\(lineLayers\.routeBufferCamera, this\.camera\);\s+gl\.bindBuffer\(gl\.ARRAY_BUFFER, lineLayers\.routeBuffer\);[\s\S]*layerOrder\.push\("routes"\)/);
+assert.match(rendererSource, /if \(this\.layerVisibility\.rivers && lineLayers\.riverVertexCount > 0\) \{\s+drawStableBlend\(gl, this\.multisampled, \(\) => drawLandMaskedTriangles\(gl, \{first: 0, count: lineLayers\.riverVertexCount\}\)\);\s+layerOrder\.push\("rivers"\)/);
 assert.match(rendererSource, /this\.routeBufferCamera = snapshotViewportCamera\(camera\)/);
 assert.match(rendererSource, /this\.riverBufferCamera = snapshotViewportCamera\(camera\)/);
 assert.equal(

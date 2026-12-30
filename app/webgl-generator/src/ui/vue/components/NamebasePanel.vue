@@ -32,7 +32,7 @@
     </div>
     <div class="namebase-culture-binding-controls">
       <UiSelectField
-        input-id="namebase-binding-culture"
+        input-id="namebase-selected-culture"
         label="文化"
         :model-value="selectedCultureId"
         :options="cultureOptions"
@@ -175,7 +175,7 @@
         <input v-model.trim="duplicateCharsDraft" maxlength="24" placeholder="如：叠叠" />
       </label>
       <label>
-        <span>多词率 m</span>
+        <span>多词率（0–1）</span>
         <input v-model.number="multiwordRateDraft" type="number" min="0" max="1" step="0.05" />
       </label>
     </div>
@@ -186,6 +186,7 @@
 </template>
 
 <script setup>
+import {namebaseKindLabel} from "../../map-value-labels.js";
 import {CopyDocument, Delete, Plus, RefreshLeft} from "@element-plus/icons-vue";
 import {useObjectLabel} from "../composables/use-object-label.js";
 const objectLabel = useObjectLabel();
@@ -244,7 +245,7 @@ const columns = Object.freeze([
   {key: "category", label: "分类", width: 76},
   {key: "origin", label: "来源", width: 60},
   {key: "name", label: "名称", width: 112},
-  {key: "kind", label: "类型", width: 76},
+  {key: "kind", label: "类型", width: 76, format: namebaseKindLabel},
   {key: "samples", label: "样本", width: 60, align: "right", format: value => formatNumber(value)},
   {key: "duplicateSamples", label: "重复", width: 60, align: "right", format: value => formatNumber(value)},
   {key: "lengthRange", label: "长度", width: 60},
@@ -339,7 +340,7 @@ const detailRows = computed(() => selected.value ? [
   {label: "来源", value: selected.value.origin},
   {label: "名称", value: selected.value.name,
     editor: {value: selected.value.name, disabled: !selectedUserRow.value, maxLength: 48, apply: value => props.callbacks.onRenameUser(selectedUserRow.value, value)}},
-  {label: "类型", value: selected.value.kind},
+  {label: "类型", value: namebaseKindLabel(selected.value.kind)},
   {label: "样本数", value: formatNumber(selected.value.samples)},
   {label: "样本权重", value: formatWeight(selected.value.weightedSamples)},
   {label: "加权样本", value: selected.value.weightedNameSamplesLabel},
@@ -356,7 +357,7 @@ const detailRows = computed(() => selected.value ? [
   {label: "连写风险", value: selected.value.repeatRiskLabel},
   {label: "特殊字符", value: selected.value.unusualCharsLabel},
   {label: "允许连写", value: selected.value.duplicateChars || "无"},
-  {label: "多词率 m", value: `${formatWeight((selected.value.multiwordRate || 0) * 100)}%`},
+  {label: "多词率", value: `${formatWeight((selected.value.multiwordRate || 0) * 100)}%`},
   {label: "说明", value: selected.value.note || "内置词池"}
 ] : []);
 
@@ -420,7 +421,7 @@ function filterRows(sourceRows, filter) {
   return sourceRows.filter(row => [
     row.id,
     row.name,
-    row.kind,
+    row.kind, namebaseKindLabel(row.kind),
     row.origin,
     row.category,
     row.note,
@@ -466,14 +467,14 @@ function bindingOptions(targetKey, value = globalBindings.value[targetKey]) {
     const currentRow = rows.value.find(row => String(row.id) === current);
     options.splice(1, 0, {
       value: current,
-      label: currentRow ? `${currentRow.name}（当前不匹配 / ${currentRow.kind}）` : `失效引用：${current}`
+      label: currentRow ? `${currentRow.name}（当前不匹配 / ${namebaseKindLabel(currentRow.kind)}）` : `失效引用：${current}`
     });
   }
   return options;
 }
 
 function bindingOption(row) {
-  return {value: row.id, label: `${row.name}（${row.origin} / ${row.kind}）`};
+  return {value: row.id, label: `${row.name}（${row.origin} / ${namebaseKindLabel(row.kind)}）`};
 }
 
 function setAllCultureBindings(value) {

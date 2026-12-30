@@ -34,6 +34,12 @@ try {
   await page.goto(`${baseUrl}/?healthClear=1&cloudStorageBrowser=1`, {waitUntil: "domcontentloaded"});
   await waitForApiReady(page, 60000);
   await openCloudStoragePanel(page);
+  assert.equal(await page.locator(".cloud-storage-live-boundary, .cloud-storage-configuration code").count(), 0);
+  await page.evaluate(() => {
+    window.__webglGeneratorDebug.open();
+    window.__webglGeneratorDebug.collapse();
+  });
+  await page.locator(".cloud-storage-live-boundary").waitFor();
   consoleErrors.length = 0;
   pageErrors.length = 0;
   await page.evaluate(() => {
@@ -46,12 +52,15 @@ try {
     await page.setViewportSize({width: viewport.width, height: viewport.height});
     await page.waitForTimeout(120);
     const metrics = await measureCloudStoragePanel(page);
-    assert.deepEqual(metrics.cardBackgrounds, Array(3).fill("rgb(243, 246, 249)"), `${viewport.label} 云存储卡片没有统一明亮背景`);
-    assert.deepEqual(metrics.cardBorders, Array(3).fill("rgb(204, 214, 224)"), `${viewport.label} 云存储卡片边框错误`);
-    assert.equal(metrics.titleColor, "rgb(36, 54, 72)", `${viewport.label} 云存储标题颜色错误`);
-    assert.equal(metrics.mutedColor, "rgb(86, 106, 124)", `${viewport.label} 云存储说明文字颜色错误`);
-    assert.equal(metrics.codeBackground, "rgb(237, 242, 246)", `${viewport.label} 环境变量代码标签背景错误`);
-    assert.equal(metrics.linkColor, "rgb(35, 111, 174)", `${viewport.label} 配置说明链接颜色错误`);
+    assert.deepEqual(metrics.cardBackgrounds, Array(3).fill("rgb(238, 226, 201)"), `${viewport.label} 云存储卡片没有统一明亮背景`);
+    assert.deepEqual(metrics.cardBorders, Array(3).fill("rgb(196, 177, 138)"), `${viewport.label} 云存储卡片边框错误`);
+    assert.equal(metrics.titleColor, "rgb(66, 56, 40)", `${viewport.label} 云存储标题颜色错误`);
+    assert.equal(metrics.mutedColor, "rgb(112, 97, 73)", `${viewport.label} 云存储说明文字颜色错误`);
+    assert.equal(metrics.codeBackground, "rgb(232, 219, 192)", `${viewport.label} 环境变量代码标签背景错误`);
+    assert.equal(metrics.linkColor, "rgb(50, 106, 118)", `${viewport.label} 配置说明链接颜色错误`);
+    for (const color of [metrics.titleColor, metrics.mutedColor, metrics.linkColor]) {
+      assert.ok(luminance(metrics.cardBackgrounds[0]) / luminance(color) >= 4.5, `${viewport.label} 云存储文字对比度不足`);
+    }
     assert.equal(metrics.documentOverflow, 0, `${viewport.label} document 出现横向溢出`);
     assert.equal(metrics.contentOverflow, 0, `${viewport.label} 云存储正文出现横向溢出`);
     assert.ok(metrics.panel.left >= 0 && metrics.panel.right <= viewport.width + 1, `${viewport.label} 云存储面板横向越界`);
@@ -79,6 +88,12 @@ async function openCloudStoragePanel(page) {
   await page.getByRole("button", {name: "保存", exact: true}).click();
   await page.getByRole("menuitem", {name: "云端存储…", exact: true}).click();
   await page.waitForSelector('.floating-panel[data-panel-id="cloud-storage-panel"]:not(.hidden) .cloud-storage-panel');
+}
+
+function luminance(rgb) {
+  const [r, g, b] = rgb.match(/\d+/g).map(channel => Number(channel) / 255)
+    .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return 0.05 + 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
 async function measureCloudStoragePanel(page) {

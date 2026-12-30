@@ -268,7 +268,7 @@ export function transformRecommendedShoreArc(points, options = {}) {
   const settings = {...SHORE_TOPOLOGY_ALGORITHM, ...options};
   const closed = isClosed(points);
   const source = normalizePoints(points, closed);
-  const simplified = visvalingam(source, settings.threshold, closed);
+  const simplified = visvalingam(source, settings.threshold, closed, settings.maxSimplifiedSegmentWorld);
   const maximumSmoothness = clamp(settings.smoothness, 0, 0.25);
   let smoothed = smoothShoreArc(simplified, maximumSmoothness, settings.iterations, closed);
   let displaced = lockAnchors(limitDisplacement(smoothed, source, settings.maxDisplacement), source, closed);
@@ -345,7 +345,7 @@ function transformAnchoredTriangleShoreArc(points, anchor, options = {}) {
 
 function smoothShoreArc(points, smoothness, iterations, closed) {
   const trim = clamp(smoothness * 1.8, 0, 0.45);
-  if (trim <= EPSILON || points.length < 3) return points.map(copyPoint);
+  if (trim <= EPSILON || points.length < 2) return points.map(copyPoint);
   const unique = closed ? stripClosure(points) : points;
   const count = unique.length;
   const result = closed ? [] : [copyPoint(unique[0])];
@@ -362,9 +362,9 @@ function smoothShoreArc(points, smoothness, iterations, closed) {
       const progress = sample / samples;
       const a = lerpPoint(start, corner, progress);
       const b = lerpPoint(corner, end, progress);
-      appendPointIfDistinct(result, lerpPoint(a, b, progress));
+      appendShoreCurveSpan(result, lerpPoint(a, b, progress));
     }
-    appendPointIfDistinct(result, end);
+    appendShoreCurveSpan(result, end);
   }
   appendShoreCurveSpan(result, closed ? result[0] : unique.at(-1));
   return closed ? closeRing(result) : result;
@@ -453,7 +453,8 @@ function applyLocalSafetyFallback(path, source, candidate, protectedObjects, set
     const side = (attempt === 0 && initialSideSafety) || (typeof isSideSampleSafe === "function"
       ? collectUnsafeSideSegments(path, renderPoints, isSideSampleSafe)
       : {segments: new Set(), reasons: {}});
-    const protectedResult = collectUnsafeProtectedSegments(source, renderPoints, protectedObjects, gates);
+    // 先只恢复违规的共享段。接缝仍不安全时，再把保护范围扩到相邻段。
+    const protectedResult = collectUnsafeProtectedSegments(source, renderPoints, protectedObjects, gates, attempt);
     const previousSize = segments.size;
     mergeSegmentSets(segments, side.segments);
     mergeSegmentSets(segments, protectedResult.segments);
@@ -461,7 +462,7 @@ function applyLocalSafetyFallback(path, source, candidate, protectedObjects, set
     mergeReasonCounts(reasons, protectedResult.reasons);
     if (closed && segments.size > 0) segments.add(0);
     if (segments.size === 0) return {renderPoints, segments, reasons, fallbackReason: null};
-    if (segments.size === previousSize) {
+    if (segments.size === previousSize && !side.segments.size && !protectedResult.segments.size) {
       const transformedFailure = validateTransformedArc(source, renderPoints, closed, gates);
       return {renderPoints, segments, reasons, fallbackReason: transformedFailure};
     }
@@ -547,20 +548,6 @@ function markLocalSegment(segments, index, segmentCount, closed, padding = 0) {
   }
 }
 
-function markObjectNearSourceSegments(segments, objectPoints, source, sourceIndex, distance, closed) {
-  const segmentCount = Math.max(0, source.length - 1);
-  for (let index = 0; index < objectPoints.length - 1; index++) {
-    const bounds = segmentBounds(objectPoints[index], objectPoints[index + 1], distance);
-    for (const sourceSegment of querySegmentIndexesByBounds(sourceIndex, bounds)) {
-      const a = source[sourceSegment];
-      const b = source[sourceSegment + 1];
-      if (segmentSegmentDistance(objectPoints[index], objectPoints[index + 1], a, b) <= distance + EPSILON) {
-        markLocalSegment(segments, sourceSegment, segmentCount, closed, 1);
-      }
-    }
-  }
-}
-
 function mergeSegmentSets(target, source) {
   for (const value of source) target.add(value);
 }
@@ -643,7 +630,7 @@ function findProtectedTriangleAnchor(source, protectedObjects, reasons) {
   return anchor;
 }
 
-function collectUnsafeProtectedSegments(source, render, protectedObjects, gates) {
+function collectUnsafeProtectedSegments(source, render, protectedObjects, gates, padding = 1) {
   const segments = new Set();
   const reasons = {};
   const segmentCount = Math.max(0, source.length - 1);
@@ -666,7 +653,7 @@ function collectUnsafeProtectedSegments(source, render, protectedObjects, gates)
     const renderSide = signedProjectionSide(town, renderProjection);
     if (renderProjection.distance + EPSILON < clearance ||
       (Math.abs(sourceSide) > EPSILON && Math.abs(renderSide) > EPSILON && sourceSide * renderSide < 0)) {
-      markLocalSegment(segments, sourceProjection.sourceIndex, segmentCount, closed, 1);
+      markLocalSegment(segments, sourceProjection.sourceIndex, segmentCount, closed, padding);
       reasons["protected-town"] = (reasons["protected-town"] || 0) + 1;
     }
   }
@@ -674,9 +661,14 @@ function collectUnsafeProtectedSegments(source, render, protectedObjects, gates)
   for (const road of nearbyObjects.roads) {
     const sourceRelation = inspectObjectShoreRelation(road, source, sourceIndex, gates.protectedDistanceWorld);
     if (!sourceRelation.near) continue;
-    const renderRelation = inspectObjectShoreRelation(road, render, renderIndex, 0);
+    const intersections = [];
+    const renderRelation = inspectObjectShoreRelation(road, render, renderIndex, 0, intersections);
     if (renderRelation.crossings > sourceRelation.crossings) {
-      markObjectNearSourceSegments(segments, road, source, sourceIndex, gates.protectedDistanceWorld, closed);
+      // 只锁住新增交点附近的岸段，沿海道路的其余路段仍接受下一轮全量交叉检查。
+      for (const point of intersections) {
+        const projection = nearestPathProjection(point, source, sourceIndex);
+        markLocalSegment(segments, projection.sourceIndex, segmentCount, closed, padding);
+      }
       reasons["protected-road"] = (reasons["protected-road"] || 0) + 1;
     }
   }
@@ -702,7 +694,7 @@ function collectUnsafeProtectedSegments(source, render, protectedObjects, gates)
       if (renderMouthDistance > Math.max(gates.mouthDistanceWorld, sourceMouthDistance + 3) ||
         (sourceCrossings > 0 && renderCrossings === 0)) {
         const mouthProjection = nearestPathProjection(mouth, source, sourceIndex);
-        markLocalSegment(segments, mouthProjection.sourceIndex, segmentCount, closed, 1);
+        markLocalSegment(segments, mouthProjection.sourceIndex, segmentCount, closed, padding);
         reasons["protected-mouth"] = (reasons["protected-mouth"] || 0) + 1;
       }
     }
@@ -821,12 +813,12 @@ function forEachBoundsCell(bounds, cellSize, visit) {
   }
 }
 
-function visvalingam(points, threshold, closed) {
-  if (closed) return simplifyClosed(points, threshold);
-  return simplifyOpenVisvalingam(points, threshold);
+function visvalingam(points, threshold, closed, maxChord = Infinity) {
+  if (closed) return simplifyClosed(points, threshold, maxChord);
+  return simplifyOpenVisvalingam(points, threshold, maxChord);
 }
 
-function simplifyOpenVisvalingam(points, threshold) {
+function simplifyOpenVisvalingam(points, threshold, maxChord) {
   if (points.length <= 2 || threshold <= 0) return points.map(copyPoint);
   const areaLimit = threshold * threshold;
   const nodes = points.map((point, index) => ({
@@ -845,9 +837,10 @@ function simplifyOpenVisvalingam(points, threshold) {
     const node = nodes[candidate.index];
     if (node.removed || node.version !== candidate.version) continue;
     if (candidate.area >= areaLimit) break;
-    node.removed = true;
     const previous = nodes[node.previous];
     const next = nodes[node.next];
+    if (worldDistance(previous.point, next.point) > maxChord) continue;
+    node.removed = true;
     previous.next = node.next;
     next.previous = node.previous;
     if (previous.previous !== -1) pushVisvalingamCandidate(heap, nodes, previous.index);
@@ -906,10 +899,10 @@ function compareHeapEntry(a, b) {
   return a.area - b.area || a.index - b.index;
 }
 
-function simplifyClosed(points, threshold) {
+function simplifyClosed(points, threshold, maxChord) {
   const unique = stripClosure(points);
   if (unique.length <= 3) return closeRing(unique);
-  const simplified = simplifyOpenVisvalingam([...unique, unique[0]], threshold);
+  const simplified = simplifyOpenVisvalingam([...unique, unique[0]], threshold, maxChord);
   return simplified.length >= 4 ? closeRing(stripClosure(simplified)) : closeRing(unique.slice(0, 3));
 }
 

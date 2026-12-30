@@ -155,6 +155,7 @@ export function createEconomyPanel(documentRef, manager, callbacks = {}) {
   };
 
   const record = manager.registerPanel(ECONOMY_PANEL_ID, {
+    historyActions: callbacks.historyActions,
     title: "经济总览",
     left: 548,
     top: 124,

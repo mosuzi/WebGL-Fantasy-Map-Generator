@@ -285,6 +285,8 @@ export class CityIconWebglLayer {
     gl.depthMask(false);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    // 点层与城镇四边形使用不同的抗锯齿覆盖，先提交点层，避免交叠处的透明像素逐帧变化。
+    gl.flush?.();
     gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.instances.length);
 
     if (previous) restoreGlState(gl, previous);
@@ -509,9 +511,11 @@ void main() {
   v_sizeFactor = min(cameraSizeFactor(u_cameraScale), a_maxSizeFactor / 1.20) * a_tierScale;
   vec2 sizeBacking = u_baseSizeCss * u_pixelRatio * v_sizeFactor;
   vec2 anchorBacking = vec2(0.0, sizeBacking.y * 0.32);
-  vec2 clipOffset = (a_corner * sizeBacking + anchorBacking) / u_viewportBacking * 2.0;
+  // 小图标的 1px 外描边和抗锯齿带会伸出原四边形，扩大绘制范围但保持轮廓尺寸。
+  vec2 quadBacking = sizeBacking + vec2(3.0 * u_pixelRatio);
+  vec2 clipOffset = (a_corner * quadBacking + anchorBacking) / u_viewportBacking * 2.0;
   gl_Position = vec4(centerClip + clipOffset, 0.0, 1.0);
-  v_iconUv = a_corner * 2.0;
+  v_iconUv = a_corner * 2.0 * quadBacking / sizeBacking;
   v_minScale = a_minScale;
   v_visibilityFrom = a_visibilityFrom;
   v_visibilityTarget = a_visibilityTarget;
@@ -573,7 +577,9 @@ float polygonOutlineDistance(vec2 p, int count, float rotation, float innerRadiu
 
 float portOutlineDistance(vec2 p) {
   float ring = abs(length(p) - 0.7);
-  if (abs(p.x) < 0.18 && abs(p.y) > 0.53) ring = 1000.0;
+  // 缺口内取到弧端的距离。突变的哨兵值会让 fwidth 在断口整排产生虚影。
+  const vec2 tip = vec2(0.18, sqrt(0.7 * 0.7 - 0.18 * 0.18));
+  if (abs(p.x) * tip.y < abs(p.y) * tip.x) ring = length(abs(p) - tip);
   float waterGap = segmentDistance(p, vec2(-0.24, -0.68), vec2(0.24, -0.68));
   return min(ring, waterGap);
 }

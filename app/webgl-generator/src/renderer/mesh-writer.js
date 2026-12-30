@@ -23,7 +23,9 @@ export function pushWorldPolylineMesh(vertices, context, points, color, widthWor
   const radius = Math.max(0.05, widthWorld / 2);
   const segmentCount = ringClosed ? path.length : path.length - 1;
 
-  if (dashWorld && pushDashedWorldPolylineMesh(vertices, context, path, segmentCount, color, radius, maxSegmentWorld, dashWorld)) return;
+  const connected = joinMode === "connected" && maxSegmentWorld === Infinity;
+  if (dashWorld && pushDashedWorldPolylineMesh(vertices, context, path, segmentCount, color, radius, maxSegmentWorld, dashWorld, connected)) return;
+  if (connected) return pushWorldStrokeStrip(vertices, context, path, color, radius, ringClosed);
 
   for (let index = 0; index < segmentCount; index++) {
     const start = path[index];
@@ -41,13 +43,22 @@ export function pushWorldPolylineMesh(vertices, context, points, color, widthWor
   }
 }
 
-function pushDashedWorldPolylineMesh(vertices, context, path, segmentCount, color, radius, maxSegmentWorld, dash) {
+function pushWorldStrokeStrip(vertices, context, path, color, radius, closed) {
+  if (path.length === 2) return pushWorldLineQuad(vertices, context, path[0], path[1], color, radius);
+  // The stationary buffer is in map units. Normalize with the map extent, independent of zoom and DPR.
+  const {graphWidth: width, graphHeight: height} = context.map.metadata;
+  pushStrokeStrip(vertices, {canvas: {width, height}}, path.map(([x, y]) => ({x, y})), 2 * radius, color, null, closed);
+}
+
+function pushDashedWorldPolylineMesh(vertices, context, path, segmentCount, color, radius, maxSegmentWorld, dash, connected) {
   const dashLength = Math.max(0, Number(dash.dashWorld) || 0);
   const gapLength = Math.max(0, Number(dash.gapWorld) || 0);
   const patternLength = dashLength + gapLength;
   if (!Number.isFinite(patternLength) || patternLength <= 0.0001) return false;
 
   let phase = 0;
+  let run = null, firstRun = null;
+  const ring = connected && path.length === segmentCount;
   for (let index = 0; index < segmentCount; index++) {
     const start = path[index];
     const end = path[(index + 1) % path.length];
@@ -65,12 +76,25 @@ function pushDashedWorldPolylineMesh(vertices, context, path, segmentCount, colo
       if (drawing) {
         const from = position / length;
         const to = (position + step) / length;
-        pushWorldLineQuad(vertices, context, [start[0] + dx * from, start[1] + dy * from], [start[0] + dx * to, start[1] + dy * to], color, radius);
+        const a = [start[0] + dx * from, start[1] + dy * from], b = [start[0] + dx * to, start[1] + dy * to];
+        if (!connected) pushWorldLineQuad(vertices, context, a, b, color, radius);
+        else {
+          run ??= [a];
+          run.push(b);
+        }
       }
       position += step;
       phase = (phase + step) % patternLength;
+      if (run && step === remainingPattern) {
+        if (ring && !firstRun) firstRun = run;
+        else pushWorldStrokeStrip(vertices, context, run, color, radius, false);
+        run = null;
+      }
     }
   }
+  if (run && firstRun) run.push(...firstRun.slice(1));
+  const tail = run || firstRun;
+  if (tail) pushWorldStrokeStrip(vertices, context, tail, color, radius, false);
   return true;
 }
 
@@ -134,9 +158,17 @@ function pushWorldCircle(vertices, context, center, radius, color, segments = 10
 }
 
 export function pushScreenPolyline(vertices, context, points, color, widthPx, dash = null, minimumSpacing = 0.5, capEnds = null) {
-  const screenPoints = points
-    .map(point => worldToScreenPixel(context, point))
-    .filter((point, index, list) => index === 0 || Math.hypot(point.x - list[index - 1].x, point.y - list[index - 1].y) > minimumSpacing);
+  const screenPoints = [];
+  for (let index = 0; index < points.length; index++) {
+    const point = worldToScreenPixel(context, points[index]);
+    const last = screenPoints.at(-1);
+    // Compare with the last retained station. Dense samples can otherwise erase a whole bend.
+    if (last) {
+      const distance = Math.hypot(point.x - last.x, point.y - last.y);
+      if (distance <= 1e-6 || (distance <= minimumSpacing && index < points.length - 1)) continue;
+    }
+    screenPoints.push(point);
+  }
   if (screenPoints.length < 2) return;
   if (dash) {
     pushDashedScreenPolyline(vertices, context, screenPoints, color, widthPx, dash);
@@ -158,7 +190,7 @@ export function pushVariableScreenPolyline(vertices, context, points, widths, co
     if (screenColors) screenColors.push(colors[index] || colors[colors.length - 1] || color);
   }
   if (screenPoints.length < 2) return;
-  pushVariableSolidScreenPolyline(vertices, context, screenPoints, screenWidths, color, screenColors);
+  pushStrokeStrip(vertices, context, screenPoints, screenWidths, color, screenColors);
 }
 
 function pushDashedScreenPolyline(vertices, context, screenPoints, color, widthPx, dash) {
@@ -232,42 +264,21 @@ function visibleSegmentInterval(start, end, canvas, padding) {
 
 function pushSolidScreenPolyline(vertices, context, screenPoints, color, widthPx, roundCaps = false, capEnds = null) {
   const half = widthPx / 2;
-  const left = [];
-  const right = [];
-
-  for (let index = 0; index < screenPoints.length; index++) {
-    const previous = screenPoints[Math.max(0, index - 1)];
-    const current = screenPoints[index];
-    const next = screenPoints[Math.min(screenPoints.length - 1, index + 1)];
-    const before = normalizeScreenVector(current.x - previous.x, current.y - previous.y);
-    const after = normalizeScreenVector(next.x - current.x, next.y - current.y);
-    const blended = normalizeScreenVector(before.x + after.x, before.y + after.y);
-    const tangent = index === 0 ? after : index === screenPoints.length - 1 ? before : (blended.x || blended.y ? blended : after);
-    const normalBefore = normalForVector(before.x || after.x, before.y || after.y);
-    const normalAfter = normalForVector(after.x || before.x, after.y || before.y);
-    const miter = normalForVector(tangent.x, tangent.y);
-    const dot = Math.max(0.3, Math.abs(miter.x * normalAfter.x + miter.y * normalAfter.y));
-    const length = Math.min(half / dot, half * 2.6);
-    let capShift = 0;
-    if (!roundCaps && index === 0 && capEnds?.start !== false) capShift = -half;
-    if (!roundCaps && index === screenPoints.length - 1 && capEnds?.end !== false) capShift = half;
-    const capBase = {
-      x: current.x + tangent.x * capShift,
-      y: current.y + tangent.y * capShift
-    };
-    const normal = index === 0 ? normalAfter : index === screenPoints.length - 1 ? normalBefore : miter;
-    left.push({x: capBase.x + normal.x * length, y: capBase.y + normal.y * length});
-    right.push({x: capBase.x - normal.x * length, y: capBase.y - normal.y * length});
+  if (!roundCaps) {
+    if (capEnds?.start !== false) extendCap(screenPoints[0], screenPoints[1], half);
+    if (capEnds?.end !== false) extendCap(screenPoints.at(-1), screenPoints.at(-2), half);
   }
-
-  for (let index = 0; index < left.length - 1; index++) {
-    pushScreenTriangle(vertices, context, left[index], left[index + 1], right[index + 1], color);
-    pushScreenTriangle(vertices, context, left[index], right[index + 1], right[index], color);
-  }
+  pushStrokeStrip(vertices, context, screenPoints, widthPx, color);
   if (roundCaps && widthPx >= 1.5) {
     pushRoundScreenCap(vertices, context, screenPoints[0], screenPoints[1], half, color);
     pushRoundScreenCap(vertices, context, screenPoints.at(-1), screenPoints.at(-2), half, color);
   }
+}
+
+function extendCap(point, inside, radius) {
+  const tangent = normalizeScreenVector(point.x - inside.x, point.y - inside.y);
+  point.x += tangent.x * radius;
+  point.y += tangent.y * radius;
 }
 
 function pushRoundScreenCap(vertices, context, center, inside, radius, color) {
@@ -281,32 +292,53 @@ function pushRoundScreenCap(vertices, context, center, inside, radius, color) {
   }
 }
 
-function pushVariableSolidScreenPolyline(vertices, context, screenPoints, widthPxByPoint, color, colors = null) {
-  let end = null;
-  for (let index = 0; index < screenPoints.length; index++) {
-    const half = Math.max(0, widthPxByPoint[index] / 2);
+function pushStrokeStrip(vertices, context, screenPoints, widths, color, colors = null, closed = false) {
+  const constant = typeof widths === "number";
+  let end = null, first = null;
+  const count = screenPoints.length;
+  for (let index = 0; index < count; index++) {
+    const half = Math.max(0, (constant ? widths : widths[index]) / 2);
     const current = screenPoints[index];
-    const previous = screenPoints[index - 1], next = screenPoints[index + 1];
+    const previous = screenPoints[index - 1] || (closed ? screenPoints[count - 1] : null);
+    const next = screenPoints[index + 1] || (closed ? screenPoints[0] : null);
     const stationColor = colors?.[index] || color;
-    const {incoming, outgoing, join} = variableLineStation(current, previous, next, half);
+    const {incoming, outgoing, join} = lineStation(current, previous, next, half, constant);
     if (end) {
       const startColor = colors?.[index - 1] || color;
       pushScreenGradientTriangle(vertices, context, end[0], incoming[0], incoming[1], startColor, stationColor, stationColor);
       pushScreenGradientTriangle(vertices, context, end[0], incoming[1], end[1], startColor, stationColor, startColor);
     }
     if (join) pushVariableLineJoin(vertices, context, current, half, join, stationColor);
+    if (closed && !index) first = incoming;
     end = outgoing;
+  }
+  if (first && end) {
+    pushScreenTriangle(vertices, context, end[0], first[0], first[1], color);
+    pushScreenTriangle(vertices, context, end[0], first[1], end[1], color);
   }
 }
 
-function variableLineStation(point, previous, next, radius) {
+function lineStation(point, previous, next, radius, constant) {
   const before = previous && normalizeScreenVector(point.x - previous.x, point.y - previous.y);
   const after = next && normalizeScreenVector(next.x - point.x, next.y - point.y);
   const incoming = perpendicularEnds(point, before || after, radius);
   const outgoing = next && previous ? perpendicularEnds(point, after, radius) : incoming;
   if (!before || !after || !radius) return {incoming, outgoing};
   const dot = before.x * after.x + before.y * after.y;
-  const angle = Math.atan2(before.x * after.y - before.y * after.x, dot);
+  const cross = before.x * after.y - before.y * after.x;
+  // A short miter is exact on shallow turns; at a tight bend round the outside instead of clipping the width.
+  if (constant && dot > 0.94) {
+    const inset = radius * cross / (1 + dot);
+    if (2 * Math.abs(inset) <= Math.min(Math.hypot(point.x - previous.x, point.y - previous.y), Math.hypot(next.x - point.x, next.y - point.y))) {
+      const x = before.x * inset, y = before.y * inset;
+      incoming[0].x -= x;
+      incoming[0].y -= y;
+      incoming[1].x += x;
+      incoming[1].y += y;
+      return {incoming, outgoing: incoming};
+    }
+  }
+  const angle = Math.atan2(cross, dot);
   if (Math.abs(angle) < 1e-6) return {incoming, outgoing: incoming};
 
   // Both strips retain their own perpendicular width. Trim the inside overlap when the two banks meet locally.
@@ -370,11 +402,6 @@ function normalizeScreenVector(x, y) {
   const length = Math.hypot(x, y);
   if (length <= 0.000001) return {x: 0, y: 0};
   return {x: x / length, y: y / length};
-}
-
-function normalForVector(x, y) {
-  const vector = normalizeScreenVector(x, y);
-  return {x: -vector.y, y: vector.x};
 }
 
 export function pushVertex(vertices, x, y, color) {

@@ -15,7 +15,9 @@ import {
   replaceUserVisualThemes,
   resolveVisualTheme,
   updateUserVisualThemeDocument,
-  upsertUserVisualTheme
+  upsertUserVisualTheme,
+  visualThemeOptions,
+  themeMenuOptions
 } from "../app/webgl-generator/src/renderer/themes.js";
 import {EditHistory} from "../app/webgl-generator/src/runtime/edit-history.js";
 import {resolveLabelStyle} from "../app/webgl-generator/src/runtime/label-style-registry.js";
@@ -35,6 +37,15 @@ assert.equal(new Set(defaultHeightRgb).size, 81, "默认高度色带存在无法
 assert.ok(defaultHeightColors[0][1] > defaultHeightColors[0][0] && defaultHeightColors[0][1] > defaultHeightColors[0][2], "低地没有使用低饱和墨绿色");
 assert.ok(defaultHeightColors.at(-1)[0] > defaultHeightColors.at(-1)[1] && defaultHeightColors.at(-1)[0] > defaultHeightColors.at(-1)[2], "高地没有趋向低饱和暗红色");
 
+replaceUserVisualThemes([]);
+const firstCopy = upsertUserVisualTheme(createUserVisualThemeDocument());
+const secondCopy = upsertUserVisualTheme(createUserVisualThemeDocument());
+assert.notEqual(firstCopy.id, secondCopy.id);
+assert.notEqual(firstCopy.label, secondCopy.label);
+const legacyCopy = upsertUserVisualTheme({...firstCopy, id: "user-same-label"});
+const options = themeMenuOptions(visualThemeOptions());
+assert.equal(new Set(options.map(o => o.label)).size, options.length, "菜单中的旧档同名副本应当可区分");
+assert.deepEqual(exportVisualThemeDocument(legacyCopy.id), {...firstCopy, id: legacyCopy.id});
 replaceUserVisualThemes([]);
 const beforeInvalid = JSON.stringify(listUserVisualThemeDocuments());
 assert.throws(() => normalizeVisualThemeDocument("{bad"), /有效 JSON/);

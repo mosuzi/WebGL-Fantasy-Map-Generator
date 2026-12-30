@@ -266,7 +266,10 @@ assert.match(stylesSource, /\.label-style-panel \.ui-slider-field-has-unit\s*\{[
 assert.match(stylesSource, /\.label-style-panel \.ui-slider-field > span:first-child\s*\{[^}]*white-space:\s*nowrap;/, "样式页滑动条标签仍可能折行");
 assert.match(stylesSource, /\.style-scope-navigation,\s*\.style-category-card\s*\{[^}]*min-width:\s*0;/, "二级样式层级没有防止窄面板横向溢出");
 assert.match(stylesSource, /\.style-scope-navigation\s*\{[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap;[^}]*padding:\s*2px 0 4px;/, "样式类别入口没有使用低占位的可换行布局");
-assert.match(stylesSource, /\.control-panel-tabs,\s*\.style-scope-segmented\s*\{[^}]*--control-panel-tab-height:\s*30px;[^}]*--control-panel-tab-gap:\s*6px;[^}]*--control-panel-tab-border:\s*#33444f;[^}]*--control-panel-tab-radius:\s*6px;[^}]*--control-panel-tab-active-background:\s*#2b2415;/, "两级 tab 没有共享同一套视觉 token");
+const panelTheme = await readFile(new URL("../app/webgl-generator/src/panel-theme.css", import.meta.url), "utf8");
+assert.match(panelTheme, /--panel-border:\s*#c4b18a;/);
+assert.match(panelTheme, /--panel-accent-soft:\s*#dce7df;/);
+assert.match(stylesSource, /\.control-panel-tabs,\s*\.style-scope-segmented\s*\{[^}]*--control-panel-tab-height:\s*30px;[^}]*--control-panel-tab-gap:\s*6px;[^}]*--control-panel-tab-border:\s*var\(--panel-border\);[^}]*--control-panel-tab-radius:\s*6px;[^}]*--control-panel-tab-active-background:\s*var\(--panel-accent-soft\);/, "两级 tab 没有共享同一套视觉 token");
 assert.match(stylesSource, /\.style-scope-segmented\s*\{[^}]*flex:\s*0 1 216px;[^}]*--ui-segmented-height:\s*var\(--control-panel-tab-height\);/, "样式类别按钮没有保持紧凑宽度并对齐顶层 tab 高度");
 assert.match(stylesSource, /\.style-scope-segmented \.ui-segmented-el\s*\{[^}]*padding:\s*0;[^}]*background:\s*transparent;/, "二级 tab 最外层容器与标签之间仍有空隙");
 assert.match(stylesSource, /\.style-scope-segmented \.ui-segmented-el \.el-segmented__group\s*\{[^}]*gap:\s*var\(--control-panel-tab-gap\);[^}]*padding:\s*0;[^}]*border:\s*0;[^}]*background:\s*transparent;/, "二级 tab 容器与首尾标签之间仍有内缩空隙");

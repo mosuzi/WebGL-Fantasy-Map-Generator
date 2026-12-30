@@ -1906,7 +1906,30 @@ function refreshMilitaryStatusMetadata(map) {
   }, {});
 }
 
-function refreshMilitaryTroopMetadata(map) {
+// 明细在锁对象归还后才是最终编制。统计只读锁国，不改写其既有政策。
+export function refreshMergedMilitary(map, preserved) {
+  const lockedStates = new Set(preserved.lockedStates.map(state => Number(state.i ?? state.id)));
+  refreshMilitaryTroopMetadata(map, lockedStates);
+  refreshMilitaryStatusMetadata(map);
+  const military = map.pack.military;
+  const states = map.pack.states.filter(s => s?.i && !s.removed && s.military?.length);
+  Object.assign(military.metadata, {
+    statesWithMilitary: states.length, fronts: military.fronts?.length || 0,
+    campaigns: military.campaigns?.length || 0, events: military.events?.length || 0
+  });
+  for (const state of states) {
+    if (!state.militaryDiagnostics || lockedStates.has(state.i)) continue;
+    const naval = state.military.filter(r => r.n).length;
+    Object.assign(state.militaryDiagnostics, {
+      regiments: state.military.length, navalRegiments: naval,
+      landRegiments: state.military.length - naval, generatedTroops: state.militaryPolicy?.generatedTroops
+    });
+  }
+  syncMilitaryStateMirrors(map);
+  map.military = military;
+}
+
+function refreshMilitaryTroopMetadata(map, lockedStates = null) {
   const military = map?.pack?.military || map?.military;
   if (!military?.metadata) return;
   const states = map?.pack?.states || map?.politics?.states || [];
@@ -1914,7 +1937,7 @@ function refreshMilitaryTroopMetadata(map) {
   military.metadata.regiments = regiments.length;
   military.metadata.troops = roundValue(regiments.reduce((sum, regiment) => sum + Number(regiment.a || 0), 0), 0);
   military.metadata.navalRegiments = regiments.filter(regiment => regiment.n).length;
-  for (const state of states) refreshStateGeneratedTroops(state);
+  for (const state of states) if (!lockedStates?.has(state?.i)) refreshStateGeneratedTroops(state);
 }
 
 function refreshStateGeneratedTroops(state) {

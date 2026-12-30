@@ -34,6 +34,16 @@ try {
   await openPanel(page, "open-height-panel", "height-panel");
   const heightPanel = page.locator('.floating-panel[data-panel-id="height-panel"]');
   const heightAdvanced = heightPanel.locator("details.height-advanced-section");
+  assert.equal(await heightAdvanced.count(), 0, "玩家模式不应加载高级面板");
+  await heightPanel.getByRole("toolbar", {name: "高度画笔工具", exact: true}).waitFor();
+  await heightPanel.getByRole("toolbar", {name: "平滑范围操作", exact: true}).waitFor();
+  await heightPanel.getByRole("button", {name: "导入工作台", exact: true}).waitFor();
+  await page.evaluate(() => {
+    window.__webglGeneratorDebug.enabled = true;
+    window.__webglGeneratorDebug.collapse();
+    window.__webglGeneratorApp.panelManager.open("height-panel");
+  });
+  await heightAdvanced.waitFor();
   assert.equal(await heightAdvanced.getAttribute("open"), null, "高度高级区不应默认展开");
   await heightPanel.getByRole("button", {name: "启用高度编辑", exact: true}).waitFor();
   await heightPanel.getByRole("group", {name: "高度编辑动作", exact: true}).waitFor();
@@ -46,13 +56,18 @@ try {
   await heightPanel.getByText("选区地形模板", {exact: true}).waitFor();
   await heightPanel.getByText("多步骤地形模板", {exact: true}).waitFor();
 
+  await page.evaluate(() => {window.__webglGeneratorDebug.enabled = false;});
+  await heightAdvanced.waitFor({state: "detached"});
   await openPanel(page, "open-military-panel", "military-panel");
   const militaryPanel = page.locator('.floating-panel[data-panel-id="military-panel"]');
   const militaryAdvanced = militaryPanel.locator("details.military-advanced-section");
   assert.equal(await militaryAdvanced.getAttribute("open"), null, "军事高级区不应默认展开");
   await militaryPanel.getByRole("button", {name: "重新生成军事", exact: true}).waitFor();
   await militaryPanel.locator(".object-table").waitFor();
-  await militaryPanel.getByRole("button", {name: "调整态势", exact: true}).waitFor();
+  await militaryPanel.getByRole("button", {name: "批量态势", exact: true}).waitFor();
+  await militaryPanel.locator(".object-table-row").first().click();
+  const status = militaryPanel.locator('[data-inline-label="态势"] select');
+  assert.ok(await status.isEnabled() && await status.locator("option").count() > 1, "无法在详情中调整态势");
   await militaryPanel.getByRole("button", {name: "兵种比例", exact: true}).waitFor();
   assert.equal(await militaryPanel.locator("#military-event-chain-filter").isVisible(), false, "军事战报筛选在首开时可见");
   await militaryAdvanced.locator("summary").click();

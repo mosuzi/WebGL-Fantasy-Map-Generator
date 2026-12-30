@@ -1,4 +1,4 @@
-import {captureCityScaleVisualSnapshot, refreshCityScaleVisuals, restoreCityScaleVisualSnapshot} from "./city-visuals.js";
+import {captureCityScaleVisualSnapshot, createCityScaleContext, deriveCityScale, refreshCityScaleVisuals, restoreCityScaleVisualSnapshot} from "./city-visuals.js";
 
 const GROUPS = [
   ["state", "politics.states", "pack.states"],
@@ -19,11 +19,13 @@ export function createCityPopulationTransaction(cityId, value, {faultInjector} =
     return {city, burg};
   }
   return {
+    getScaleCityIds() {
+      return after?.visuals.map(item => item.cityId) || [];
+    },
     getReplicaPaths() {
       if (!after) return [];
-      const item = after.visuals[0];
       return [...before.fields.map(({path, exists}) => exists ? path : path.slice(0, path.lastIndexOf("."))),
-        `settlements.cities.${item.cityId}`, `pack.burgs.${item.burgId}`];
+        ...after.visuals.flatMap(item => [`settlements.cities.${item.cityId}`, `pack.burgs.${item.burgId}`])];
     },
     isNoop({map}) {
       const {city, burg} = target(map);
@@ -37,7 +39,8 @@ export function createCityPopulationTransaction(cityId, value, {faultInjector} =
       for (const [index, [, ...roots]] of GROUPS.entries()) {
         for (const root of roots) if (get(map, `${root}.${owners[index]}`)) paths.push(`${root}.${owners[index]}.urban`);
       }
-      before = capture(map, paths, cityId);
+      const previous = createCityScaleContext(map.settlements.cities, map.pack.burgs);
+      before = capture(map, paths, []);
       try {
         city.population = burg.population = population;
         const totals = GROUPS.map(() => 0);
@@ -58,9 +61,21 @@ export function createCityPopulationTransaction(cityId, value, {faultInjector} =
         });
         map.settlements.metadata ||= {};
         Object.assign(map.settlements.metadata, {totalPopulation: Number(totalPopulation.toFixed(9)), maxPopulation});
-        refreshCityScaleVisuals(map, {cityIds: [cityId]});
+        const context = createCityScaleContext(map.settlements.cities, map.pack.burgs);
+        const cityIds = [cityId];
+        // 只跟随本次分位点变化跨档的城镇，保留无关旧档字段和玩家指定的图形。
+        if (previous.p90Population !== context.p90Population) {
+          for (const item of map.settlements.cities) {
+            if (!item || item.removed || item.id === cityId) continue;
+            const mirror = map.pack.burgs[item.burgId];
+            if (!mirror?.i || mirror.removed) continue;
+            if (deriveCityScale(item, previous, mirror) !== deriveCityScale(item, context, mirror)) cityIds.push(item.id);
+          }
+        }
+        before.visuals = captureCityScaleVisualSnapshot(map, cityIds);
+        refreshCityScaleVisuals(map, {cityIds, context});
         faultInjector?.();
-        after = capture(map, paths, cityId);
+        after = capture(map, paths, cityIds);
       } catch (error) {restore(map, before); throw error;}
     },
     revert({map}) {
@@ -76,13 +91,13 @@ function owner(map, city, burg, key) {
   return Number.isInteger(value) && value >= 0 ? value : 0;
 }
 function get(root, path) {return path.split(".").reduce((value, key) => value?.[key], root);}
-function capture(map, paths, cityId) {
+function capture(map, paths, cityIds) {
   return {
     fields: paths.map(path => {
       const keys = path.split("."), key = keys.pop(), parent = get(map, keys.join("."));
       return {path, exists: Object.hasOwn(parent, key), value: structuredClone(parent[key])};
     }),
-    visuals: captureCityScaleVisualSnapshot(map, [cityId])
+    visuals: captureCityScaleVisualSnapshot(map, cityIds)
   };
 }
 function restore(map, snapshot) {

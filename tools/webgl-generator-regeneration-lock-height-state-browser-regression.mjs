@@ -36,7 +36,7 @@ try {
   const report = await page.evaluate(async () => {
     const api = window.webglGeneratorApi;
     const app = window.__webglGeneratorApp;
-    const result = {height: {}, noop: {}, state: {}, conflict: {}};
+    const result = {height: {}, full: {}, state: {}, conflict: {}};
 
     await newMap("lock-height-downstream", 3000);
     const downstreamLocks = representativeDownstreamReferences();
@@ -56,11 +56,32 @@ try {
     if (!baseLocks.length) throw new Error("高度基础固定图没有可锁对象");
     unwrap(api.regenerationLocks.setMany(baseLocks, true), "lock all height base objects");
     app.editHistory.clear();
-    const noopBefore = transactionSnapshot();
-    const noop = unwrap(await api.edit.height.rebuildBaseDerived({confirm: true}), "height base full lock noop");
-    if (noop.executed !== false) throw new Error(`高度基础全锁未返回 no-op：${JSON.stringify(noop)}`);
-    assertSameTransaction(noopBefore, transactionSnapshot(), "高度基础全锁 no-op");
-    result.noop = {locks: baseLocks.length, executed: noop.executed};
+    const before = transactionSnapshot();
+    const lockedBase = snapshotReferences(baseLocks);
+    const denied = await api.edit.height.rebuildBaseDerived({confirm: false});
+    if (denied.ok !== false || !denied.error?.message?.includes("confirm")) throw new Error("缺少确认时必须明确拒绝");
+    assertSameTransaction(before, transactionSnapshot(), "高度基础全锁取消");
+    // 第 365 项：全锁也要独立生成，只有最终合并才能读回旧对象。
+    const full = unwrap(await api.edit.height.rebuildBaseDerived({confirm: true}), "height base full lock");
+    if (!full.executed || full.steps?.length !== 3) throw new Error("高度基础全锁没有执行全部三步");
+    const after = transactionSnapshot();
+    for (const kind of ["features", "rivers", "states"]) assertSingleTransaction(before, after, "高度基础全锁", kind);
+    assertDeepEqual(snapshotReferences(baseLocks), lockedBase, "高度基础全锁对象");
+    const {pack, politics, settlements} = app.map;
+    for (const [field, rows] of [["states", pack.states], ["provinces", pack.provinces]]) {
+      if (politics.metadata[field] !== active(rows, true).length) throw new Error("高度重建后政区摘要不符：" + field);
+    }
+    for (const city of active(settlements.cities)) {
+      const burg = pack.burgs[city.burgId];
+      for (const key of ["province", "state"]) {
+        if (city[key] !== burg[key] || burg[key] !== pack.cells[key][city.packCell]) throw new Error("城市归属与领土不符：" + city.id);
+      }
+    }
+    unwrap(await api.history.undo(), "full height undo");
+    if (transactionSnapshot().map !== before.map) throw new Error("高度全锁撤销没有完整恢复原图");
+    unwrap(await api.history.redo(), "full height redo");
+    if (transactionSnapshot().map !== after.map) throw new Error("高度全锁重做没有精确重放");
+    result.full = {locks: baseLocks.length, executed: full.executed, steps: full.steps.length};
 
     await newMap("lock-state-bundle", 3000);
     const politicalLocks = representativePoliticalReferences();

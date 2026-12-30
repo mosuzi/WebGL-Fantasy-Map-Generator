@@ -56,11 +56,14 @@ for (const signature of ["safeActions", "dangerActions", "ui-panel-action-divide
 assert(buttonSource.includes('props.variant === "danger"'), "公共按钮缺少危险操作样式");
 assert(styleSource.includes(".danger-action.el-button"), "危险操作样式未落地");
 
-assert(managerSource.includes('close.className = "ui-close-button floating-panel-close"'), "主面板关闭按钮未接入统一类");
-assert(managerSource.includes('close.textContent = "×"'), "主面板关闭符号未统一");
+assert(managerSource.includes('close.className = "ui-close-button ui-window-close floating-panel-close"'), "主面板关闭按钮未接入统一类");
+assert(managerSource.includes('close.setAttribute("aria-label", "关闭面板")'), "关闭按钮缺少可访问名称");
+assert(!managerSource.includes('close.textContent = "×"'), "旧文本叉号不可与统一图标重叠");
+assert.match(styleSource, /\.ui-window-close\)::before\s*\{[^}]*mask: var\(--window-title-icon\)/, "关闭按钮未使用标题图标");
+assert.match(styleSource, /\.ui-window-close\s*\{\s*--window-title-icon:[^\n]*M6 6l12 12m0-12L6 18/, "关闭符号缺少交叉线");
 for (const name of ["ControlPanel.vue", "HeightPanel.vue"]) assert(components.get(name)?.includes("ui-close-button"), `${name} 关闭按钮未接入统一类`);
 const treeSource = await read("../app/webgl-generator/src/ui/vue/components/base/UiTreeDisplayPanel.vue");
-assert(treeSource.includes("ui-close-button ui-tree-display-close"), "树状浮层关闭按钮未接入统一类");
+assert(treeSource.includes("ui-close-button ui-window-close ui-tree-display-close"), "树状浮层关闭按钮未接入统一类");
 
 console.log(JSON.stringify({
   ok: true,

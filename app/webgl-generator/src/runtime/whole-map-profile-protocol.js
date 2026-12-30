@@ -210,7 +210,7 @@ function validateDocumentMetadataShape(value, path) {
     schemaVersion: safeInteger(metadata.schemaVersion, `${path}.schemaVersion`, {positive: true}),
     checksum,
     gridCells: safeInteger(metadata.gridCells, `${path}.gridCells`, {positive: true}),
-    packCells: safeInteger(metadata.packCells, `${path}.packCells`, {positive: true})
+    packCells: safeInteger(metadata.packCells, `${path}.packCells`, {positive: metadata.packCells !== 0})
   });
 }
 
@@ -260,13 +260,16 @@ function wholeMapCellCount(map, kind) {
   const identityCells = kind === "grid" ? map?.grid?.cells?.i : map?.pack?.cells?.i;
   const fallbackCells = kind === "grid" ? map?.grid?.cells?.h : null;
   const count = collectionLength(identityCells) || collectionLength(fallbackCells);
-  const actual = safeInteger(count, `wholeMap.document.${kind}Cells`, {positive: true});
+  // Deep water is excluded from Pack. A real empty mesh is distinct from a missing identity column.
+  const emptyPack = kind === "pack" && [identityCells, map?.pack?.cells?.h, map?.pack?.cells?.g].every(column =>
+    (Array.isArray(column) || ArrayBuffer.isView(column)) && column.length === 0);
+  const actual = safeInteger(count, `wholeMap.document.${kind}Cells`, {positive: !emptyPack});
   const declared = kind === "grid"
     ? [map?.metadata?.gridCells, map?.grid?.metadata?.actualCells]
     : [map?.metadata?.packCells, map?.pack?.metadata?.cells];
   for (const value of declared) {
     if (value === undefined || value === null || value === "") continue;
-    if (safeInteger(value, `wholeMap.document.${kind}CellsMetadata`, {positive: true}) !== actual) {
+    if (safeInteger(value, `wholeMap.document.${kind}CellsMetadata`, {positive: !emptyPack}) !== actual) {
       throw protocolError("whole-map-document-cell-count-mismatch", `整图文档 ${kind} cell metadata 与 identity 容器不一致`);
     }
   }

@@ -152,14 +152,34 @@ function pairCampaigns(left, right, leftId, rightId) {
   return leftCampaigns;
 }
 
-function pairChronicleEntries(entries, left, right) {
+function mentionsPair(entry, left, right) {
   const leftName = String(left?.name || left?.fullName || "").trim();
   const rightName = String(right?.name || right?.fullName || "").trim();
-  if (!leftName || !rightName) return [];
-  return clonePlain((entries || []).filter(entry => {
-    const text = Array.isArray(entry) ? entry.join(" ") : String(entry || "");
-    return text.includes(leftName) && text.includes(rightName);
-  }));
+  if (!leftName || !rightName) return false;
+  const text = Array.isArray(entry) ? entry.join(" ") : String(entry || "");
+  return text.includes(leftName) && text.includes(rightName);
+}
+
+function pairChronicleEntries(entries, left, right) {
+  return clonePlain((entries || []).filter(entry => mentionsPair(entry, left, right)));
+}
+
+// 旧纪事只有文字，没有国家编号。按原有双国名规则一次筛出锁定事件，保留次序和同文事件。
+export function lockedDiplomacyChronicle(states, pairs) {
+  if (!pairs.length) return null;
+  const entries = states?.[0]?.diplomacy;
+  if (!Array.isArray(entries)) return null;
+  const matches = entry => pairs.some(({leftId, rightId}) => mentionsPair(entry, states[leftId], states[rightId]));
+  return clonePlain(entries.filter(matches));
+}
+
+export function mergeDiplomacyChronicle(states, pairs, previous) {
+  if (!states?.[0]) return [];
+  const generated = states[0].diplomacy || [];
+  const matches = entry => pairs.some(({leftId, rightId}) => mentionsPair(entry, states[leftId], states[rightId]));
+  const chronicle = [...(previous || []), ...generated.filter(entry => !matches(entry))];
+  states[0].diplomacy = chronicle;
+  return chronicle;
 }
 
 function pairRecords(records, leftId, rightId) {

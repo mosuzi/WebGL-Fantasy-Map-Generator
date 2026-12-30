@@ -241,7 +241,7 @@ function buildPopulationMetrics(map) {
     rural,
     urban,
     population: rural + urban,
-    cities: (map?.settlements?.cities || []).filter(Boolean).length,
+    cities: (map?.settlements?.cities || []).filter(city => city && !city.removed).length,
     populationCells: packPopulation.filter(value => value > 0).length,
     maxCellPopulation: packPopulation.reduce((max, value) => Math.max(max, Number(value) || 0), 0)
   };
@@ -340,7 +340,7 @@ function citiesByField(map, field, value) {
 }
 
 function sumCities(cities) {
-  return cities.reduce((sum, city) => sum + (Number(city?.population) || 0), 0);
+  return cities.reduce((sum, city) => sum + (city && !city.removed ? Number(city.population) || 0 : 0), 0);
 }
 
 function sumStates(map, field) {

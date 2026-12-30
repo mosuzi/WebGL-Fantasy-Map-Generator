@@ -36,7 +36,7 @@ export function createAddCustomLabelCommand({text, x, y}) {
       if (!name) throw new Error("标签文字不能为空");
       const store = ensureLabelStore(context.map);
       created ??= {
-        id: nextCustomLabelId(store),
+        id: nextCustomLabelId(store, context.map),
         text: name,
         x: point.x,
         y: point.y,
@@ -278,8 +278,16 @@ function findCustomLabel(map, id) {
   return ensureLabelStore(map).custom.find(label => label.id === id) || null;
 }
 
-function nextCustomLabelId(store) {
-  return store.custom.reduce((max, label) => Math.max(max, Number(label?.id) || 0), 0) + 1;
+function nextCustomLabelId(store, map) {
+  let id = store.custom.reduce((max, label) => Math.max(max, Number(label?.id) || 0), 0) + 1;
+  // 删除标签后保留的备注只能由撤销或玩家重新关联，不能被无关新标签认领。
+  const reserved = new Set((map.notes?.notes || []).map(note => note?.id));
+  if (!Number.isSafeInteger(id) || id + reserved.size > Number.MAX_SAFE_INTEGER) {
+    id = 1;
+    for (const label of store.custom) reserved.add(`label:custom:${label.id}`);
+  }
+  while (reserved.has(`label:custom:${id}`)) id++;
+  return id;
 }
 
 function ensureHiddenList(store, targetKind) {

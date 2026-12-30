@@ -143,7 +143,46 @@ async function inspectShortcuts(page) {
 
   await pressCode(page, "KeyH", {shiftKey: true});
   await page.locator('.floating-panel[data-panel-id="height-panel"]:not(.hidden)').waitFor({state: "visible"});
-  await page.locator('.floating-panel[data-panel-id="height-panel"] .floating-panel-close').click();
+  const activeHeight = page.locator('.floating-panel[data-panel-id="height-panel"]');
+  const sizeSlider = activeHeight.getByRole("slider", {name: "画笔大小", exact: true});
+  const sizeField = activeHeight.getByRole("spinbutton", {name: "画笔大小", exact: true});
+  await sizeSlider.waitFor({state: "visible"});
+  const group = activeHeight.locator(".ui-slider-field").filter({has: page.getByRole("slider", {name: "画笔大小", exact: true})});
+  for (const name of ["减少数值", "增加数值"]) {
+    if (await group.getByRole("button", {name, exact: true}).count() !== 1) failures.push(`高度滑条缺少中文按钮名 ${name}`);
+  }
+  const initialSize = Number(await sizeField.inputValue());
+  await sizeSlider.press("ArrowRight");
+  if (Number(await sizeField.inputValue()) !== initialSize + 1) failures.push("滑条键盘增加未同步数字输入框");
+  await sizeField.press("ArrowDown");
+  await sizeField.press("Enter");
+  if (Number(await sizeField.inputValue()) !== initialSize || Number(await sizeSlider.getAttribute("aria-valuenow")) !== initialSize) {
+    failures.push("数字输入框改值未同步滑条");
+  }
+  const templateDisabled = () => page.locator("#generate-map-template").evaluate(button => button.disabled && button.classList.contains("is-disabled"));
+  if (!await templateDisabled()) failures.push("未选择地图模板时不应允许创建");
+  await activeHeight.getByRole("button", {name: "启用高度编辑", exact: true}).click();
+  const top = () => page.evaluate(() => ({
+    brush: window.__webglGeneratorApp.canvasToolModes.getActive()?.id,
+    locked: document.getElementById("open-height-panel").disabled,
+    bodyLocked: Boolean(document.getElementById("open-height-panel").closest("[inert]")),
+    history: window.webglGeneratorApi.history.get().data.undo
+  }));
+  const entered = await top();
+  const tookFocus = await page.locator("#generate-map").evaluate(button => {
+    button.focus();
+    return document.activeElement === button;
+  });
+  if (tookFocus || !entered.bodyLocked || !await templateDisabled()) failures.push("编辑期间未正确隔离其它面板");
+  await page.keyboard.press("Escape");
+  await activeHeight.waitFor({state: "hidden"});
+  const released = await top();
+  if (released.bodyLocked || !await templateDisabled()) failures.push("解除编辑锁后覆盖原有禁用条件");
+  const control = page.locator('.floating-panel[data-panel-id="generation-panel"]');
+  if (entered.brush !== "height:brush" || !entered.locked || released.brush || released.locked ||
+    entered.history !== released.history || !await control.isVisible()) failures.push("Esc 没有只退出顶层高度编辑并解除画布锁");
+  await page.keyboard.press("Escape");
+  await control.waitFor({state: "hidden"});
   const canvasModeBefore = await page.evaluate(() => {
     const app = window.__webglGeneratorApp;
     const entered = app.canvasToolModes.enter("height:brush");
@@ -155,7 +194,16 @@ async function inspectShortcuts(page) {
     history: window.webglGeneratorApi.history.get().data
   }));
   const canvasModeCoverage = canvasModeBefore.mode.registrationCoverage;
-  if (canvasModeBefore.mode.declaredModeIds.length !== 29 || canvasModeBefore.mode.registeredModeIds.length !== 29 || canvasModeCoverage?.complete !== true || !canvasModeBefore.entered?.changed || canvasModeBefore.mode.active?.id !== "height:brush" || canvasModeAfter.mode.active) failures.push("Escape 没有覆盖当前 29 个已声明且完整注册的画布模式，或未通过通用入口取消活动模式");
+  const modes = [
+    "height:brush", "state:brush", "state:add", "state:delete", "province:brush",
+    "province:add", "province:delete", "city:add", "city:delete", "city:move",
+    "culture:assign", "religion:assign", "culture:center", "religion:center", "biome:assign",
+    "biome:suitability", "economy:market-assign", "measurement:draw", "marker:add", "marker:move",
+    "route:draw", "route:edit-waypoint", "river:add", "river:edit-waypoint", "lake:excavate",
+    "feature:patch-select", "feature:topology-select", "zone:add", "note:add", "regeneration-lock:select"
+  ];
+  const complete = keys => keys.length === modes.length && modes.every(id => keys.includes(id));
+  if (!complete(canvasModeBefore.mode.declaredModeIds) || !complete(canvasModeBefore.mode.registeredModeIds) || canvasModeCoverage?.complete !== true || !canvasModeBefore.entered?.changed || canvasModeBefore.mode.active?.id !== "height:brush" || canvasModeAfter.mode.active) failures.push("Escape 没有覆盖当前 30 个已声明且完整注册的画布模式，或未通过通用入口取消活动模式");
   if (canvasModeAfter.history.undo !== canvasModeBefore.history.undo || canvasModeAfter.history.redo !== canvasModeBefore.history.redo) failures.push("取消画布模式错误写入历史");
   await pressCode(page, "KeyG", {shiftKey: true});
   await page.locator('.floating-panel[data-panel-id="generation-panel"]:not(.hidden)').waitFor({state: "visible"});

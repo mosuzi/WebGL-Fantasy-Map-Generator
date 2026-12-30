@@ -40,11 +40,21 @@ export function createGeneratedMapAdoptionPackage(document, gridGeometry = null)
   return {document: canonical, handoff};
 }
 
-export async function generatedHandoffDigest(handoff) {
+export async function generatedHandoffDigest(handoff, yieldToMain = null) {
   const manifest = handoff.cells.map(({section, key, plain, values}) => [section, key, plain, values.constructor.name]);
   const views = [new TextEncoder().encode(JSON.stringify(manifest)), ...handoff.chunks,
     ...handoff.geometry.flatMap(({ends, values}) => [ends, values]), ...handoff.cells.map(({values}) => values)];
-  const hashes = await Promise.all(views.map(view => crypto.subtle.digest("SHA-256", view)));
+  // 提交摘要时浏览器会同步复制输入。主线程分批提交，仍按原始列顺序汇总全部字节。
+  const hashes = [];
+  for (let start = 0; start < views.length;) {
+    const batch = [];
+    const deadline = performance.now() + 6;
+    do {
+      batch.push(crypto.subtle.digest("SHA-256", views[start++]));
+    } while (start < views.length && (!yieldToMain || performance.now() < deadline));
+    hashes.push(...await Promise.all(batch));
+    if (start < views.length) await yieldToMain();
+  }
   const bytes = new Uint8Array(hashes.length * 32);
   hashes.forEach((digest, i) => bytes.set(new Uint8Array(digest), i * 32));
   const aggregate = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));

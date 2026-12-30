@@ -497,26 +497,29 @@ async function stableFingerprintAsync(value, {budgetMs = 6, yieldToMain = defaul
     await yieldToMain();
     deadline = now() + Math.max(1, Number(budgetMs) || 6);
   };
+  // 保持同步版的每个值、遍历顺序和引用编号。每小批检查时间，避免在每个标量上调用时钟。
+  let remaining = 128;
   const stack = [{type: "visit", item: value}];
   while (stack.length) {
+    if (--remaining === 0) {
+      remaining = 128;
+      if (now() >= deadline) await checkpoint();
+    }
     const frame = stack.pop();
     if (frame.type === "object") {
       if (frame.index >= frame.keys.length) continue;
       const key = frame.keys[frame.index++];
       update(key);
       stack.push(frame, {type: "visit", item: frame.item[key]});
-      if (now() >= deadline) await checkpoint();
       continue;
     }
     const item = frame.item;
     if (item === null || typeof item !== "object") {
       update(`${typeof item}:${String(item)}`);
-      if (now() >= deadline) await checkpoint();
       continue;
     }
     if (seen.has(item)) {
       update(`ref:${seen.get(item)}`);
-      if (now() >= deadline) await checkpoint();
       continue;
     }
     seen.set(item, nextId++);
@@ -525,12 +528,13 @@ async function stableFingerprintAsync(value, {budgetMs = 6, yieldToMain = defaul
       update(item.length);
       for (let index = 0; index < item.length; index++) {
         update(item[index]);
-        if (now() >= deadline) await checkpoint();
+        if ((index & 255) === 255 && now() >= deadline) await checkpoint();
       }
     } else {
-      stack.push({type: "object", item, keys: Object.keys(item).sort(), index: 0});
+      const keys = Object.keys(item).sort();
+      stack.push({type: "object", item, keys, index: 0});
+      if (keys.length > 128 && now() >= deadline) await checkpoint();
     }
-    if (now() >= deadline) await checkpoint();
   }
   return (hash >>> 0).toString(16).padStart(8, "0");
 }

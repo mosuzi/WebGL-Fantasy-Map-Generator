@@ -18,6 +18,7 @@
       />
       <ElSlider
         class="ui-slider-el"
+        :aria-label="label"
         :model-value="currentValue"
         :min="min"
         :max="max"
@@ -29,6 +30,7 @@
     </span>
     <ElInputNumber
       class="ui-slider-number"
+      :aria-label="label"
       :model-value="currentValue"
       :min="min"
       :max="max"

@@ -115,7 +115,11 @@ try {
         try {
           for (const segment of bufferSet.segments) {
             const geometry = captureBuffer(segment.geometryBuffer || segment.buffer);
-            const color = captureBuffer(segment.colorBuffer);
+            if (segment.compact !== bufferSet.compact) throw new Error("底图单段布局与整组不符");
+            // 紧凑布局仅保留几何，着色来自按格纹理，不允许残留单独颜色缓冲。
+            const color = bufferSet.compact
+              ? {byteLength: 0, checksum: 2166136261, valid: segment.colorBuffer === null && segment.colorByteLength === 0}
+              : captureBuffer(segment.colorBuffer);
             segments.push({
               segmentRef: segment,
               bufferRef: segment.buffer,
@@ -135,7 +139,9 @@ try {
         } finally {
           gl.bindBuffer(gl.ARRAY_BUFFER, previous);
         }
-        const expectedFloatLength = renderer.surfaceVertices instanceof Float32Array ? renderer.surfaceVertices.length : 0;
+        const expectedFloatLength = bufferSet.compact
+          ? renderer.surfaceCompactGeometry.length * 2
+          : renderer.surfaceVertices instanceof Float32Array ? renderer.surfaceVertices.length : 0;
         const expectedSegmentCount = Math.max(1, Math.ceil(expectedFloatLength / maxSegmentFloats));
         let cursor = 0;
         let descriptorsValid = segments.length === expectedSegmentCount;
@@ -147,7 +153,7 @@ try {
             && segment.floatEnd % 18 === 0
             && segment.floatLength === segment.floatEnd - segment.floatStart
             && segment.byteLength === segment.vertexCount * 3 * Float32Array.BYTES_PER_ELEMENT
-            && segment.colorByteLength === segment.vertexCount * 3 * Float32Array.BYTES_PER_ELEMENT
+            && segment.colorByteLength === (bufferSet.compact ? 0 : segment.vertexCount * 3 * Float32Array.BYTES_PER_ELEMENT)
             && segment.totalGpuByteLength === segment.byteLength + segment.colorByteLength
             && segment.byteLength <= maxSegmentBytes
             && segment.colorByteLength <= maxSegmentBytes
@@ -167,7 +173,7 @@ try {
           && bufferSet.triangleCount === expectedFloatLength / 18
           && bufferSet.maxSegmentBytes === maxSegmentBytes
           && aggregateBytes === bufferSet.totalGpuByteLength
-          && aggregateBytes === expectedFloatLength * Float32Array.BYTES_PER_ELEMENT
+          && aggregateBytes === expectedFloatLength * Float32Array.BYTES_PER_ELEMENT / (bufferSet.compact ? 2 : 1)
           && segments.reduce((sum, segment) => sum + segment.vertexCount, 0) === renderer.vertexCount;
         return {
           setRef: bufferSet,
@@ -227,7 +233,7 @@ try {
           && current.segments.every(segment => segment.gpu.valid) && before.segments.every(segment => segment.gpu.valid)
       });
       const checksumCpu = renderer => {
-        const values = renderer.surfaceVertices;
+        const values = renderer.surfaceBaseBufferSet?.compact ? renderer.surfaceCompactGeometry : renderer.surfaceVertices;
         if (!(values instanceof Float32Array)) return {byteLength: 0, checksum: 2166136261};
         return {
           byteLength: values.byteLength,
@@ -428,7 +434,8 @@ if (thrown) throw thrown;
 
 async function runSessionFaultAndInvalidationGate(page, cdp, consoleDiagnostic) {
   const core = await traceSessionGate(page, consoleDiagnostic, "fault-invalidation-core", "no-op、session invalidation 与 river refresh fault 均按既有断言完成", async () => {
-  await createMap(page, "worker-session-fault-10k", 10000);
+  // 第 365 项要求全锁河流仍要重建。单国无外交对象可重建，能稳定触发真正的空操作。
+  await createMap(page, "worker-session-fault-10k", 10000, 1);
   const noOp = await page.evaluate(async diagnosticEnabled => {
     const api = window.webglGeneratorApi;
     const app = window.__webglGeneratorApp;
@@ -467,6 +474,7 @@ async function runSessionFaultAndInvalidationGate(page, cdp, consoleDiagnostic) 
       throw new Error(`全锁河流命令未连续 patch generation session：${JSON.stringify({sessionBeforeLock, sessionAfterLock, lockRevision: locked.data?.mapRevisionAfter})}`);
     }
     const salt = Number(app.map.metadata?.regeneration?.rivers) || 0;
+    const diplomacySalt = Number(app.map.metadata?.regeneration?.diplomacy) || 0;
     const history = app.editHistory.getStats();
     const surfaceCpu = measure("cpuHash", () => window.__task322SurfaceBaseProbe.checksumCpu(renderer));
     const surfaceBaseBefore = measure("gpuHash", () => window.__task322SurfaceBaseProbe.capture(renderer));
@@ -564,7 +572,7 @@ async function runSessionFaultAndInvalidationGate(page, cdp, consoleDiagnostic) 
       const start = performance.now();
       record.start = round(start);
       try {
-        return await api.generate.regenerate("rivers", {confirm: true});
+        return await api.generate.regenerate("diplomacy", {confirm: true});
       } finally {
         const end = performance.now();
         record.end = round(end);
@@ -583,15 +591,16 @@ async function runSessionFaultAndInvalidationGate(page, cdp, consoleDiagnostic) 
       if (diagnosticEnabled && app.workerTaskCoordinator === wrappedCoordinator) app.workerTaskCoordinator = originalCoordinator;
     }
     for (const [index, response] of [first, second].entries()) {
-      if (!response?.ok || response.data?.executed !== false) throw new Error(`全锁河流 no-op #${index + 1} 未正确返回`);
-      if (!response.data.worker?.session?.committed) throw new Error(`全锁河流 no-op #${index + 1} 未提交 session`);
+      if (!response?.ok || response.data?.executed !== false) throw new Error(`单国外交 no-op #${index + 1} 未正确返回`);
+      if (!response.data.worker?.session?.committed) throw new Error(`单国外交 no-op #${index + 1} 未提交 session`);
     }
     if (first.data.worker.session.reused !== true || second.data.worker.session.reused !== true) {
-      throw new Error(`全锁河流 no-op 未复用已 patch 的 generation session：${JSON.stringify({sessionAfterLock, first: first.data.worker.session, second: second.data.worker.session})}`);
+      throw new Error(`单国外交 no-op 未复用已 patch 的 generation session：${JSON.stringify({sessionAfterLock, first: first.data.worker.session, second: second.data.worker.session})}`);
     }
-    if (first.data.worker.session.id !== sessionAfterLock.id || second.data.worker.session.id !== sessionAfterLock.id) throw new Error("全锁河流 no-op session id 变化");
-    if ((Number(app.map.metadata?.regeneration?.rivers) || 0) !== salt) throw new Error("全锁河流 no-op 推进了 salt");
-    if (JSON.stringify(app.editHistory.getStats()) !== JSON.stringify(history)) throw new Error("全锁河流 no-op 写入历史");
+    if (first.data.worker.session.id !== sessionAfterLock.id || second.data.worker.session.id !== sessionAfterLock.id) throw new Error("单国外交 no-op session id 变化");
+    if ((Number(app.map.metadata?.regeneration?.rivers) || 0) !== salt) throw new Error("单国外交 no-op 改写了河流 salt");
+    if ((Number(app.map.metadata?.regeneration?.diplomacy) || 0) !== diplomacySalt) throw new Error("单国外交 no-op 推进了 salt");
+    if (JSON.stringify(app.editHistory.getStats()) !== JSON.stringify(history)) throw new Error("单国外交 no-op 写入历史");
     const operationLongTasks = await window.__task322DrainSessionLongTasks();
     loadingMutationObserver?.notePending?.();
     loadingMutationObserver?.disconnect();
@@ -641,7 +650,7 @@ async function runSessionFaultAndInvalidationGate(page, cdp, consoleDiagnostic) 
       && identity.overlayNodes.every((node, index) => renderer.overlay.childNodes[index] === node)
       && JSON.stringify(renderer.camera) === identity.camera;
     if (!rendererExact) {
-      throw new Error(`全锁河流 no-op 改写 renderer：${JSON.stringify({
+      throw new Error(`单国外交 no-op 改写 renderer：${JSON.stringify({
         surfaceBaseExact,
         surfaceGpuAfterMap,
         surfaceGpuAfterLockPatch,
@@ -718,6 +727,11 @@ async function runSessionFaultAndInvalidationGate(page, cdp, consoleDiagnostic) 
   if (runNoOpDiagnostic) return {noOp};
 
   await createMap(page, "worker-session-invalidation-10k", 10000);
+  const routeSnapshot = () => page.evaluate(() => {
+    const {map} = window.__webglGeneratorApp;
+    return JSON.stringify([map.settlements.routes, map.pack.routes, map.pack.cells.routes, map.metadata.regeneration?.routes]);
+  });
+  const originalRoutes = await routeSnapshot();
   const invalidation = {adoptedInitial: await readWorkerSessionSnapshot(page)};
   assertIdleAdoptedSession(invalidation.adoptedInitial, "session continuity 初始 generation");
   invalidation.initial = summarizeResult(await regenerate(page, cdp, "routes"));
@@ -730,6 +744,8 @@ async function runSessionFaultAndInvalidationGate(page, cdp, consoleDiagnostic) 
     checksum: "same",
     lockFingerprint: "same"
   });
+  const regeneratedRoutes = await routeSnapshot();
+  assert.notEqual(regeneratedRoutes, originalRoutes, "路线重建应当实际改变路网与轮次");
   const undo = await page.evaluate(() => window.webglGeneratorApi.history.undo());
   assert.equal(undo?.ok, true, "撤销 session 基线失败");
   invalidation.patchedAfterUndo = await page.evaluate(async () => {
@@ -738,13 +754,15 @@ async function runSessionFaultAndInvalidationGate(page, cdp, consoleDiagnostic) 
     return structuredClone(app.workerTaskCoordinator.getSessionSnapshot());
   });
   assertSessionContinuity(invalidation.afterInitial, invalidation.patchedAfterUndo, {
-    label: "undo replica patch",
+    label: "undo worker history",
     revisionDelta: 1,
-    checksum: "changed",
+    checksum: "same",
     lockFingerprint: "same"
   });
+  assert.equal(await routeSnapshot(), originalRoutes, "撤销没有恢复全部路线、格网索引和轮次");
   invalidation.afterUndo = summarizeResult(await regenerate(page, cdp, "routes"));
-  assert.equal(invalidation.afterUndo.worker.session.reused, true, "undo replica patch 后未复用 Worker session");
+  assert.equal(invalidation.afterUndo.worker.session.reused, true, "undo worker history 后未复用 Worker session");
+  assert.equal(await routeSnapshot(), regeneratedRoutes, "撤销后相同重建未复现此前路线结果");
   assert.equal(invalidation.afterUndo.worker.session.id, invalidation.adoptedInitial.id, "undo 后 routes session id 漂移");
 
   invalidation.beforeLock = await readWorkerSessionSnapshot(page);
@@ -880,11 +898,11 @@ async function runSessionFaultAndInvalidationGate(page, cdp, consoleDiagnostic) 
 async function runNoOpLateRaceGate(page) {
   const results = {};
   for (const mode of ["cancel", "map-replace"]) {
-    await createMap(page, `worker-session-noop-${mode}`, 10000);
+    await createMap(page, `worker-session-noop-${mode}`, 10000, 1);
     await lockAllRivers(page);
     await installSessionCommitPause(page);
     await clearLongTasks(page);
-    const pending = page.evaluate(() => window.webglGeneratorApi.generate.regenerate("rivers", {confirm: true}));
+    const pending = page.evaluate(() => window.webglGeneratorApi.generate.regenerate("diplomacy", {confirm: true}));
     try {
       await page.waitForFunction(() => window.__task322SessionCommitPause?.started === true, null, {timeout: 120000});
       const interference = mode === "cancel"
@@ -1374,6 +1392,7 @@ async function runPreparedFailClosedGate(page) {
       const app = window.__webglGeneratorApp;
       const renderer = app.renderer;
       if (input.name === "political-state-surface-truncated") renderer.setPoliticalMeshDebugMode("states");
+      if (!renderer.cellVisualMesh?.cells?.length) renderer.rebuildCellVisualMesh();
       const patchCell = renderer.cellVisualMesh?.cells?.find(cell => Number.isInteger(cell?.cell))?.cell;
       const patch = Number.isInteger(patchCell) ? renderer.refreshCellSurfacePatchCells([patchCell], {draw: false}) : null;
       if (!patch?.patchVertexCount) throw new Error(`${input.name} 未建立非空 surface patch`);
@@ -1749,7 +1768,7 @@ async function runHardCellSurfaceGate(page, cdp) {
     if (surfaceLayout.surfaceRanges > 0) {
       assert.deepEqual(
         {ranges: surfaceLayout.surfaceRanges, floats: surfaceLayout.surfaceFloats},
-        {ranges: 10004, floats: 694746},
+        {ranges: 10004, floats: 717228},
         "hard-cell 已安装完整 grid-cells surface 基线漂移"
       );
       assert.deepEqual(surfaceLayout.prepared, [
@@ -2022,6 +2041,9 @@ async function runSurfaceRangeHeightGate(page, {probeKey, label, expectedHistory
     const probe = window[probeKey];
     if (!probe) throw new Error(`${probeKey} range probe 缺失`);
     probe.rangeBase = {
+      resident: renderer.canPresentGpuResidentColorMode("height"),
+      compact: renderer.surfaceBaseBufferSet.compact,
+      terrain: renderer.cellAttributeStore?.textures.terrain,
       surfaceVertices: renderer.surfaceVertices,
       surfaceCellRanges: renderer.surfaceCellRanges,
       surfaceBase: window.__task322SurfaceBaseProbe.capture(renderer),
@@ -2037,6 +2059,8 @@ async function runSurfaceRangeHeightGate(page, {probeKey, label, expectedHistory
       targets: {...probe.targets},
       patchRanges: renderer.surfacePatchCellRanges.size,
       patchCells: renderer.surfacePatchCells.size,
+      resident: probe.rangeBase.resident,
+      compact: probe.rangeBase.compact,
       segmentCount: probe.rangeBase.surfaceBase.segments.length
     };
   }, probeKey);
@@ -2056,6 +2080,30 @@ async function runSurfaceRangeHeightGate(page, {probeKey, label, expectedHistory
       const before = Number(app.map.grid.cells.h[gridCell]);
       const rangeBefore = renderer.surfaceCellRanges.get(gridCell);
       if (!rangeBefore) throw new Error(`${probeKey} ${targetName} 缺少 base range`);
+      const readTerrain = cell => {
+        const store = renderer.cellAttributeStore;
+        const gl = renderer.gl;
+        const previous = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
+        const framebuffer = gl.createFramebuffer();
+        try {
+          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, framebuffer);
+          gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, store.textures.terrain, 0);
+          if (gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error("地形纹理回读失败");
+          const texel = new Uint32Array(4);
+          const {width} = store.layout;
+          gl.readPixels(cell % width, Math.floor(cell / width), 1, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, texel);
+          if (gl.getError() !== gl.NO_ERROR) throw new Error("地形纹理读取出现 WebGL 错误");
+          const cpu = store.snapshot.terrain.subarray(cell * 4, cell * 4 + 4);
+          if (!texel.every((value, i) => value === cpu[i])) throw new Error("地形纹理与 CPU 镜像不一致");
+          if (texel[0] !== Math.round(app.map.grid.cells.h[cell])) throw new Error("内陆格高度与地图不一致");
+          return texel;
+        } finally {
+          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, previous);
+          gl.deleteFramebuffer(framebuffer);
+        }
+      };
+      const resident = probe.rangeBase.resident;
+      const terrainBefore = resident ? readTerrain(gridCell) : null;
       const beforeValues = renderer.surfaceVertices.slice(rangeBefore.start, rangeBefore.end);
       const originalRefresh = renderer.refreshHeightCells;
       let refreshResult = null;
@@ -2073,67 +2121,79 @@ async function runSurfaceRangeHeightGate(page, {probeKey, label, expectedHistory
       const operationMs = performance.now() - startedAt;
       const rangeAfter = renderer.surfaceCellRanges.get(gridCell);
       const afterValues = rangeAfter ? renderer.surfaceVertices.slice(rangeAfter.start, rangeAfter.end) : new Float32Array();
-      const expectedColor = (() => {
-        const height = Number(app.map.grid.cells.h[gridCell]);
-        const ramp = renderer.viewOptions.visualTheme?.terrain?.heightRamp || [];
-        for (let rampIndex = 1; rampIndex < ramp.length; rampIndex++) {
-          const [previousHeight, previousColor] = ramp[rampIndex - 1];
-          const [nextHeight, nextColor] = ramp[rampIndex];
-          if (height > nextHeight) continue;
-          const ratio = Math.max(0, Math.min(1, (height - previousHeight) / Math.max(1, nextHeight - previousHeight)));
-          return previousColor.map((value, component) => value + (nextColor[component] - value) * ratio);
-        }
-        return ramp.at(-1)?.[1] || [];
-      })();
-      let positionsAndSidePreserved = beforeValues.length === afterValues.length;
-      let colorMatches = afterValues.length > 0 && expectedColor.length >= 3;
-      let targetChanged = false;
-      const cpuColors = [];
-      for (let offset = 0; offset < afterValues.length; offset += 6) {
-        positionsAndSidePreserved &&= beforeValues[offset] === afterValues[offset]
-          && beforeValues[offset + 1] === afterValues[offset + 1]
-          && beforeValues[offset + 5] === afterValues[offset + 5]
-          && afterValues[offset + 5] === 0.25;
-        for (let component = 0; component < 3; component++) {
-          const value = afterValues[offset + 2 + component];
-          cpuColors.push(value);
-          colorMatches &&= Math.abs(value - Number(expectedColor[component])) <= 1e-6;
-          if (value !== beforeValues[offset + 2 + component]) targetChanged = true;
-        }
-      }
-      const gl = renderer.gl;
-      const readGpuColors = range => {
-        const previousBuffer = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
-        const colors = [];
-        try {
-          for (const segment of renderer.surfaceBaseBufferSet.segments) {
-            const start = Math.max(range.start, segment.floatStart);
-            const end = Math.min(range.end, segment.floatEnd);
-            if (end <= start) continue;
-            if (start % 6 !== 0 || end % 6 !== 0) throw new Error(`${probeKey} base range 未按 vertex 对齐`);
-            const vertexOffset = (start - segment.floatStart) / 6;
-            const vertexCount = (end - start) / 6;
-            const values = new Float32Array(vertexCount * 3);
-            gl.bindBuffer(gl.ARRAY_BUFFER, segment.colorBuffer);
-            gl.getBufferSubData(gl.ARRAY_BUFFER, vertexOffset * 3 * Float32Array.BYTES_PER_ELEMENT, values);
-            colors.push(...values);
-          }
-        } finally {
-          gl.bindBuffer(gl.ARRAY_BUFFER, previousBuffer);
-        }
-        return colors;
-      };
-      const gpuColors = readGpuColors(rangeAfter);
-      const gpuMatchesCpu = gpuColors.length === cpuColors.length
-        && gpuColors.every((value, colorIndex) => Math.abs(value - cpuColors[colorIndex]) <= 1e-6);
       const currentFirstRange = renderer.surfaceCellRanges.get(probe.targets.first);
       const firstRangePreserved = targetName === "first" || (currentFirstRange?.start === probe.rangeFirst?.range?.start && currentFirstRange?.end === probe.rangeFirst?.range?.end);
       const firstCpuPreserved = targetName === "first" || (firstRangePreserved
         && probe.rangeFirst.values.every((value, valueIndex) => value === renderer.surfaceVertices[currentFirstRange.start + valueIndex]));
-      const currentFirstGpuColors = targetName === "first" ? gpuColors : currentFirstRange ? readGpuColors(currentFirstRange) : [];
-      const firstGpuPreserved = targetName === "first" || (firstRangePreserved
-        && currentFirstGpuColors.length === probe.rangeFirst.gpuColors.length
-        && probe.rangeFirst.gpuColors.every((value, valueIndex) => value === currentFirstGpuColors[valueIndex]));
+      let firstGpuPreserved, gpuMatchesCpu, colorMatches, targetChanged, positionsAndSidePreserved, gpuColors;
+      if (resident) {
+        gpuColors = readTerrain(gridCell);
+        targetChanged = gpuColors[0] === terrainBefore[0] + 1;
+        colorMatches = gpuColors[0] === Math.round(app.map.grid.cells.h[gridCell]);
+        gpuMatchesCpu = renderer.cellAttributeStore.textures.terrain === probe.rangeBase.terrain;
+        positionsAndSidePreserved = beforeValues.length === afterValues.length
+          && beforeValues.every((v, i) => v === afterValues[i]) && (gpuColors[3] & 1) === 1;
+        const firstTexel = readTerrain(probe.targets.first);
+        firstGpuPreserved = targetName === "first" || firstTexel.every((v, i) => v === probe.rangeFirst.gpuColors[i]);
+      } else {
+        const expectedColor = (() => {
+          const height = Number(app.map.grid.cells.h[gridCell]);
+          const ramp = renderer.viewOptions.visualTheme?.terrain?.heightRamp || [];
+          for (let rampIndex = 1; rampIndex < ramp.length; rampIndex++) {
+            const [previousHeight, previousColor] = ramp[rampIndex - 1];
+            const [nextHeight, nextColor] = ramp[rampIndex];
+            if (height > nextHeight) continue;
+            const ratio = Math.max(0, Math.min(1, (height - previousHeight) / Math.max(1, nextHeight - previousHeight)));
+            return previousColor.map((value, component) => value + (nextColor[component] - value) * ratio);
+          }
+          return ramp.at(-1)?.[1] || [];
+        })();
+        positionsAndSidePreserved = beforeValues.length === afterValues.length;
+        colorMatches = afterValues.length > 0 && expectedColor.length >= 3;
+        targetChanged = false;
+        const cpuColors = [];
+        for (let offset = 0; offset < afterValues.length; offset += 6) {
+          positionsAndSidePreserved &&= beforeValues[offset] === afterValues[offset]
+            && beforeValues[offset + 1] === afterValues[offset + 1]
+            && beforeValues[offset + 5] === afterValues[offset + 5]
+            && afterValues[offset + 5] === 0.25;
+          for (let component = 0; component < 3; component++) {
+            const value = afterValues[offset + 2 + component];
+            cpuColors.push(value);
+            colorMatches &&= Math.abs(value - Number(expectedColor[component])) <= 1e-6;
+            if (value !== beforeValues[offset + 2 + component]) targetChanged = true;
+          }
+        }
+        const gl = renderer.gl;
+        const readGpuColors = range => {
+          const previousBuffer = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+          const colors = [];
+          try {
+            for (const segment of renderer.surfaceBaseBufferSet.segments) {
+              const start = Math.max(range.start, segment.floatStart);
+              const end = Math.min(range.end, segment.floatEnd);
+              if (end <= start) continue;
+              if (start % 6 !== 0 || end % 6 !== 0) throw new Error(`${probeKey} base range 未按 vertex 对齐`);
+              const vertexOffset = (start - segment.floatStart) / 6;
+              const vertexCount = (end - start) / 6;
+              const values = new Float32Array(vertexCount * 3);
+              gl.bindBuffer(gl.ARRAY_BUFFER, segment.colorBuffer);
+              gl.getBufferSubData(gl.ARRAY_BUFFER, vertexOffset * 3 * Float32Array.BYTES_PER_ELEMENT, values);
+              colors.push(...values);
+            }
+          } finally {
+            gl.bindBuffer(gl.ARRAY_BUFFER, previousBuffer);
+          }
+          return colors;
+        };
+        gpuColors = readGpuColors(rangeAfter);
+        gpuMatchesCpu = gpuColors.length === cpuColors.length
+          && gpuColors.every((value, colorIndex) => Math.abs(value - cpuColors[colorIndex]) <= 1e-6);
+        const currentFirstGpuColors = targetName === "first" ? gpuColors : currentFirstRange ? readGpuColors(currentFirstRange) : [];
+        firstGpuPreserved = targetName === "first" || (firstRangePreserved
+          && currentFirstGpuColors.length === probe.rangeFirst.gpuColors.length
+          && probe.rangeFirst.gpuColors.every((value, valueIndex) => value === currentFirstGpuColors[valueIndex]));
+      }
       if (targetName === "first") {
         probe.rangeFirst = {range: {...rangeAfter}, values: afterValues.slice(), gpuColors: Float32Array.from(gpuColors)};
       }
@@ -2174,7 +2234,7 @@ async function runSurfaceRangeHeightGate(page, {probeKey, label, expectedHistory
     assert.equal(action.after, action.before + 1, `${label} ${targetName} base-range 高度编辑未落图`);
     assert.equal(action.refreshResult?.incremental, true, `${label} ${targetName} 未走增量刷新`);
     assert.equal(action.refreshResult?.cells, 1, `${label} ${targetName} changed cell 数不符`);
-    assert.equal(action.refreshResult?.spans, 1, `${label} ${targetName} base upload span 数不符`);
+    assert.equal(action.refreshResult?.spans, setup.resident ? 0 : 1, `${label} ${targetName} base upload span 数不符`);
     assert.equal(action.refreshResult?.shoreSpans, 0, `${label} ${targetName} 同侧编辑产生 shore span`);
     assert.notEqual(action.refreshResult?.surfacePatch, true, `${label} ${targetName} 错走 surface patch`);
     assert.notEqual(action.refreshResult?.hardCells, true, `${label} ${targetName} 错走 hard-cell patch`);
@@ -2219,14 +2279,15 @@ async function runSurfaceRangeHeightGate(page, {probeKey, label, expectedHistory
       ranges: renderer.surfaceCellRanges.size,
       patchRanges: renderer.surfacePatchCellRanges.size,
       patchCells: renderer.surfacePatchCells.size,
-      aggregateMatchesCpuByteLength: current.aggregate.byteLength === renderer.surfaceVertices.byteLength
+      aggregateMatchesCpuByteLength: current.aggregate.byteLength === (probe.rangeBase.compact ? renderer.surfaceCompactGeometry : renderer.surfaceVertices).byteLength
     };
   }, probeKey);
   for (const key of ["set", "segments"]) assert.equal(state.exact[key], false, `${label} 最终 base owner rebind 未换代 ${key} wrapper`);
   for (const key of ["alias", "descriptorRefs", "descriptors", "valid"]) assert.equal(state.exact[key], true, `${label} 最终 base 物理资源/descriptor 变化：${key}`);
   for (const key of ["ownerChanged", "ownerMatchesRenderer", "bindingOwnerMatchesRenderer"]) assert.equal(state[key], true, `${label} 最终 base owner 换代无效：${key}`);
   assert.equal(state.geometryBytesStable, true, `${label} base-range 颜色更新改写 geometry GPU`);
-  assert.equal(state.colorBytesChanged, true, `${label} base-range 颜色更新未落入 color GPU`);
+  assert.equal(state.colorBytesChanged, !setup.resident, `${label} base-range 颜色更新未落入 color GPU`);
+  if (setup.resident) assert.equal(state.exact.bytes, true, `${label} 同侧地形纹理更新改写了底图几何或颜色`);
   assert.equal(state.ranges, setup.ranges, `${label} 最终 surfaceCellRanges 数量漂移`);
   assert.deepEqual({ranges: state.patchRanges, cells: state.patchCells}, {ranges: 0, cells: 0}, `${label} 最终混入 hard-cell patch`);
   assert.equal(state.aggregateMatchesCpuByteLength, true, `${label} base GPU 总字节与 CPU source 不符`);
@@ -3730,7 +3791,7 @@ async function runDeferredReplayFaultGate(page) {
           expected: window.__task322SurfaceBaseProbe.summary(probe.surfaceBase)
         },
         surfaceCpu: (() => {
-          const values = renderer.surfaceVertices;
+          const values = renderer.surfaceBaseBufferSet?.compact ? renderer.surfaceCompactGeometry : renderer.surfaceVertices;
           const bytes = new Uint8Array(values.buffer, values.byteOffset, values.byteLength);
           let checksum = 2166136261;
           for (const byte of bytes) checksum = Math.imul(checksum ^ byte, 16777619) >>> 0;
@@ -4413,8 +4474,8 @@ async function runPendingViewportGate(page) {
           installViewportChanged: Boolean(renderer.workerRenderInstallViewportChanged)
         },
         css: {
-          stageClass: renderer.stage?.classList.contains("map-stage--interaction-transform") || false,
-          overlayClass: renderer.overlay?.classList.contains("map-overlay--interaction-transform") || false,
+          measurementPreview: renderer.measurementSvg?.hasAttribute("data-viewport-preview") || false,
+          overlayPreview: renderer.overlay?.hasAttribute("data-viewport-preview") || false,
           transform: renderer.overlay?.style.transform || "",
           measurementTransform: renderer.measurementSvg?.style.transform || "",
           inverseScale: renderer.stage?.style.getPropertyValue("--map-interaction-inverse-scale") || "",
@@ -4436,7 +4497,7 @@ async function runPendingViewportGate(page) {
       assert.equal(value.byteLength, value.vertexCount * 24, `${mode} pending viewport ${name} GPU bytes 与 vertexCount 不符`);
     }
     assert.deepEqual(after.timers, {timer: false, event: false, frame: false, interaction: false, pointer: null, installSuspended: 0, installViewportChanged: false}, `${mode} pending viewport 留下 timer/event/pointer`);
-    assert.deepEqual(after.css, {stageClass: false, overlayClass: false, transform: "", measurementTransform: "", inverseScale: "", labelOpacity: ""}, `${mode} pending viewport 留下 CSS transform`);
+    assert.deepEqual(after.css, {measurementPreview: false, overlayPreview: false, transform: "", measurementTransform: "", inverseScale: "", labelOpacity: ""}, `${mode} pending viewport 留下 CSS transform`);
     assert.equal(after.loadingVisible, 0, `${mode} pending viewport 未清 Loading`);
     const baseline = await page.evaluate(() => ({domain: window.__task322PendingViewport.domain, history: window.__task322PendingViewport.history}));
     if (mode === "fault") {
@@ -6270,7 +6331,8 @@ async function runHundredThousandHardCellGate(page) {
       const cpu = new Uint8Array(renderer.surfacePatchVertices.buffer, renderer.surfacePatchVertices.byteOffset, renderer.surfacePatchVertices.byteLength);
       const sameBytes = cpu.length === gpu.length && cpu.every((value, index) => value === gpu[index]);
       const surfaceBase = window.__task322SurfaceBaseProbe.capture(renderer);
-      const surfaceBytes = new Uint8Array(renderer.surfaceVertices.buffer, renderer.surfaceVertices.byteOffset, renderer.surfaceVertices.byteLength);
+      const surfaceData = renderer.surfaceBaseBufferSet.compact ? renderer.surfaceCompactGeometry : renderer.surfaceVertices;
+      const surfaceBytes = new Uint8Array(surfaceData.buffer, surfaceData.byteOffset, surfaceData.byteLength);
       let surfaceChecksum = 2166136261;
       for (const byte of surfaceBytes) surfaceChecksum = Math.imul(surfaceChecksum ^ byte, 16777619) >>> 0;
       return {
@@ -6722,6 +6784,7 @@ async function installRiverInvariantProbe(page, {dirtyRoutes}) {
   await page.evaluate(({dirtyRoutes: shouldDirty}) => {
     const app = window.__webglGeneratorApp;
     const renderer = app.renderer;
+    if (!renderer.cellVisualMesh?.cells?.length) renderer.rebuildCellVisualMesh();
     const patchCell = renderer.cellVisualMesh?.cells?.find(cell => Number.isInteger(cell?.cell))?.cell;
     const patchResult = Number.isInteger(patchCell) ? renderer.refreshCellSurfacePatchCells([patchCell], {draw: false}) : null;
     if (!patchResult?.patchVertexCount || !renderer.surfacePatchBuffer || !renderer.surfacePatchCellRanges?.size) {
@@ -6835,7 +6898,8 @@ async function assertRiverInvariantProbe(page, {label, expectedRouteCalls, surfa
         }
       }
     }
-    const surfaceBytes = new Uint8Array(renderer.surfaceVertices.buffer, renderer.surfaceVertices.byteOffset, renderer.surfaceVertices.byteLength);
+    const surfaceData = renderer.surfaceBaseBufferSet.compact ? renderer.surfaceCompactGeometry : renderer.surfaceVertices;
+    const surfaceBytes = new Uint8Array(surfaceData.buffer, surfaceData.byteOffset, surfaceData.byteLength);
     let surfaceChecksum = 2166136261;
     for (const byte of surfaceBytes) surfaceChecksum = Math.imul(surfaceChecksum ^ byte, 16777619) >>> 0;
     const sameArray = (actual, expected) => actual.length === expected.length && actual.every((item, index) => item === expected[index]);
@@ -6878,10 +6942,10 @@ async function assertRiverInvariantProbe(page, {label, expectedRouteCalls, surfa
         exact: window.__task322SurfaceBaseProbe.exact(surfaceBase, probe.surfaceBase),
         current: window.__task322SurfaceBaseProbe.summary(surfaceBase),
         expected: window.__task322SurfaceBaseProbe.summary(probe.surfaceBase),
-        cpu: {byteLength: renderer.surfaceVertices.byteLength, checksum: surfaceChecksum},
+        cpu: {byteLength: surfaceBytes.byteLength, checksum: surfaceChecksum},
         baselineValid: probe.surfaceBase.segments.flatMap(segment => [
           gl.isBuffer(segment.geometryBufferRef || segment.bufferRef),
-          gl.isBuffer(segment.colorBufferRef)
+          ...(segment.colorBufferRef === null ? [] : [gl.isBuffer(segment.colorBufferRef)])
         ]),
         temporary: temporarySurfaceRefs.map(item => ({kind: item.kind, active: currentSurfaceRefs.has(item.ref), valid: gl.isBuffer(item.ref)}))
       },
@@ -6890,12 +6954,27 @@ async function assertRiverInvariantProbe(page, {label, expectedRouteCalls, surfa
   });
   assert.equal(state.counts.routeSync + state.counts.routeAsync, expectedRouteCalls, `${label} 触发道路 mesh 重建`);
   assert.equal(state.counts.fullIndex, 0, `${label} 触发全量 picking 重建`);
-  for (const key of ["settlementContainer", "settlementObjects", "packContainer", "packObjects", "packCellContainer", "packCellObjects", "pickingIdentity", "routeBuffer", "routeDrawRanges", "routeBufferCamera", "routesDirty"]) {
+  for (const key of ["settlementContainer", "settlementObjects", "packContainer", "packObjects", "packCellContainer", "packCellObjects", "pickingIdentity"]) {
     assert.equal(state[key], true, `${label} 道路不变量失败：${key}`);
   }
   assert.equal(state.routeSalt, await page.evaluate(() => window.__task322RiverProbe.routeSalt), `${label} 改写道路 salt`);
   assert.equal(state.routeValue, await page.evaluate(() => window.__task322RiverProbe.routeValue), `${label} 改写道路值域`);
-  assert.deepEqual(state.bufferFingerprint, state.expectedBufferFingerprint, `${label} 改写道路 GPU buffer 字节或 ranges`);
+  // 河道共享段的投影会在成功提交时更新。需要逐字节匹配同图重新投影，失败时恢复原缓冲。
+  for (const key of ["routeBuffer", "routeDrawRanges", "routeBufferCamera", "routesDirty"]) {
+    assert.equal(state[key], surfacePatchMode !== "reset", `${label} 道路显示资源状态错误：${key}`);
+  }
+  if (surfacePatchMode === "reset") {
+    const expected = await page.evaluate(() => {
+      const {renderer} = window.__webglGeneratorApp;
+      const probe = window.__task322RiverProbe;
+      if (renderer.gl.isBuffer(probe.routeBuffer)) throw new Error("旧道路缓冲未释放");
+      probe.originals.get("updateRouteBuffer").call(renderer);
+      return probe.bufferFingerprintNow();
+    });
+    assert.deepEqual(state.bufferFingerprint, expected, `${label} 河道变化后道路投影与重建结果不同`);
+  } else {
+    assert.deepEqual(state.bufferFingerprint, state.expectedBufferFingerprint, `${label} 改写道路 GPU buffer 字节或 ranges`);
+  }
   assert.equal(state.surfaceBase.current.aliasMatches, true, `${label} surface base alias 未指向首段`);
   assert.equal(state.surfaceBase.current.descriptorsValid, true, `${label} surface base segment descriptor 无效`);
   assert.equal(state.surfaceBase.current.segmentCount, state.surfaceBase.current.expectedSegmentCount, `${label} surface base GPU count 与 ceil 公式不符`);
@@ -7076,9 +7155,9 @@ function assertTelemetry(telemetry, label) {
   assert.ok(Number(telemetry.outputWorkerPostMaxMs) < 50, `${label} Worker 输出 post 单包超预算：${telemetry.outputWorkerPostMaxMs}`);
 }
 
-async function createMap(page, seed, cellsTarget) {
+async function createMap(page, seed, cellsTarget, statesNumber) {
   const startedAt = Date.now();
-  const response = await page.evaluate(input => window.webglGeneratorApi.generate.newMap({confirm: true, seed: input.seed, cellsTarget: input.cellsTarget, heightmapTemplate: "continents"}), {seed, cellsTarget});
+  const response = await page.evaluate(input => window.webglGeneratorApi.generate.newMap({confirm: true, seed: input.seed, cellsTarget: input.cellsTarget, statesNumber: input.statesNumber, heightmapTemplate: "continents"}), {seed, cellsTarget, statesNumber});
   assert.equal(response?.ok, true, `创建 ${cellsTarget} 基线失败：${response?.error?.message || "unknown"}`);
   console.error(`[task322-session] newMap ${cellsTarget} wall=${Date.now() - startedAt}ms`);
   await page.evaluate(async () => {

@@ -55,9 +55,12 @@ async function inspectViewport(width) {
       return {riverId, history: app.editHistory.getStats(), points: river.points.length};
     });
     await page.getByRole("heading", {name: "河流管理"}).waitFor();
-    const adjust = page.getByRole("button", {name: "调整河道折线"});
+    const adjust = page.getByRole("button", {name: "调整河道曲线"});
     await adjust.waitFor();
     assert.equal(await adjust.count(), 1, `${width}px 必须只有一个调整入口`);
+    assert.equal(await adjust.getAttribute("data-action-id"), "RiverPanel:path");
+    assert.equal(await adjust.locator("svg:visible").count(), 1);
+    assert.equal(await adjust.getAttribute("aria-pressed"), "false");
     assert.equal(await page.getByRole("button", {name: "在地图添加河道控制点"}).count(), 0);
     await page.evaluate(() => {
       const heading = [...document.querySelectorAll(".floating-panel h2")].find(node => node.textContent.trim() === "河流管理");
@@ -67,13 +70,19 @@ async function inspectViewport(width) {
     await adjust.click();
     await page.waitForTimeout(100);
     const modeActive = await page.evaluate(() => window.__webglGeneratorApp.canvasToolModes.isActive("river:edit-waypoint"));
-    assert.equal(modeActive, true, `${width}px 点击唯一入口后必须进入河道折线模式：${consoleErrors.join(" | ")}`);
+    assert.equal(modeActive, true, `${width}px 点击唯一入口后必须进入河道曲线模式：${consoleErrors.join(" | ")}`);
+    assert.equal(await page.locator("#map-canvas").evaluate(el => getComputedStyle(el).cursor), "crosshair");
+    const keys = await page.evaluate(() => ["canvas-tool-mode-feedback", "map-scale-bar"].map(id => {
+      const {top, bottom, height} = document.getElementById(id).getBoundingClientRect();
+      return {top, bottom, height};
+    }));
+    assert(keys.every(item => item.height > 0) && keys[0].bottom < keys[1].top, "操作提示必须避开比例尺");
     const status = page.locator(".river-waypoint-draft[role=status]");
     await page.waitForTimeout(500);
     const statusCount = await status.count();
     const modeUi = await page.evaluate(() => ({
       cards: [...document.querySelectorAll(".river-waypoint-draft")].map(node => ({role: node.getAttribute("role"), display: getComputedStyle(node).display, text: node.textContent.trim().slice(0, 80)})),
-      panelText: document.getElementById("river-panel")?.textContent?.includes("调整河道折线") || false
+      panelText: document.getElementById("river-panel")?.textContent?.includes("调整河道曲线") || false
     }));
     assert.equal(statusCount, 1, `${width}px 模式卡未渲染：${JSON.stringify(modeUi)}`);
     const idle = await measureCard(page);

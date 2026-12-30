@@ -103,7 +103,7 @@ function statePairKey(leftId, rightId) {
   return left < right ? `${left}:${right}` : `${right}:${left}`;
 }
 
-function updateZoneMetadata(metadata, zones, cells) {
+export function updateZoneMetadata(metadata, zones, cells) {
   if (!metadata) return;
   const activeZones = (zones || []).filter(zone => zone && !zone.removed);
   const types = {};

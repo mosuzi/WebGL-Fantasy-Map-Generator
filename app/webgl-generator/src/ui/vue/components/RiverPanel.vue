@@ -8,14 +8,14 @@
     aria-atomic="true"
   >
     <div class="river-waypoint-draft-heading">
-      <strong>调整河道折线</strong>
+      <strong>调整河道曲线</strong>
+      <span v-if="controlPreview">{{ formatNumber(controlPreview.controlPoints?.length || 0) }} 个点{{ state.waypointDraft?.changed ? " · 尚未应用" : "" }}</span>
     </div>
     <ol class="river-waypoint-steps">
-      <li>单击河流非控制点处新增；拖动已有点调整河道</li>
-      <li>双击已有控制点可删除；同一地图位置可放置多个点</li>
+      <li>单击加点，同一地块可放多个点。</li>
+      <li>拖动调整，双击控制点删除。</li>
     </ol>
     <p v-if="waypointErrorMessage" class="river-waypoint-error">{{ waypointErrorMessage }}</p>
-    <p v-if="controlPreview">当前控制点 {{ formatNumber(controlPreview.controlPoints?.length || 0) }} 个；全部操作仍未保存。</p>
     <p v-if="state.waypointDraft">
       {{ draftSummary }}
     </p>
@@ -69,8 +69,7 @@
 
   <UiDetailGrid ref="detailGrid" :key="selected?.id" class-name="river-panel-details" empty-text="未选中河流" :rows="detailRows" />
 
-  <template v-if="selected">
-  </template>
+  <UiActionDock v-if="selected" host-id="RiverPanel" :actions="riverActions" @select="handleRiverActionSelect" />
 </template>
 
 <script setup>
@@ -78,6 +77,7 @@ import {Delete, MagicStick, Plus, RefreshLeft, Share} from "@element-plus/icons-
 import {useObjectLabel} from "../composables/use-object-label.js";
 const objectLabel = useObjectLabel();
 import {computed, nextTick, ref, watch} from "vue";
+import UiActionDock from "./base/UiActionDock.vue";
 import UiButton from "./base/UiButton.vue";
 import UiDetailGrid from "./base/UiDetailGrid.vue";
 import UiFilterInput from "./base/UiFilterInput.vue";
@@ -159,7 +159,7 @@ const draftSummary = computed(() => {
   return `新增控制点 · ${location} · 新长度 ${formatLength(draft.length)}`;
 });
 const riverActions = computed(() => [
-  {key: "path", resultClass: "toggle-canvas-mode", label: props.state.waypointMode ? "退出河道折线调整" : "调整河道折线", icon: Share, panel: false, active: props.state.waypointMode},
+  {key: "path", resultClass: "toggle-canvas-mode", label: props.state.waypointMode ? "退出河道曲线调整" : "调整河道曲线", icon: Share, panel: false, active: props.state.waypointMode},
 ]);
 const riverListActions = computed(() => [
   {key: "create", label: props.state.createMode ? "取消新增河流" : "新增河流", icon: Plus, active: props.state.createMode},
@@ -442,6 +442,7 @@ function isPoint(point) {
   width: auto;
   min-width: 0;
   height: 28px;
+  min-height: 28px;
   padding: 0 10px;
   font-size: 12px;
   white-space: nowrap;

@@ -28,6 +28,16 @@ for (const kind of mappedKinds) {
     SELECTION_PANEL_ROUTE.SOURCE_PANEL,
     `${kind} 从自身面板选择时不得重复更新或打开`
   );
+  assert.equal(
+    decideSelectionPanelRoute({binding, sourcePanelId: binding.panelId, panelOpen: true, replayed: true}),
+    SELECTION_PANEL_ROUTE.UPDATE_OPEN_PANEL,
+    `${kind} 提交结束后必须在已打开的面板恢复当前行`
+  );
+  assert.equal(
+    decideSelectionPanelRoute({binding, sourcePanelId: binding.panelId, panelOpen: false, replayed: true}),
+    SELECTION_PANEL_ROUTE.SOURCE_PANEL,
+    `${kind} 重放不得再次打开已关闭的来源面板`
+  );
 }
 
 assert.equal(

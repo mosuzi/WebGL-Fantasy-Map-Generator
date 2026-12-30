@@ -67,11 +67,16 @@ export function finalizeSettlementOwnership(grid, politics, settlements, pack, o
     }
   }
 
+  let addedCandidates = false;
   if (pack?.cells && options.reassessProvincialCapitals === true) {
     synchronizeSettlementPoliticalOwnership(pack, settlements.cities, options);
-    ensureProvinceCityCandidates(grid, pack, politics, settlements, options);
+    addedCandidates = ensureProvinceCityCandidates(grid, pack, politics, settlements, options);
   }
-  if (options.pruneNeutralSettlements) pruneNeutralSettlements(grid, settlements, pack, options);
+  const pruned = options.pruneNeutralSettlements && pruneNeutralSettlements(grid, settlements, pack, options);
+  // 人口分档依赖最终保留的城镇。补省会和剔除中立城镇都可能改变分位点。
+  if (pack?.burgs && (addedCandidates || pruned)) {
+    synchronizeCityScaleGroups(pack, settlements.cities, pack.burgs, options, protectedCityIds);
+  }
   if (pack?.cells) {
     reconcileSettlementCellIdentity({grid, pack, settlements});
     syncPoliticalSettlementStats(pack, politics, settlements.cities, options);
@@ -171,7 +176,7 @@ function ensureProvinceCityCandidates(grid, pack, politics, settlements, options
     added.push(city);
   }
 
-  if (!added.length) return;
+  if (!added.length) return false;
   const adjustedCities = [...new Map([...relocated, ...added].map(city => [Number(city.id), city])).values()];
   shiftPortsAndRiverBurgs(
     grid,
@@ -183,7 +188,7 @@ function ensureProvinceCityCandidates(grid, pack, politics, settlements, options
   );
   defineCityTypes(pack, adjustedCities, pack.burgs, options);
   specifyBurgs(pack, added, pack.burgs, nameGenerator, options);
-  synchronizeCityScaleGroups(pack, settlements.cities, pack.burgs, options);
+  return true;
 }
 
 function findCityRelocationPlan({
@@ -369,11 +374,12 @@ function provinceIdsForSettlementScope(scope, politics) {
   return null;
 }
 
-function synchronizeCityScaleGroups(pack, cities, burgs, options = {}) {
+function synchronizeCityScaleGroups(pack, cities, burgs, options, protectedCityIds) {
   const preservedBurgIds = new Set(options.preservedBurgIds || options.lockedCities?.map(city => Number(city?.burgId)) || []);
   const scaleContext = createCityScaleContext(cities, burgs);
   for (const city of cities || []) {
-    if (!city || city.removed || preservedBurgIds.has(Number(city.burgId))) continue;
+    if (!city || city.removed || preservedBurgIds.has(Number(city.burgId)) || protectedCityIds.has(Number(city.id))
+      || !settlementScopeContainsCity(pack, options.settlementScope, city)) continue;
     const burg = burgs?.[city.burgId];
     if (!burg || burg.removed) continue;
     city.group = deriveCityScale(city, scaleContext, burg);
@@ -487,6 +493,159 @@ function routeEndpointPoint(pack, cities, packCell, cityId) {
     return [Number(city.x), Number(city.y)];
   }
   return [...(pack.cells.p?.[packCell] || [0, 0])];
+}
+
+// 全图重建在补选省会之后再归还锁城，防止补选再次占用刚让出的格或编号。
+export function reserveMergedCitySlots({grid, pack, settlements, politics}, entries, anchors) {
+  const {cities} = settlements, {burgs} = pack;
+  if (!anchors?.size && !entries.some(({snapshot: city}) => cities[city.id] || burgs[city.burgId] || pack.cells.burg[city.packCell]
+    || grid.cells.burg[city.cell] >= 0)) return;
+  const generated = cities.filter(city => city && !city.removed);
+  const cityIds = new Set(cities.filter(Boolean).map(city => Number(city.id)));
+  const burgIds = new Set(burgs.filter(Boolean).map(burg => Number(burg.i)));
+  mergeGeneratedCities({
+    entries, anchors, generated, politics, pack, cities, burgs, cityIds, burgIds,
+    allocateCityId: createReservedIdAllocator(cityIds, 0), allocateBurgId: createReservedIdAllocator(burgIds, 1),
+    deferRestore: true
+  });
+  // 只收回被挤掉的末尾临时空槽，保持与读档按实际编号重建的数组长度一致。中间空槽和删除标记保留。
+  while (cities.length && cities.at(-1) == null) cities.pop();
+  while (burgs.length > 1 && burgs.at(-1) == null) burgs.pop();
+  mirrorCitiesToGrid(grid, cities);
+}
+
+function refreshMergedEndpoints(pack, cities, routes, reserved) {
+  const byBurg = new Map(cities.map(city => [Number(city.burgId), city]));
+  for (const route of routes) {
+    if (reserved.has(Number(route.id)) || !route.packCells?.length) continue;
+    let changed = false;
+    for (const side of ["from", "to"]) {
+      const i = side === "from" ? 0 : route.packCells.length - 1;
+      const cell = route.packCells[i];
+      const {city} = resolvePackRouteEndpoint(pack, byBurg, cell);
+      const id = city?.id ?? -1;
+      if (route[side] === id && (!city || route.points[i]?.[0] === city.x && route.points[i]?.[1] === city.y)) continue;
+      route[side] = id;
+      route.points[i] = city ? [city.x, city.y] : [...pack.cells.p[cell]];
+      changed = true;
+    }
+    if (changed) pack.routes[route.id] = packRouteMirror(route);
+  }
+}
+
+// 生成阶段没有锁。归还锁路前只移动与其编号相撞的新路，保持其余身份和边的方向。
+export function reserveMergedRouteSlots({pack, settlements}, lockedRoutes) {
+  const routes = settlements.routes;
+  const reserved = new Set(lockedRoutes.map(route => Number(route.id ?? route.i)));
+  let next = routes.length;
+  for (const id of reserved) {
+    const route = routes[id];
+    if (!route || route.id !== id) continue;
+    while (reserved.has(next)) next++;
+    routes[next] = route;
+    route.id = next;
+    const mirror = pack.routes[id];
+    if (mirror) {
+      mirror.i = next;
+      pack.routes[next] = mirror;
+    }
+    for (let i = 1; i < route.packCells.length; i++) {
+      const a = route.packCells[i - 1], b = route.packCells[i];
+      if (pack.cells.routes[a]?.[b] === id) pack.cells.routes[a][b] = next;
+      if (pack.cells.routes[b]?.[a] === id) pack.cells.routes[b][a] = next;
+    }
+    next++;
+  }
+}
+
+export function refreshMergedRoutes({pack, settlements, summary}, {lockedCities, lockedRoutes}, scope) {
+  const {routes, cities} = settlements;
+  // 锁路与未锁道路原来可能共边。原边主不在新图上时，不能把同编号的异地新路挂到这条边。
+  const reserved = new Set(lockedRoutes.map(route => Number(route.id ?? route.i)));
+  for (const route of lockedRoutes) {
+    const path = route.packCells;
+    for (let i = 1; i < (path?.length || 0); i++) {
+      const a = path[i - 1], b = path[i];
+      if (!pack.cells.c[a]?.includes(b)) continue;
+      const previous = pack.cells.routes[a]?.[b];
+      const owner = reserved.has(previous) ? previous : Number(route.id ?? route.i);
+      (pack.cells.routes[a] ||= {})[b] = owner;
+      (pack.cells.routes[b] ||= {})[a] = owner;
+    }
+  }
+  const restored = lockedCities.filter(city => city.capital && settlementScopeContainsCity(pack, scope, city));
+  if (restored.length) connectRestoredCapitals(pack, routes, cities, restored);
+  const active = routes.filter(route => route && !route.removed);
+  if (lockedCities.length) {
+    const current = cities.filter(city => city && !city.removed);
+    refreshMergedEndpoints(pack, current, active, reserved);
+    refreshProvincialCapitalRoutePriorities(current, active, pack, {lockedRoutes});
+    Object.assign(settlements.metadata, {
+      cities: current.length, capitals: current.filter(city => city.capital).length,
+      ports: current.filter(city => city.port).length, packBurgs: pack.burgs.filter(burg => burg?.i && !burg.removed).length
+    });
+  }
+  const resources = routeResourceStats(active);
+  Object.assign(settlements.metadata, {
+    routes: active.length,
+    routeSegments: active.reduce((n, r) => n + Math.max(0, (r.points?.length || 0) - 1), 0),
+    routeResourceCells: resources.resourceCells,
+    routeMarkerResourceCells: resources.markerResourceCells,
+    routesWithResources: resources.routesWithResources
+  });
+  if (summary?.settlements) summary.settlements.routeCount = active.length;
+}
+
+// 锁城只在并回后接入已存在的陆路。按同陆块的真实邻格找最近接点，不穿水、不占用既有边。
+function connectRestoredCapitals(pack, routes, cities, restored) {
+  const {cells} = pack;
+  const cityByBurg = new Map(cities.filter(city => city && !city.removed).map(city => [Number(city.burgId), city]));
+  const network = new Map();
+  for (const route of routes) {
+    if (!route || route.removed || route.type === "searoute") continue;
+    route.packCells?.forEach?.((cell, i) => {
+      const p = route.points?.[i];
+      if (cells.h[cell] >= 20 && Number.isFinite(p?.[0]) && Number.isFinite(p?.[1])) network.set(cell, p);
+    });
+  }
+  const visited = new Int32Array(cells.h.length);
+  const parent = new Int32Array(cells.h.length);
+  let walk = 0;
+  for (const city of restored) {
+    const start = city.packCell;
+    const {burg, city: current} = resolvePackRouteEndpoint(pack, cityByBurg, start);
+    if (!burg?.capital || current.id !== city.id || network.has(start) || !network.size
+      || !landFeatureAtBurg(pack, burg) || !Number.isFinite(current.x) || !Number.isFinite(current.y)) continue;
+    const queue = [start];
+    visited[start] = ++walk;
+    let end;
+    for (let j = 0; j < queue.length && end === undefined; j++) {
+      const from = queue[j];
+      for (const to of cells.c[from] || []) {
+        if (visited[to] === walk || cells.f[to] !== cells.f[start] || !(cells.h[to] >= 20)
+          || cells.routes[from]?.[to] != null || cells.routes[to]?.[from] != null) continue;
+        visited[to] = walk;
+        parent[to] = from;
+        if (network.has(to)) { end = to; break; }
+        queue.push(to);
+      }
+    }
+    if (end === undefined) continue;
+    const path = [end];
+    while (path.at(-1) !== start) path.push(parent[path.at(-1)]);
+    path.reverse();
+    const pointsArray = {[start]: [current.x, current.y], [end]: [...network.get(end)]};
+    for (const cell of path.slice(1, -1)) pointsArray[cell] = [...cells.p[cell]];
+    const id = routes.length;
+    addPackRoutePart({routes, pack, cells: path, type: "road", feature: cells.f[start], pointsArray, cityByBurg, allocateRouteId: () => id});
+    pack.routes[id] = packRouteMirror(routes[id]);
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1], b = path[i];
+      (cells.routes[a] ||= {})[b] = id;
+      (cells.routes[b] ||= {})[a] = id;
+      network.set(a, pointsArray[a]);
+    }
+  }
 }
 
 export function rebuildSettlementRouteMirrors(pack, routes) {
@@ -2088,7 +2247,7 @@ function buildPackRoutes(grid, pack, cities, options = {}) {
   const search = createRouteSearchScratch(pack.cells.i.length);
   const edgeKeyMultiplier = pack.cells.i.length + 1;
   const riverEdges = buildRiverEdges(pack);
-  const selectedSeaBurgs = selectSeaRouteNetworkBurgs(ports, routeNetworkEndpointBudget(ports.length, "searoute"));
+  const selectedSeaBurgs = selectSeaRouteNetworkBurgs(ports, routeNetworkEndpointBudget(ports.length, "searoute"), grid.metadata?.spacing);
   const seaBurgs = ensureReachableSeaRouteBurgs(pack, ports, selectedSeaBurgs, search, edgeKeyMultiplier, riverEdges);
   const portsByFeature = groupBurgs(seaBurgs, burg => burg.port);
   const landNetworkCells = collectLandNetworkCells(routes, pack);
@@ -2379,13 +2538,44 @@ export function selectRouteNetworkBurgs(burgs, budget) {
     .slice(0, budget);
 }
 
-export function selectSeaRouteNetworkBurgs(burgs, budget) {
+export function selectSeaRouteNetworkBurgs(burgs, budget, spacing = 0) {
   if (burgs.length <= budget) return burgs;
   const groups = [...groupBurgs(burgs, burg => burg.port).entries()]
     .filter(([, groupBurgs]) => groupBurgs.length >= 2)
-    .map(([feature, groupBurgs]) => ({feature: Number(feature), burgs: [...groupBurgs].sort(compareRouteNetworkBurgs), next: 0}))
+    .map(([feature, groupBurgs]) => ({
+      feature: Number(feature),
+      burgs: prioritizeSpacedPorts([...groupBurgs].sort(compareRouteNetworkBurgs), budget, spacing),
+      next: 0
+    }))
     .sort((left, right) => compareRouteNetworkBurgs(left.burgs[0], right.burgs[0]) || left.feature - right.feature);
   return selectPairedRouteNetworkGroups(groups, budget);
+}
+
+// 保留每个水体的首对港口和角色优先级。同级有选择时，先覆盖尚未入网的岸段。
+function prioritizeSpacedPorts(ports, budget, spacing) {
+  if (!(spacing > 0) || budget <= 2 || ports.length <= 2) return ports;
+  const selected = ports.slice(0, 2);
+  const minDistanceSquared = spacing * spacing;
+  let index = 2;
+  while (index < ports.length && selected.length < budget) {
+    const first = ports[index];
+    const deferred = [];
+    do {
+      const port = ports[index++];
+      if (!port.capital && selected.some(other => (port.x - other.x) ** 2 + (port.y - other.y) ** 2 < minDistanceSquared)) {
+        deferred.push(port);
+      } else {
+        selected.push(port);
+      }
+    } while (selected.length < budget && index < ports.length
+      && Boolean(ports[index].capital) === Boolean(first.capital)
+      && Boolean(ports[index].provincial) === Boolean(first.provincial));
+    for (const port of deferred) {
+      if (selected.length >= budget) break;
+      selected.push(port);
+    }
+  }
+  return selected;
 }
 
 export function selectTrailRouteNetworkBurgs(burgs, pack, budget) {
@@ -3092,24 +3282,26 @@ function buildPackRouteLinks(routes, protectedEdgeOwners = []) {
 
 function buildPackRouteMirror(routes) {
   const mirror = [];
-  for (const route of routes) {
-    mirror[route.id] = {
-      i: route.id,
-      group: route.type === "road" ? "roads" : route.type === "trail" ? "trails" : "searoutes",
-      feature: route.feature,
-      state: route.state,
-      province: route.province,
-      from: route.from,
-      to: route.to,
-      fromProvincial: route.fromProvincial,
-      toProvincial: route.toProvincial,
-      administrativePriority: route.administrativePriority,
-      resourceCells: route.resourceCells || 0,
-      markerResourceCells: route.markerResourceCells || 0,
-      points: route.points.map((point, index) => [point[0], point[1], route.packCells[index]])
-    };
-  }
+  for (const route of routes) mirror[route.id] = packRouteMirror(route);
   return fillIdentityArrayHoles(mirror);
+}
+
+function packRouteMirror(route) {
+  return {
+    i: route.id,
+    group: route.type === "road" ? "roads" : route.type === "trail" ? "trails" : "searoutes",
+    feature: route.feature,
+    state: route.state,
+    province: route.province,
+    from: route.from,
+    to: route.to,
+    fromProvincial: route.fromProvincial,
+    toProvincial: route.toProvincial,
+    administrativePriority: route.administrativePriority,
+    resourceCells: route.resourceCells || 0,
+    markerResourceCells: route.markerResourceCells || 0,
+    points: route.points.map((point, index) => [point[0], point[1], route.packCells[index]])
+  };
 }
 
 function fillIdentityArrayHoles(values) {
@@ -3193,6 +3385,7 @@ export function buildPopulationPoints(grid, features, population) {
 
 function pruneNeutralSettlements(grid, settlements, pack, options = {}) {
   const kept = [];
+  let pruned = false;
   const protectedCityIds = snapshotIds(options.lockedCities || options.preservedCities);
   const reservedIds = new Set();
   for (const city of settlements.cities || []) {
@@ -3216,6 +3409,7 @@ function pruneNeutralSettlements(grid, settlements, pack, options = {}) {
       continue;
     }
 
+    pruned = true;
     const burg = pack?.burgs?.[city.burgId];
     if (burg) {
       burg.removed = true;
@@ -3235,6 +3429,7 @@ function pruneNeutralSettlements(grid, settlements, pack, options = {}) {
     grid.cells.burg = new Array(grid.points.length).fill(-1);
     for (const city of kept) if (city) grid.cells.burg[city.cell] = city.id;
   }
+  return pruned;
 }
 
 function mirrorCitiesToGrid(grid, cities) {
@@ -3253,7 +3448,7 @@ function mirrorGridBurgsToPack(pack, cities) {
   }
 }
 
-function syncPoliticalSettlementStats(pack, politics, cities, options = {}) {
+export function syncPoliticalSettlementStats(pack, politics, cities, options = {}) {
   const protectedStateIds = snapshotIds(options.lockedStates);
   const protectedProvinceIds = snapshotIds(options.lockedProvinces);
   if (options.settlementScope) {

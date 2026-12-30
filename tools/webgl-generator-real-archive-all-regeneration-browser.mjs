@@ -304,7 +304,11 @@ async function importArchive(page) {
     const app = window.__webglGeneratorApp;
     const loading = document.getElementById("generation-loading");
     const status = document.getElementById("file-operation-status")?.textContent?.trim() || "";
-    return app?.map && app.map !== window.__task365PreviousMap && app.map.grid?.cells?.i?.length === 100000 && app.map.pack?.cells?.i?.length === 43419 && status.startsWith("已导入地图数据：") && (!loading || loading.hidden || getComputedStyle(loading).display === "none") && Number(app.renderer?.getStats?.()?.draw?.glError || 0) === 0;
+    const operation = app?.runtimeOperation?.getSnapshot()?.last;
+    return app?.map && app.map !== window.__task365PreviousMap && app.map.grid?.cells?.i?.length === 100000
+      && app.map.pack?.cells?.i?.length === 43419 && status === "已导入地图数据。"
+      && operation?.name === "data.importMap" && operation.status === "success"
+      && (!loading || loading.hidden || getComputedStyle(loading).display === "none") && app.renderer?.getStats?.()?.draw?.glError === 0;
   }, null, {timeout: timeoutMs});
   await waitForApiReady(page, timeoutMs);
 }

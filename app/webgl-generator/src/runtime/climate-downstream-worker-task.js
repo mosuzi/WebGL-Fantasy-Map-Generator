@@ -6,11 +6,7 @@ import {
 } from "./climate-downstream-rebuild.js";
 import {createDomainPatch} from "./domain-patch.js";
 import {rebuildMapEconomy} from "./economy-edit-commands.js";
-import {createRegenerationPostMergeSession} from "./regeneration-constraint-bundle.js";
-import {
-  getRegenerationPatchPolicy,
-  regenerateMapAttributeForWorker
-} from "./regeneration-worker-task.js";
+import {createRegenerationWorkerBatch, getRegenerationPatchPolicy} from "./regeneration-worker-task.js";
 import {collectWorkerTransferables} from "./worker-snapshot.js";
 
 export const CLIMATE_DOWNSTREAM_WORKER_TASK = "climate-downstream.compute";
@@ -61,13 +57,9 @@ export async function runClimateDownstreamWorkerTask(payload, context = {}) {
     return emptyResult(preview, context.binding);
   }
 
-  const lockSession = createRegenerationPostMergeSession(map, {closure: ["world"]});
+  const lockSession = createRegenerationWorkerBatch(map, preview.executionOrder);
   const constraintBundle = lockSession.generation;
   try {
-  if (stepsFullyLocked(constraintBundle, preview.steps)) {
-    return emptyResult(preview, context.binding, "domain-fully-locked");
-  }
-
   const steps = [];
   const changedSystems = [];
   checkpoint(context);
@@ -77,20 +69,11 @@ export async function runClimateDownstreamWorkerTask(payload, context = {}) {
     const domains = STEP_DOMAINS[step.system] || [];
     checkpoint(context);
     report(context, step.system, `正在重算${systemLabel(step.system)}`, 0.1 + (index / Math.max(1, preview.steps.length)) * 0.76);
-    if (domains.every(domain => constraintBundle.isDomainFullyLocked(domain))) {
-      steps.push({
-        system: step.system,
-        covers: [...step.covers],
-        regenerationSalt: null,
-        result: {executed: false, reason: "domain-fully-locked"}
-      });
-      continue;
-    }
     for (const domain of domains) constraintBundle.assertDomain(map, domain, "before");
     const regenerationSalt = prepareRegenerationSalt(map, preview.seed, step.system);
     failAt(payload?.faultAt, `before:${step.system}`);
     const stepStartedAt = currentTime();
-    const result = executeSystem(map, step.system, constraintBundle);
+    const result = executeSystem(map, step.system, lockSession);
     timingChunks.push({id: `system:${step.system}`, blockingMs: roundTiming(currentTime() - stepStartedAt)});
     if (!result || result.executed === false) {
       throw taskError("worker_climate_downstream_incomplete", `气候下游重算未完成：${step.system}`);
@@ -103,9 +86,9 @@ export async function runClimateDownstreamWorkerTask(payload, context = {}) {
   }
 
   markSelectedFresh(map, preview.selectedSystems);
-  refreshGenerationSummary(map);
   constraintBundle.assertDomain(map, "world", "after");
   lockSession.commit("climate-downstream-after");
+  refreshGenerationSummary(map);
   lockSession.close();
   const policy = getClimateDownstreamPatchPolicy(changedSystems);
   const patch = createDomainPatch(policy.domain, policy.allowedPaths, map);
@@ -174,15 +157,12 @@ async function renderOnly(payload, map, context) {
   return {mode: "render-only", binding: context.binding || null, preparedRender};
 }
 
-function executeSystem(map, system, constraintBundle) {
+function executeSystem(map, system, lockSession) {
   if (system === "economy") {
-    const result = rebuildMapEconomy(map, constraintBundle);
+    const result = rebuildMapEconomy(map, lockSession.generation);
     return {executed: true, status: `经济链已重算：${result.deals || 0} 笔交易`, result};
   }
-  return regenerateMapAttributeForWorker(map, system, {
-    scope: "all",
-    constraintBundle
-  });
+  return lockSession.regenerate(system);
 }
 
 function prepareRegenerationSalt(map, seed, system) {
@@ -192,12 +172,6 @@ function prepareRegenerationSalt(map, seed, system) {
   map.metadata.regeneration ||= {};
   map.metadata.regeneration[system] = salt - 1;
   return salt;
-}
-
-function stepsFullyLocked(constraintBundle, steps) {
-  return steps.length > 0 && steps.every(step =>
-    (STEP_DOMAINS[step.system] || []).every(domain => constraintBundle.isDomainFullyLocked(domain))
-  );
 }
 
 function markSelectedFresh(map, selectedSystems) {

@@ -28,7 +28,16 @@ export function createStateBorderHazeCompositor(gl, sourceCanvas) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.bindTexture(gl.TEXTURE_2D, null);
 
-  return Object.freeze({render, destroy, getLastReceipt: () => lastReceipt});
+  return Object.freeze({prepare, render, destroy, getLastReceipt: () => lastReceipt});
+
+  function prepare() {
+    const target = resolveCompositorSize(sourceCanvas.width, sourceCanvas.height);
+    if (canvases[0].width === target.width && canvases[0].height === target.height) return false;
+    resizeCanvases(canvases, target.width, target.height);
+    // 首次使用 2D 表面会等待先前的 GPU 绘制，避免夹在本次地表与国界的绘制命令之间。
+    for (const context of contexts) context.setTransform(1, 0, 0, 1, 0, 0);
+    return true;
+  }
 
   function render({map, paths, camera, style}) {
     if (!map || !style?.enabled || !(style.strength > 0) || !(style.widthWorld > 0) || !paths?.boundaries?.length) {
@@ -81,6 +90,8 @@ export function createStateBorderHazeCompositor(gl, sourceCanvas) {
     gl.blendEquation(gl.FUNC_ADD);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    // 在后续半透明线条叠加前提交跨画布合成批次，避免静止视图的多重采样边缘抖动。
+    gl.flush();
     gl.disable(gl.BLEND);
     gl.bindTexture(gl.TEXTURE_2D, null);
 

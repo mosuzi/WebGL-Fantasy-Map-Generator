@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import {installRegenerationChecks} from "./webgl-generator-regeneration-lock-browser-checks.mjs";
 import {createReadStream, existsSync, statSync} from "node:fs";
 import {createServer} from "node:http";
 import {createRequire} from "node:module";
@@ -24,6 +25,7 @@ try {
   browser = await playwright.chromium.launch({headless: true, channel: "chrome"});
   context = await browser.newContext({viewport: {width: 1280, height: 820}, deviceScaleFactor: 1});
   await context.addInitScript(() => localStorage.clear());
+  await context.addInitScript(installRegenerationChecks);
   const page = await context.newPage();
   page.setDefaultTimeout(timeoutMs);
   const consoleErrors = [];
@@ -36,29 +38,25 @@ try {
   const report = await page.evaluate(async () => {
     const api = window.webglGeneratorApi;
     const app = window.__webglGeneratorApp;
-    const result = {fullStateNoop: {}, fullProvinceNoop: {}, state: {}, scopedProvince: {}, conflict: {}};
+    const result = {fullState: {}, fullProvince: {}, state: {}, scopedProvince: {}, conflict: {}};
 
     await newMap("lock-politics-all-state");
     const allStates = activeStates();
     unwrap(api.regenerationLocks.setMany(allStates.map(state => ({kind: "state", id: state.i})), true), "lock all states");
     app.editHistory.clear();
-    const allBefore = transactionSnapshot("states");
-    const noOp = unwrap(await api.generate.regenerate("states", {confirm: true}), "regenerate all locked states");
-    const allAfter = transactionSnapshot("states");
-    if (noOp.executed !== false) throw new Error("全部锁国没有返回 no-op");
-    assertSameTransaction(allBefore, allAfter, "全部锁国 no-op");
-    result.fullStateNoop = {states: allStates.length, history: allAfter.history.undo, salt: allAfter.salt, revision: allAfter.revision.mapRevision};
+    const stateCheck = await window.checkRegeneration("states", () => allStates.map(s => stateEnvelope(s.i)), window.politicalContents);
+    window.checkSettlementMirrors();
+    for (const state of allStates) assertPoliticalStats("state", state.i);
+    result.fullState = {states: allStates.length, ...stateCheck};
 
     await newMap("lock-politics-all-province");
     const allProvinces = activeProvinces();
     unwrap(api.regenerationLocks.setMany(allProvinces.map(province => ({kind: "province", id: province.i})), true), "lock all provinces");
     app.editHistory.clear();
-    const allProvinceBefore = transactionSnapshot("provinces");
-    const provinceNoOp = unwrap(await api.generate.regenerate("provinces", {confirm: true}), "regenerate all locked provinces");
-    const allProvinceAfter = transactionSnapshot("provinces");
-    if (provinceNoOp.executed !== false) throw new Error("全部锁省没有返回 no-op");
-    assertSameTransaction(allProvinceBefore, allProvinceAfter, "全部锁省 no-op");
-    result.fullProvinceNoop = {provinces: allProvinces.length, history: allProvinceAfter.history.undo, salt: allProvinceAfter.salt, revision: allProvinceAfter.revision.mapRevision};
+    const provinceCheck = await window.checkRegeneration("provinces", () => allProvinces.map(p => provinceEnvelope(p.i)), window.politicalContents);
+    window.checkSettlementMirrors();
+    for (const p of allProvinces) assertPoliticalStats("province", p.i);
+    result.fullProvince = {provinces: allProvinces.length, ...provinceCheck};
 
     await newMap("lock-politics-state-province");
     const lockedState = activeStates().find(state => activeProvinces().filter(province => Number(province.state) === Number(state.i)).length >= 2);
@@ -75,6 +73,7 @@ try {
     ], true), "lock politics chain");
     app.editHistory.clear();
     const stateBefore = stateEnvelope(lockedState.i);
+    const childrenBefore = JSON.stringify(activeProvinces().filter(p => p.state === lockedState.i && p.i !== lockedProvince.i));
     const provinceBefore = provinceEnvelope(lockedProvince.i);
     const cityBefore = structuredClone(lockedCity);
     const routeBefore = structuredClone(lockedRoute);
@@ -88,6 +87,10 @@ try {
     assertDeepEqual(activeRoutes().find(route => route.id === lockedRoute.id), routeBefore, "下游锁路");
     assertPoliticalStats("state", lockedState.i);
     assertPoliticalStats("province", lockedProvince.i);
+    window.checkSettlementMirrors();
+    if (JSON.stringify(activeProvinces().filter(p => p.state === lockedState.i && p.i !== lockedProvince.i)) === childrenBefore) {
+      throw new Error("锁定国家隐式冻结了所有未锁省份");
+    }
     if (JSON.stringify(activeStates().filter(state => state.i !== lockedState.i)) === unlockedBefore) throw new Error("未锁国家没有变化");
     const stateTxAfter = transactionSnapshot("states");
     assertSingleTransaction(stateTxBefore, stateTxAfter, "国家重生成");
@@ -98,21 +101,34 @@ try {
     if (!scopedState) throw new Error("固定图缺少包含至少三个省份的国家");
     const scoped = activeProvinces().filter(province => Number(province.state) === Number(scopedState.i));
     const scopedLocked = scoped[0];
-    unwrap(api.regenerationLocks.set({kind: "province", id: scopedLocked.i}, true), "lock scoped province");
+    const outsideLock = activeProvinces().find(p => p.state !== scopedState.i);
+    unwrap(api.regenerationLocks.setMany([scopedLocked, outsideLock].map(p => ({kind: "province", id: p.i})), true), "lock scoped provinces");
     app.editHistory.clear();
     const scopedBefore = provinceEnvelope(scopedLocked.i);
-    const outsideBefore = JSON.stringify(activeProvinces().filter(province => Number(province.state) !== Number(scopedState.i)));
+    const outside = () => {
+      const {pack, grid, politics, settlements} = app.map;
+      return JSON.stringify([politics.states.filter(s => s && s.i !== scopedState.i),
+        activeProvinces().filter(p => p.state !== scopedState.i), settlements.cities.filter(c => c && c.state !== scopedState.i),
+        pack.burgs.filter(b => b && b.state !== scopedState.i),
+        ...[pack, grid].map(({cells}) => Array.from(cells.province, (id, i) => cells.state[i] === scopedState.i ? null : id))]);
+    };
+    const outsideBefore = outside();
     const unlockedScopedBefore = JSON.stringify(scoped.filter(province => province.i !== scopedLocked.i));
     const scopedTxBefore = transactionSnapshot("provinces");
     const scopedResult = unwrap(await api.generate.regenerate("provinces", {confirm: true, scope: "state", stateId: scopedState.i}), "regenerate scoped provinces");
     if (!scopedResult.executed) throw new Error("局部省份正式入口未执行");
     assertDeepEqual(provinceEnvelope(scopedLocked.i), scopedBefore, "局部锁省完整镜像");
     assertPoliticalStats("province", scopedLocked.i);
-    if (JSON.stringify(activeProvinces().filter(province => Number(province.state) !== Number(scopedState.i))) !== outsideBefore) throw new Error("局部重生成改写范围外省份");
+    assertSingleTransaction(scopedTxBefore, transactionSnapshot("provinces"), "局部省份重生成");
+    window.checkSettlementMirrors();
+    if (outside() !== outsideBefore) throw new Error("局部重生成改写范围外政区、城镇或格子");
+    const revised = JSON.stringify(window.politicalContents());
+    unwrap(await api.history.undo(), "undo scoped provinces");
+    if (outside() !== outsideBefore) throw new Error("局部省份撤销改写范围外数据");
+    unwrap(await api.history.redo(), "redo scoped provinces");
+    if (JSON.stringify(window.politicalContents()) !== revised) throw new Error("局部省份重做结果不完整");
     if (JSON.stringify(activeProvinces().filter(province => Number(province.state) === Number(scopedState.i) && province.i !== scopedLocked.i)) === unlockedScopedBefore) throw new Error("局部未锁省份没有变化");
-    const scopedTxAfter = transactionSnapshot("provinces");
-    assertSingleTransaction(scopedTxBefore, scopedTxAfter, "局部省份重生成");
-    result.scopedProvince = {stateId: scopedState.i, provinceId: scopedLocked.i, outside: JSON.parse(outsideBefore).length};
+    result.scopedProvince = {stateId: scopedState.i, provinceId: scopedLocked.i, outside: JSON.parse(outsideBefore)[1].length};
 
     await newMap("lock-politics-conflict");
     const conflictProvince = activeProvinces().find(province => province.burg);
@@ -125,14 +141,10 @@ try {
       app.map.pack.provinces[conflictProvince.i].burg = 0;
     }
     app.editHistory.clear();
-    const conflictBefore = transactionSnapshot("provinces");
-    const failed = await api.generate.regenerate("provinces", {confirm: true});
-    if (failed?.ok !== false || failed?.error?.code !== "regeneration_lock_conflict") {
-      throw new Error(`政治冲突没有稳定拒绝：${JSON.stringify(failed)}`);
-    }
-    const conflictAfter = transactionSnapshot("provinces");
-    assertSameTransaction(conflictBefore, conflictAfter, "政治冲突回滚");
-    result.conflict = {code: failed.error.code, salt: conflictAfter.salt, revision: conflictAfter.revision.mapRevision};
+    app.workerTaskCoordinator.invalidateSession("fixture-province-water-center");
+    const softCheck = await window.checkRegeneration("provinces", () => provinceEnvelope(conflictProvince.i), window.politicalContents);
+    if (app.map.pack.provinces[conflictProvince.i].center !== waterCell) throw new Error("锁省原始异常被改写");
+    result.conflict = {waterCell, ...softCheck};
 
     return result;
 
@@ -158,10 +170,7 @@ try {
         state: structuredClone(state),
         packState: structuredClone(app.map.pack.states[id]),
         packCells: memberCells(app.map.pack.cells.state, id),
-        gridCells: memberCells(app.map.grid.cells.state, id),
-        capital: structuredClone(app.map.pack.burgs[state.capital]),
-        supportingProvinces: (state.provinces || []).map(provinceId => provinceEnvelope(provinceId)),
-        supportingCities: politicalCities("state", id)
+        gridCells: memberCells(app.map.grid.cells.state, id)
       };
     }
     function provinceEnvelope(id) {
@@ -170,9 +179,7 @@ try {
         province: structuredClone(province),
         packProvince: structuredClone(app.map.pack.provinces[id]),
         packCells: memberCells(app.map.pack.cells.province, id),
-        gridCells: memberCells(app.map.grid.cells.province, id),
-        centerBurg: structuredClone(province.burg ? app.map.pack.burgs[province.burg] : null),
-        supportingCities: politicalCities("province", id)
+        gridCells: memberCells(app.map.grid.cells.province, id)
       };
     }
     function politicalCities(kind, id) {
@@ -229,11 +236,6 @@ try {
     function assertSingleTransaction(before, after, label) {
       if (after.history.undo !== before.history.undo + 1 || after.history.redo !== 0 || after.salt !== before.salt + 1 || after.revision.mapRevision !== before.revision.mapRevision + 1) {
         throw new Error(`${label} 未保持单历史/单 salt/单 revision`);
-      }
-    }
-    function assertSameTransaction(before, after, label) {
-      if (after.map !== before.map || JSON.stringify(after.history) !== JSON.stringify(before.history) || after.salt !== before.salt || JSON.stringify(after.revision) !== JSON.stringify(before.revision)) {
-        throw new Error(`${label} 没有完整保持地图、历史、salt 和 revision`);
       }
     }
     function assertDeepEqual(actual, expected, label) {

@@ -625,6 +625,9 @@ function runOverlappingCityPointerRegression() {
   assert.equal(resolveCityRelocationPointerCityId(pick, 9), 9, "重合城市拖动必须优先采用已选候选");
   assert.equal(resolveCityRelocationPointerCityId(pick, 7), 2, "已选城市不在重合候选时必须保持普通 picking");
   assert.equal(resolveCityRelocationPointerCityId(pick, null), 2, "无移动选择时必须保持普通 picking");
+  const nearCapital = {cityObject: {kind: "city", id: 52, overlapCandidateIds: [52, 0]}};
+  assert.equal(resolveCityRelocationPointerCityId(nearCapital, null), 52, "删除城市不应把空选择当作已选城市 0");
+  assert.equal(resolveCityRelocationPointerCityId(nearCapital, 0), 0, "迁城时显式选择的城市 0 必须保留");
 }
 
 function runMultiSettlementCellRegression() {

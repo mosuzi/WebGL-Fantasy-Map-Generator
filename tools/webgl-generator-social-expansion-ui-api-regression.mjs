@@ -52,7 +52,9 @@ for (const source of [culturePanel, religionPanel]) {
   assert(source.includes("onExpansionDraftChange"), "扩张草稿变化后没有清除过期预检");
 }
 assert(culturePanel.includes("同时更新宗教分布（默认关闭）"), "文化面板缺少默认关闭的宗教联动开关");
-assert(religionPanel.includes("Folk 固定为文化范围"), "宗教面板缺少 Folk 固定规则提示");
+assert(religionPanel.includes("民间信仰固定为本文化范围，扩张系数为 0"), "宗教面板缺少 Folk 固定范围和系数提示");
+assert.match(religionPanel, /selected\.value\?\.type === "Folk"/, "民间信仰仍应按领域类型判断，不得按译名判断");
+assert.match(religionPanel, /:label="religionScopeLabel\(scope\)" :value="scope"/, "宗教扩张选项必须保留原枚举");
 
 const dynamic = await testDynamicRuntime();
 console.log(JSON.stringify({ok: true, methodCounts: {total: 331, edit: 179}, dynamic}, null, 2));

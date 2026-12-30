@@ -264,7 +264,7 @@ function packLabelLayoutDescriptors(items) {
 function rebindLabelDescriptorObject(item, map) {
   if (!map) return item;
   const id = item.targetId;
-  if (item.targetKind === LABEL_TARGET_KIND.CITY) item.city = (map?.settlements?.cities || []).find(value => value && String(value.id) === String(id)) || null;
+  if (item.targetKind === LABEL_TARGET_KIND.CITY) item.city = (map?.settlements?.cities || []).find(value => value && !value.removed && String(value.id) === String(id)) || null;
   if (item.targetKind === LABEL_TARGET_KIND.STATE) item.state = (map?.politics?.states || []).find(value => value && String(value.i ?? value.id) === String(id)) || null;
   if (item.targetKind === LABEL_TARGET_KIND.PROVINCE) item.province = (map?.politics?.provinces || []).find(value => value && String(value.i ?? value.id) === String(id)) || null;
   if (item.targetKind === LABEL_TARGET_KIND.ZONE) item.zone = (map?.zones?.zones || map?.pack?.zones || []).find(value => value && String(value.i ?? value.id) === String(id)) || null;

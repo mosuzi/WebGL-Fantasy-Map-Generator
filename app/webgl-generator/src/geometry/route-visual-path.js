@@ -1,10 +1,10 @@
 import {centripetalCatmullRomToBezier} from "./cubic-path.js";
 import {routeWorldWidth} from "../renderer/line-width-projection.js";
-import {isSeaRouteCurveClear, SEA_ROUTE_MAX_DETOUR, seaRouteAnchor, seaRouteDetour, seaRouteLegLength, seaRouteWater} from "./sea-route-water.js";
+import {isSeaRouteCurveClear, landRouteAnchor, routeShoreDetour, SEA_ROUTE_MAX_DETOUR, seaRouteAnchor, seaRouteDetour, seaRouteLegLength, seaRouteWater} from "./sea-route-water.js";
 import {routeRiverPaths, ROUTE_RIVER_MAX_OFFSET} from "./route-river-path.js";
 
 export const ROUTE_CURVE_MAX_OFFSET = 6;
-export const ROUTE_CURVE_FINE_TOLERANCE = 0.075;
+export const ROUTE_CURVE_FINE_TOLERANCE = 0.01875;
 export const ROUTE_VISUAL_MAX_OFFSET = Math.max(ROUTE_RIVER_MAX_OFFSET, ROUTE_CURVE_MAX_OFFSET + SEA_ROUTE_MAX_DETOUR);
 const MAX_SPLITS = 5;
 const cache = new WeakMap();
@@ -12,10 +12,11 @@ const emptyPath = {points: [], spans: [], sections: [], anchors: 0, invalid: 0, 
 
 export function routeCurveTolerance(cssPerWorld) {
   // 低倍画面以亚像素误差为界，固定档位便于缩放往返复用。
-  if (cssPerWorld <= 0.5) return 1.2;
-  if (cssPerWorld <= 1) return 0.6;
-  if (cssPerWorld <= 2) return 0.3;
-  if (cssPerWorld <= 4) return 0.15;
+  if (cssPerWorld <= 0.5) return 0.6;
+  if (cssPerWorld <= 1) return 0.3;
+  if (cssPerWorld <= 2) return 0.15;
+  if (cssPerWorld <= 4) return 0.075;
+  if (cssPerWorld <= 8) return 0.0375;
   return ROUTE_CURVE_FINE_TOLERANCE;
 }
 
@@ -53,10 +54,10 @@ export function routeVisualPath(route, tolerance = ROUTE_CURVE_FINE_TOLERANCE, m
     const start = points.length - 1;
     const river = riverLegs?.[index];
     if (river) {
-      appendConnection(points, sections, river[0], river[1], tolerance);
+      appendConnection(points, sections, river[0], river[1], tolerance, cubics[index].approach);
       appendSection(points, sections, river, true);
       if (!samePoint(river.at(-1), riverLegs[index + 1]?.[0])) {
-        appendConnection(points, sections, p3, cubics[index + 1]?.p1, tolerance);
+        appendConnection(points, sections, p3, cubics[index + 1]?.p1, tolerance, cubics[index].departure);
       }
     } else {
       if (bend) {
@@ -75,7 +76,8 @@ export function routeVisualPath(route, tolerance = ROUTE_CURVE_FINE_TOLERANCE, m
   return path;
 }
 
-function appendConnection(points, sections, end, next, tolerance) {
+function appendConnection(points, sections, end, next, tolerance, via) {
+  if (via?.length) return appendSection(points, sections, [...via, end], false);
   const start = points.at(-1);
   if (samePoint(start, end)) return;
   const index = points.length - 1;
@@ -135,6 +137,7 @@ function createRouteCurve(source, sea, shore, route, map, riverPaths, landSpacin
 
   const anchors = knots.length;
   let wet = [];
+  const dryLegs = new Set();
   if (water && knots.length) {
     const resolved = knots.map((point, index) => seaRouteAnchor(water, route, indexes[index], point));
     const navigation = [resolved[0]];
@@ -145,7 +148,10 @@ function createRouteCurve(source, sea, shore, route, map, riverPaths, landSpacin
       let b = resolved[index];
       let detour = null;
       // 旧水路被陆角占用的中间点无需贴着岸边绕回原位。两端、会合点与接岸段仍保留。
-      if (b.originalDry && !b.junction && a.water && next?.water) {
+      const cell = route.cells?.[indexes[index]];
+      const misplaced = cell != null && cell !== b.cell && (cell === route.cells[indexes[index - 1]] || cell === route.cells[indexes[index + 1]])
+        && next?.water && (!water.clear(a.point, b.point, 0) || !water.clear(b.point, next.point, 0));
+      if ((b.originalDry || misplaced) && !water.junctions.has(knots[index].join(",")) && a.water && next?.water) {
         detour = seaRouteDetour(water, a, next, knots[previous], knots[index + 1]);
         if (detour) {
           b = next;
@@ -178,6 +184,26 @@ function createRouteCurve(source, sea, shore, route, map, riverPaths, landSpacin
     knots = navigation.map(({point}) => point);
     wet = navigation.map(({water}) => water);
     indexes = spans;
+  } else if (shore && landSpacing > 0 && knots.length && route.cells?.length === source.length) {
+    // Only routed land cells authorize a detour. A freehand polyline keeps its original waypoints.
+    const resolved = knots.map((point, index) => landRouteAnchor(shore, point, route.cells[indexes[index]]));
+    const navigation = [resolved[0]?.point || knots[0]], spans = [];
+    for (let i = 0; i + 1 < knots.length; i++) {
+      const from = resolved[i], to = resolved[i + 1], span = [indexes[i]];
+      if (from && to && !riverPaths?.has(indexes[i])) {
+        const via = routeShoreDetour(shore, from, to, knots[i], knots[i + 1], false);
+        for (const point of via || []) {
+          dryLegs.add(spans.length);
+          navigation.push(point);
+          spans.push(span);
+        }
+        if (via) dryLegs.add(spans.length);
+      }
+      navigation.push(to?.point || knots[i + 1]);
+      spans.push(span);
+    }
+    knots = navigation;
+    indexes = spans;
   } else {
     indexes = indexes.map(index => [index]);
   }
@@ -199,7 +225,15 @@ function createRouteCurve(source, sea, shore, route, map, riverPaths, landSpacin
       if (!leg) continue;
       const enter = keptAnchors[index] && !samePoint(leg[0], knots[index]);
       const leave = keptAnchors[index + 1] && !samePoint(leg.at(-1), knots[index + 1]);
-      riverLegs[index] = trimRiverConnection(leg, knots[index], knots[index + 1], enter, leave);
+      let path = trimRiverConnection(leg, knots[index], knots[index + 1], enter, leave);
+      if (path && shore && !sea && route.cells?.length === source.length) {
+        // The river is masked at the shore. Its road connection must also start on the visible channel.
+        let first = 0, last = path.length - 1;
+        if (enter) while (first < last && shore.isWater(shore.locate(path[first]))) first++;
+        if (leave) while (last > first && shore.isWater(shore.locate(path[last]))) last--;
+        if (first < last && (first || last < path.length - 1)) path = path.slice(first, last + 1);
+      }
+      riverLegs[index] = path;
     }
     if (!sea) {
       for (let index = 1; index + 1 < knots.length; index++) {
@@ -216,6 +250,22 @@ function createRouteCurve(source, sea, shore, route, map, riverPaths, landSpacin
     scales[index] = Math.min(scales[index], handleScale(p0, p1, p3));
     scales[index + 1] = Math.min(scales[index + 1], handleScale(p3, p2, p0));
   }
+  // At an unequal hairpin the interpolating tangent can point behind one leg.
+  // Use the local bisector on both sides instead of collapsing both handles to the anchor.
+  for (let i = 1; !sea && i < cubics.length; i++) {
+    if (scales[i] || riverLegs?.[i - 1] || riverLegs?.[i]) continue;
+    const before = cubics[i - 1], after = cubics[i], b = after.p0;
+    const a = before.p0, c = after.p3;
+    const left = Math.hypot(b[0] - a[0], b[1] - a[1]), right = Math.hypot(c[0] - b[0], c[1] - b[1]);
+    const x = (b[0] - a[0]) / left + (c[0] - b[0]) / right;
+    const y = (b[1] - a[1]) / left + (c[1] - b[1]) / right;
+    const length = Math.hypot(x, y);
+    if (!(length > 1e-6)) continue;
+    const reach = Math.min(ROUTE_CURVE_MAX_OFFSET, Math.min(left, right) * 0.24) / length;
+    before.p2 = [b[0] - x * reach, b[1] - y * reach];
+    after.p1 = [b[0] + x * reach, b[1] + y * reach];
+    scales[i] = 1;
+  }
   for (const segment of cubics) {
     const {startIndex: index, p0, p1, p2, p3} = segment;
     segment.p1 = towards(p0, p1, scales[index]);
@@ -226,11 +276,17 @@ function createRouteCurve(source, sea, shore, route, map, riverPaths, landSpacin
       if (samePoint(p3, toRiver?.[0])) segment.p2 = joinHandle(p3, p0, toRiver[1]);
       if (landSpacing > 0 && shore && !fromRiver && !toRiver) segment.bend = landRouteBend(segment, landSpacing, shore);
     }
-    if (wet[index] && wet[index + 1] && !isSeaRouteCurveClear(water, p0, segment.p1, segment.p2, p3)) {
+    const leg = riverLegs?.[index];
+    if (leg && !sea && shore && route.cells?.length === source.length) {
+      segment.approach = riverBankAccess(shore, p0, leg[0]);
+      segment.departure = riverBankAccess(shore, leg.at(-1), p3);
+    }
+    const dry = dryLegs.has(index);
+    if (!segment.bend && (dry || (wet[index] && wet[index + 1])) && !isSeaRouteCurveClear(shore, p0, segment.p1, segment.p2, p3, dry)) {
       let low = 0, high = 1;
       for (let test = 0; test < 5; test++) {
         const scale = (low + high) / 2;
-        if (isSeaRouteCurveClear(water, p0, towards(p0, segment.p1, scale), towards(p3, segment.p2, scale), p3)) low = scale;
+        if (isSeaRouteCurveClear(shore, p0, towards(p0, segment.p1, scale), towards(p3, segment.p2, scale), p3, dry)) low = scale;
         else high = scale;
       }
       segment.p1 = towards(p0, segment.p1, low);
@@ -238,6 +294,13 @@ function createRouteCurve(source, sea, shore, route, map, riverPaths, landSpacin
     }
   }
   return {sea, source, shore, cells: route.cells, cubics, indexes, riverLegs, first: knots[0], anchors, invalid, duplicates, paths: new Map()};
+}
+
+function riverBankAccess(shore, a, b) {
+  if (samePoint(a, b) || shore.clearLand(a, b, 0)) return null;
+  const start = {point: a, cell: shore.locate(a)}, end = {point: b, cell: shore.locate(b)};
+  if (shore.isWater(start.cell) || shore.isWater(end.cell)) return null;
+  return routeShoreDetour(shore, start, end, a, b, false);
 }
 
 function landRouteBend({p0, p1, p2, p3}, spacing, shore) {
@@ -259,7 +322,7 @@ function landRouteBend({p0, p1, p2, p3}, spacing, shore) {
   const margin = bow * 3;
   // 远离岸线时，包住控制点的范围都在陆地上，无需逐个查询采样点。
   const inland = [p0, p3].every(([x, y]) => x >= margin && y >= margin && x <= graphWidth - margin && y <= graphHeight - margin)
-    && shore.clear(p0, p3, margin);
+    && shore.clearLand(p0, p3, margin);
   for (const side of [direction, -direction]) {
     const [first, second] = splitCurve(p0, p1, p2, p3);
     const offset = bow * side - midpointOffset;
@@ -272,7 +335,7 @@ function landRouteBend({p0, p1, p2, p3}, spacing, shore) {
     for (const part of [first, second]) appendCurve(points, ...part, ROUTE_CURVE_FINE_TOLERANCE ** 2, MAX_SPLITS);
     if (points.every((point, index) => {
       const cell = shore.locate(point);
-      return cell !== null && !shore.isWater(cell) && (index === 0 || shore.clear(points[index - 1], point, 0));
+      return cell !== null && !shore.isWater(cell) && (index === 0 || shore.clearLand(points[index - 1], point, 0));
     })) return [first, second];
   }
   return null;

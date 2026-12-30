@@ -87,6 +87,18 @@ try {
   assert.equal(runtime.get("note:core").body, "更新正文");
   assert.equal(tracker.getSnapshot().mapRevision, 4, "redo 必须产生新的单调 revision");
 
+  const beforeClear = structuredClone(map);
+  const emptyBody = createSetObjectNoteCommand({kind: "note", id: "core"}, "");
+  assert.equal(emptyBody.label, "清空独立备注正文 #core");
+  const testMap = structuredClone(map);
+  emptyBody.apply({map: testMap});
+  const original = beforeClear.notes.notes.find(note => note.id === "note:core");
+  assert.deepEqual(testMap.notes.notes.find(note => note.id === original.id),
+    {...original, body: "", updatedAt: testMap.notes.notes.find(note => note.id === original.id)?.updatedAt});
+  emptyBody.revert({map: testMap});
+  assert.deepEqual(testMap.notes.notes, beforeClear.notes.notes);
+  emptyBody.apply({map: testMap});
+  assert.equal(testMap.notes.notes.find(note => note.id === original.id)?.body, "");
   const deleteCommand = createDeleteNoteCommand("note:core");
   runtime.executeCommand({commandId: "notes.delete", command: deleteCommand, execute: () => executeLegacy(history, map, deleteCommand)});
   assert.equal(runtime.get("note:core"), null);

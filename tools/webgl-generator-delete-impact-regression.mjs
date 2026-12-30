@@ -12,8 +12,9 @@ import {EditHistory} from "../app/webgl-generator/src/runtime/edit-history.js";
 import {OBJECT_KIND} from "../app/webgl-generator/src/runtime/object-kinds.js";
 import {objectNoteId, restoreObjectNote} from "../app/webgl-generator/src/runtime/object-notes.js";
 import {createDeleteRouteCommand} from "../app/webgl-generator/src/runtime/route-edit-commands.js";
-import {createDeleteProvinceCommand} from "../app/webgl-generator/src/runtime/province-edit-commands.js";
-import {createSyncCityOwnerToCellCommand} from "../app/webgl-generator/src/runtime/city-edit-commands.js";
+import {createAddProvinceAtCellCommand, createDeleteProvinceCommand} from "../app/webgl-generator/src/runtime/province-edit-commands.js";
+import {buildObjectPickingIndex, refreshNonRoutePickingIndexPreservingRoutes} from "../app/webgl-generator/src/renderer/picking.js";
+import {createAddCityAtCellCommand, createDeleteCityCommand, createSyncCityOwnerToCellCommand, inspectCityCreation} from "../app/webgl-generator/src/runtime/city-edit-commands.js";
 import {createCommandMapReplicaPatch} from "../app/webgl-generator/src/runtime/map-replica-command-patch.js";
 import {computeCanonicalMapReplicaChecksum} from "../app/webgl-generator/src/runtime/map-replica-checksum.js";
 import {applyMapReplicaPatch} from "../app/webgl-generator/src/runtime/map-replica-journal.js";
@@ -26,6 +27,8 @@ async function checkLegacyProvinceLinks() {
   const original = (await parseBinaryMapDocumentPayload(null, bytes)).map;
   const reopen = async map => (await parseBinaryMapDocumentPayload(null,
     gzipSync(encodeWebfmgV3Document(createMapDocument(map, map.options))))).map;
+  await checkLegacyCityLinks(original, reopen);
+  await checkLegacyProvinceCreation(original, reopen);
   for (const [id, routeIds, markerIds] of [[19,[83,84,87],[]], [132,[72,235],[]], [171,[230,239,242],[0]], [34,[30,165],[1]]]) {
     const map = structuredClone(original);
     const history = new EditHistory();
@@ -81,6 +84,146 @@ async function checkLegacyProvinceLinks() {
       assert.deepEqual([missing.settlements.cities[206].province, missing.pack.burgs[210].province], [0,0]);
     }
   }
+}
+
+async function checkLegacyProvinceCreation(original, reopen) {
+  for (const [cell, oldId, oldBurg, newBurg] of [[6545, 61, 238, 110], [1259, 14, 71, 0], [1505, 19, 129, 129]]) {
+    const map = structuredClone(original), history = new EditHistory();
+    assert.equal(map.politics.provinces[oldId].burg, oldBurg);
+    const index = cell === 6545 ? buildObjectPickingIndex(map) : null;
+    const cmd = history.execute(createAddProvinceAtCellCommand(cell), {map});
+    assert.equal(history.getStats().undo, 1);
+    const id = cmd.getResult().provinceId;
+    const check = value => {
+      assert.equal(value.grid.cells.province[cell], id);
+      for (const table of [value.pack.provinces, value.politics.provinces]) {
+        assert.equal(table[id].burg, newBurg);
+        assert.notEqual(table[oldId].burg, oldBurg);
+        for (const i of [id, oldId]) {
+          const p = table[i], b = value.pack.burgs[p.burg];
+          const elected = value.settlements.cities.filter(c => c && !c.removed && c.province === i && c.provincial);
+          assert.deepEqual(elected.map(c => c.burgId), p.burg ? [p.burg] : []);
+          if (p.burg) {
+            assert.ok(b.provincial);
+            assert.equal(b.province, i);
+            assert.equal(p.center, b.cell);
+          }
+        }
+      }
+      const displaced = value.pack.burgs[oldBurg];
+      assert.equal(displaced.province, id);
+      assert.equal(Boolean(displaced.provincial), oldBurg === newBurg);
+      assert.equal(value.summary.politics.provinceCount, original.summary.politics.provinceCount + 1);
+      assert.equal(value.metadata.checksum, value.summary.checksum);
+    };
+    check(map);
+    const after = structuredClone(map);
+    if (cell === 6545) {
+      const replica = structuredClone(original);
+      const verify = async baseRevision => {
+        assert.equal(cmd.effects.pointsOnlyPicking, true);
+        assert.ok(refreshNonRoutePickingIndexPreservingRoutes(index, map, {preserveRivers: true}));
+        for (const bucket of index.buckets.values()) {
+          for (const city of bucket.cities) assert.equal(city, map.settlements.cities[city.id]);
+          for (const segment of bucket.routeSegments) assert.equal(segment.route, map.settlements.routes[segment.route.id]);
+        }
+        assert.ok(isDeepStrictEqual(index, buildObjectPickingIndex(map)), "局部更新与完整拾取索引不一致");
+        const baseChecksum = await computeCanonicalMapReplicaChecksum(replica, {revision: baseRevision});
+        const patch = await createCommandMapReplicaPatch({map, command: cmd, mapIdentity: "province", baseChecksum, baseRevision, targetRevision: baseRevision + 1});
+        applyMapReplicaPatch(replica, patch);
+        assert.ok(isDeepStrictEqual(map, replica), "新增省份后计算副本与地图不一致");
+      };
+      await verify(0);
+      history.undo({map});
+      await verify(1);
+      history.redo({map});
+      await verify(2);
+      check(await reopen(map));
+    }
+    history.undo({map});
+    assert.ok(isDeepStrictEqual(original, map), "撤销新增省份没有还原省会与统计");
+    history.redo({map});
+    assert.ok(isDeepStrictEqual(after, map), "重做新增省份没有精确复现");
+  }
+}
+
+async function checkLegacyCityLinks(original, reopen) {
+  const map = structuredClone(original), replica = structuredClone(original);
+  const history = new EditHistory();
+  const city = map.settlements.cities[0];
+  const preview = inspectDeleteImpact(map, "city", [0]);
+  assert.equal(city.burgId, 1);
+  assert.deepEqual([preview.dependencies.routeEndpoints, preview.dependencies.marketCenters, preview.dependencies.trades], [2, 1, 18]);
+  const command = history.execute(createDeleteBatchCommand({kind: "city", ids: [0], createCommand: createDeleteCityCommand}), {map});
+  assert.equal(history.getStats().undo, 1);
+  const verify = async (cmd, baseRevision) => {
+    const baseChecksum = await computeCanonicalMapReplicaChecksum(replica, {revision: baseRevision});
+    const patch = await createCommandMapReplicaPatch({map, command: cmd, mapIdentity: "city", baseChecksum, baseRevision, targetRevision: baseRevision + 1});
+    applyMapReplicaPatch(replica, patch);
+    assert.ok(isDeepStrictEqual(map, replica), "城市操作后计算副本与地图不一致");
+  };
+  await verify(command, 0);
+  const check = value => {
+    assert.equal(value.grid.cells.burg[city.cell], -1);
+    assert.equal(value.pack.cells.burg[city.packCell], 0);
+    assert.equal(value.settlements.metadata.cities, 730);
+    assert.equal(value.summary.settlements.cityCount, 730);
+    for (const table of [value.pack, value.politics]) {
+      const state = table.states[city.state], province = table.provinces[city.province];
+      for (const [owner, key, role] of [[state, "capital", "capital"], [province, "burg", "provincial"]]) {
+        assert.notEqual(owner[key], 1);
+        if (!owner[key]) continue;
+        const burg = value.pack.burgs[owner[key]];
+        assert.equal(owner.center, burg.cell);
+        assert.ok(burg[role] && value.settlements.cities[burg.cityId][role]);
+      }
+    }
+    for (const id of [18, 19]) {
+      const old = original.settlements.routes.find(route => route.id === id);
+      const route = value.settlements.routes.find(row => row.id === id);
+      const side = old.from === 0 ? "from" : "to";
+      assert.deepEqual(route.points, old.points);
+      for (const row of [route, value.pack.routes[id]]) assert.equal(row[side], -1);
+    }
+    for (const table of [value.pack, value.economy]) {
+      assert.equal(table.deals.filter(Boolean).length, 13400);
+      assert.ok(table.deals.every(d => !d || !(d.sellerType === "burg" && d.seller === 1 || d.buyerType === "burg" && d.buyer === 1)));
+      assert.equal(table.markets[17].centerBurgId, map.pack.markets[17].centerBurgId);
+      assert.notEqual(table.markets[17].centerBurgId, 1);
+    }
+  };
+  check(map);
+  const geo = createMapFeatureGeoJson(map, {layers: {state: false, province: false, river: false, route: false, zone: false, marker: false}});
+  assert.equal(geo.properties.cities, 730);
+  assert.equal(geo.features.length, 730);
+  assert.ok(!geo.features.some(item => item.id === "city-0"));
+  const deleted = structuredClone(map);
+  history.undo({map});
+  assert.ok(isDeepStrictEqual(map, original));
+  await verify(command, 1);
+  history.redo({map});
+  assert.ok(isDeepStrictEqual(map, deleted));
+  await verify(command, 2);
+  check(await reopen(map));
+  const cell = map.grid.cells.i.find(i => inspectCityCreation(map, i).valid && map.grid.cells.burg[i] === -1);
+  assert.throws(() => history.execute(createAddCityAtCellCommand(cell, {faultInjector() {throw Error("回滚新增");}}), {map}), /回滚新增/);
+  assert.ok(isDeepStrictEqual(map, deleted));
+  const added = history.execute(createAddCityAtCellCommand(cell), {map});
+  const created = added.getResult();
+  assert.equal(map.grid.cells.burg[cell], created.cityId);
+  assert.equal(map.pack.cells.burg[created.packCell], created.burgId);
+  await verify(added, 3);
+  history.undo({map});
+  await verify(added, 4);
+  assert.ok(isDeepStrictEqual(map, deleted));
+
+  const shared = structuredClone(original);
+  const other = shared.settlements.cities[1];
+  other.cell = city.cell;
+  other.packCell = shared.pack.burgs[other.burgId].cell = city.packCell;
+  createDeleteCityCommand(0).apply({map: shared});
+  assert.equal(shared.grid.cells.burg[city.cell], other.id);
+  assert.equal(shared.pack.cells.burg[city.packCell], other.burgId);
 }
 
 async function checkProvinceDeletion() {

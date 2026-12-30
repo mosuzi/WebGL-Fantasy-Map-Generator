@@ -8,7 +8,7 @@ export function riverGridSpacing(map) {
   return Math.sqrt(map.metadata.graphWidth * map.metadata.graphHeight / (grid?.points?.length || 1));
 }
 
-function bankGeometry(map, spacing) {
+function* bankGeometry(map, spacing, sliceMs = Infinity) {
   const grid = map.grid;
   const rings = grid?.cells?.v, vertices = grid?.vertices?.p;
   if (!rings || !vertices || !grid.cells.h) return null;
@@ -21,7 +21,12 @@ function bankGeometry(map, spacing) {
   const row = y => Math.max(0, Math.min(rows - 1, Math.floor(y / step)));
   const bins = new Array(rows * columns);
   const bounds = new Float64Array(rings.length * 5);
+  let started = Number.isFinite(sliceMs) ? performance.now() : 0;
   for (let id = 0; id < rings.length; id++) {
+    if (sliceMs !== Infinity && id > 0 && id % 512 === 0 && performance.now() - started >= sliceMs) {
+      yield;
+      started = performance.now();
+    }
     const ring = rings[id];
     if (!ring || ring.length < 3) continue;
     let previous = vertices[ring[ring.length - 1]];
@@ -42,7 +47,12 @@ function bankGeometry(map, spacing) {
       previous = p;
     }
     if (!twiceArea || !Number.isFinite(twiceArea)) continue;
-    bounds.set([loX, loY, hiX, hiY, Math.abs(twiceArea) / 2], id * 5);
+    const offset = id * 5;
+    bounds[offset] = loX;
+    bounds[offset + 1] = loY;
+    bounds[offset + 2] = hiX;
+    bounds[offset + 3] = hiY;
+    bounds[offset + 4] = Math.abs(twiceArea) / 2;
     for (let y = row(loY); y <= row(hiY); y++) {
       for (let x = column(loX); x <= column(hiX); x++) (bins[y * columns + x] ??= []).push(id);
     }
@@ -50,6 +60,17 @@ function bankGeometry(map, spacing) {
   const geometry = {vertices, bins, bounds, columns, column, row};
   geometryCache.set(rings, geometry);
   return geometry;
+}
+
+// 首次平移时主线程尚无河岸索引。生成过程中只持有局部结果，取消不能留下半张图的缓存。
+export async function prepareRiverBankGeometry(map, spacing, {sliceMs, yieldToBrowser, shouldContinue}) {
+  if (!shouldContinue()) return false;
+  const rings = map.grid?.cells?.v, vertices = map.grid?.vertices?.p;
+  for (const _ of bankGeometry(map, spacing, sliceMs)) {
+    await yieldToBrowser();
+    if (!shouldContinue() || rings !== map.grid?.cells?.v || vertices !== map.grid?.vertices?.p) return false;
+  }
+  return true;
 }
 
 // Portion of the segment that can paint this cell, clipped in both axes
@@ -75,7 +96,8 @@ function clipSegmentInBox(bounds, k, a, b, radius) {
 // The joins stay inside the segment capsule. Scaling both endpoint widths by s
 // reduces its area bound by at least s, including at confluences and hairpins.
 export function createRiverBankBudget(map, spacing, projection) {
-  const geometry = bankGeometry(map, spacing);
+  // 同步构建不分片，首次 next 即返回完整索引。
+  const geometry = bankGeometry(map, spacing).next().value;
   if (!geometry) return null;
   const {bins, bounds, columns, column, row} = geometry;
   const anisotropy = projection.cssPerWorld * projection.backingPerCss / Math.min(

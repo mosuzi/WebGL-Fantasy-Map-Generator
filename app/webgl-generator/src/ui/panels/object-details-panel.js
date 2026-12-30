@@ -1,6 +1,7 @@
 import {createApp, shallowReactive} from "vue";
 import ObjectDetailsPanel from "../vue/components/ObjectDetailsPanel.vue";
 import {pinia} from "../vue/pinia.js";
+import {installPanelLocale} from "../vue/panel-locale.js";
 
 export function createObjectDetailsPanel(documentRef, manager, callbacks = {}) {
   const panelState = shallowReactive({
@@ -41,6 +42,7 @@ export function createObjectDetailsPanel(documentRef, manager, callbacks = {}) {
     }
   });
   app.use(pinia);
+  app.use(installPanelLocale);
   app.mount(root);
 
   const isOpen = () => !record.panel.classList.contains("hidden");

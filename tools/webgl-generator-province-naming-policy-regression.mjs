@@ -73,11 +73,17 @@ for (const generationOptions of [
   {...options, seed: "province-policy-b"},
   {...options, seed: "province-policy-c"},
   {...options, seed: "stage-2-1", cellsTarget: 10000, culturesNumber: 18},
-  {...options, seed: "culture-types", cellsTarget: 10000, culturesNumber: 18}
+  {...options, seed: "culture-types", cellsTarget: 10000, culturesNumber: 18},
+  // 原五张图都未生成以大型湖泊为避风港的文化。固定真实湖区，逐省核对后缀。
+  {...options, seed: "province-policy-lake-20", cellsTarget: 6000, culturesNumber: 24, statesNumber: 24}
 ]) {
   const map = generatePlaceholderMap(generationOptions);
   const summary = assertCultureStatePolicies(map);
   const seed = generationOptions.seed;
+  if (seed === "province-policy-lake-20") {
+    assert.equal(summary.typeStates.Lake, 4);
+    assert.equal(summary.typeProvinces.Lake, 23);
+  }
   report.generated.push({seed, ...summary});
 }
 

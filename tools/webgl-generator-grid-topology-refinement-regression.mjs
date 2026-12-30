@@ -34,6 +34,11 @@ assert.match(workerMutationSource, /taskPayload = mutation\.includeBindingInPayl
 const gridMutationSource = appSource.match(/async function applyGridTopologyViaApi[\s\S]+?(?=function createGridTopologyWorkerBinding)/)?.[0] || "";
 assert.match(gridMutationSource, /includeBindingInPayload: true,/);
 
+assert.equal(fingerprintGridStructure({
+  points: [[5.86326, -32.51245], [0, 7], [10.99998, 2.5]],
+  vertices: {p: [[1, 2], [1, 3]]},
+  cells: {c: [new Uint32Array([2, 1, 100000]), [0, null, 2], []], h: new Uint8Array([0, 88, 99]), v: []}
+}), "4f5879db", "分段指纹须保留旧版小数舍入、空值和类型化邻接列的编码");
 const cacheFixture = generatePlaceholderMap({seed: "grid-fingerprint-cache", cellsTarget: 10});
 const cacheBinding = {mapIdentity: "grid-cache", mapRevision: 1};
 const cacheFingerprint = cachedGridStructureFingerprint(cacheFixture.grid, cacheBinding);
@@ -210,11 +215,14 @@ assert.equal(getGridStructureSnapshot(source, revision).binding.sourceFingerprin
 history.redo({map: source});
 assert.equal(source.grid.points.length, 100_000);
 
-const lockedRouteMap = generatePlaceholderMap({seed: "lock-a", cellsTarget: 1_000});
+const lockedRouteMap = generatePlaceholderMap({seed: "lock-sea-3", cellsTarget: 1_000});
 // 取港口到相邻水格的短航段，两端在这个固定地图细分后仍可通航。
-const lockedRoute = lockedRouteMap.settlements.routes.find(route => route?.type === "searoute"
+const lockedRoute = lockedRouteMap.settlements.routes.find(route => route?.id === 51 && route.type === "searoute"
   && route.from >= 0 && route.to === -1 && route.cells.length === 2);
 assert(lockedRoute, "锁定 partial 海路反例缺失");
+assert.equal(lockedRoute.from, 3);
+assert.deepEqual(lockedRoute.packCells, [28, 17]);
+assert.equal(isSettlementWaterRoutePathValid(lockedRouteMap.pack, lockedRoute.packCells), true);
 const lockedIdentity = {
   from: lockedRoute.from,
   to: lockedRoute.to,

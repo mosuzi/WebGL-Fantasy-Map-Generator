@@ -40,7 +40,7 @@ export function restoreSuitabilityBase(pack) {
   return base.length;
 }
 
-export function applySuitabilityOverrides(pack) {
+export function applySuitabilityOverrides(pack, {preservePopulation = false} = {}) {
   const cells = pack?.cells;
   const {base, overrides} = ensureSuitabilityStores(pack);
   if (!base || !overrides) return {manualCells: 0, meanArea: 1};
@@ -52,7 +52,7 @@ export function applySuitabilityOverrides(pack) {
     const value = manual ? normalizeOverrideValue(override) : normalizeBaseValue(base[cell]);
     if (manual) manualCells++;
     cells.s[cell] = value;
-    cells.pop[cell] = populationForSuitability(cells, cell, value, meanArea);
+    if (!preservePopulation) cells.pop[cell] = populationForSuitability(cells, cell, value, meanArea);
   }
   return {manualCells, meanArea};
 }

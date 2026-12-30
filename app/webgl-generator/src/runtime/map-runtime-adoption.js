@@ -6,14 +6,24 @@ import {normalizeSuitabilityMap} from "./suitability-edit-commands.js";
 import {normalizeRegenerationWorkingCopy} from "./regeneration-working-copy.js";
 import {applyMainThreadMapProjection} from "./main-thread-map-projection.js";
 
+// 新图的工作副本与主线程必须按完全相同的顺序归一化。
+const adoptionStages = [
+  normalizeRegenerationWorkingCopy, normalizeSocialExpansionMap, normalizeSuitabilityMap,
+  ensureLabelStore, reconcileWarDerivedData, ensureRiverHydrology, applyMainThreadMapProjection
+];
+
 export function normalizeMapForRuntimeAdoption(map) {
-  normalizeRegenerationWorkingCopy(map);
-  normalizeSocialExpansionMap(map);
-  normalizeSuitabilityMap(map);
-  ensureLabelStore(map);
-  reconcileWarDerivedData(map);
-  ensureRiverHydrology(map);
-  return applyMainThreadMapProjection(map);
+  for (const stage of adoptionStages) stage(map);
+  return map;
+}
+
+export async function prepareLargeMapForRuntimeAdoption(map, yieldToMain) {
+  for (const stage of adoptionStages) {
+    const start = performance.now();
+    stage(map);
+    if (performance.now() - start >= 6) await yieldToMain();
+  }
+  return map;
 }
 
 function ensureRiverHydrology(map) {

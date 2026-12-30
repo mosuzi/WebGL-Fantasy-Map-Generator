@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
+import {drawStableBlend} from "../app/webgl-generator/src/renderer/gl-utils.js";
 
 import {
   buildSelectionMeshBundle,
@@ -77,6 +78,11 @@ assert.ok(shores[0][0] < 1 && shores[1][0] > 2, "短河必须接上两侧水体"
 assert.deepEqual(shores.map(p => p[2]), [90, 95]);
 assert.deepEqual(outlet, original);
 assert.equal(riverShorePoints(isthmus, {...outlet, controlPoints: [[1.6, 0.7]]}), outlet.points, "手调河道端点必须保留");
+const reversed = {...outlet, points: [[1.4, 0.5, 90], [2.4, 0.5, 94], [2.6, 0.5, 95]]};
+const corrected = riverShorePoints(isthmus, reversed);
+assert.ok(corrected[0][0] < corrected[1][0] && corrected[1][0] < corrected[2][0], "越过水岸的弯曲点不能产生末段折返");
+assert.deepEqual(corrected.map(point => point[2]), [90, 94, 95]);
+assert.equal(reversed.points[1][0], 2.4);
 const dto = buildObjectPickingDto(isthmus, {
   mapIdentity: "river-isthmus", mapRevision: 0, topologyRevision: 0, renderGeneration: 1, renderPreparationId: "river-shores"
 });
@@ -88,8 +94,23 @@ for (const index of [null, buildObjectPickingIndex(isthmus), rebindObjectPicking
 const rendererSource = await readFile(new URL("../app/webgl-generator/src/renderer/placeholder-renderer.js", import.meta.url), "utf8");
 const drawSource = sourceBetween(rendererSource, "draw({updateDynamicBuffers", "pickClientPoint(clientX");
 assert.ok(drawSource.indexOf("drawSurfaceDepthBatch") < drawSource.indexOf("drawLandMaskedTriangles"), "最终 surface depth 必须先于河流遮罩绘制");
-assert.match(drawSource, /drawLandMaskedTriangles\(gl, \{first: 0, count: this\.riverVertexCount\}\)/, "正式河流 draw 必须走陆地遮罩 helper");
+assert.match(drawSource, /lineLayers = this\} = \{\}\)/, "屏幕默认使用当前河流和道路");
+assert.match(drawSource, /drawLandMaskedTriangles\(gl, \{first: 0, count: lineLayers\.riverVertexCount\}\)/, "正式河流 draw 必须走陆地遮罩 helper");
 assert.match(drawSource, /drawSelectionMeshBatches\(gl, this\.selectionDrawRanges\)/, "选择层必须按河流 / 普通 ranges 绘制");
+
+const samples = [];
+const sampleGl = {
+  SAMPLE_COVERAGE: "coverage",
+  enable: key => samples.push(["enable", key]),
+  disable: key => samples.push(["disable", key]),
+  sampleCoverage: (value, invert) => samples.push([value, invert])
+};
+drawStableBlend(sampleGl, false, () => samples.push("single"));
+drawStableBlend(sampleGl, true, () => samples.push("multi"));
+assert.deepEqual(samples, ["single", ["enable", "coverage"], [0.5, false], "multi", [0.5, true], "multi", [1, false], ["disable", "coverage"]]);
+samples.length = 0;
+assert.throws(() => drawStableBlend(sampleGl, true, () => { throw Error("绘制失败"); }), /绘制失败/);
+assert.deepEqual(samples.slice(-2), [[1, false], ["disable", "coverage"]]);
 
 console.log(JSON.stringify({
   ok: true,

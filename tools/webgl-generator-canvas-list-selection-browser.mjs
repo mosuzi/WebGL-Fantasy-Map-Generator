@@ -252,6 +252,10 @@ try {
     assert.deepEqual(errors, [], `${target} 页面或控制台错误`);
     reports.push({target, fixture, canvasPick, governmentPick, cityPick, culturePick,
       longestTaskMs: Math.max(0, ...diagnostics.longTasks.map(entry => entry.duration)), errors: errors.length});
+    await page.evaluate(() => {
+      const app = window.__webglGeneratorApp;
+      for (const kind of ["culture", "city", "government", "state"]) app.panelManager.close(`${kind}-panel`);
+    });
   }
   console.log(JSON.stringify({ok: true, reports}, null, 2));
 } finally {

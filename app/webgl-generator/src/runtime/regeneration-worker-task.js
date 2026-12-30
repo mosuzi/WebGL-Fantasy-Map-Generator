@@ -1,5 +1,6 @@
 import {defineBiomesAndPopulation} from "../generator/biomes.js";
 import {createGenerationSummary} from "../generator/index.js";
+import {refreshMergedWorld} from "../generator/ocean-current-world.js";
 import {regeneratePackProvincesWithinStates, regeneratePackStatesAndProvinces} from "../generator/politics.js";
 import {createRandom} from "../generator/random.js";
 import {buildRivers, renameHydronymsByCulture} from "../generator/rivers.js";
@@ -14,11 +15,11 @@ import {createDomainPatch, createDomainPatchCommand, createMapReplacementCommand
 import {createRegenerationResult} from "./height-derived-rebuild.js";
 import {ensureLabelStore} from "./label-edit-commands.js";
 import {createRegenerateResourceMarkersCommand} from "./marker-edit-commands.js";
-import {createRegenerateMilitaryCommand} from "./military-edit-commands.js";
+import {createRegenerateMilitaryCommand, refreshMergedMilitary} from "./military-edit-commands.js";
 import {compareMilitaryVariation, snapshotMilitaryVariation} from "./military-regeneration-variation.js";
 import {LABEL_TARGET_KIND, OBJECT_KIND} from "./object-kinds.js";
 import {createRegenerateOceanCurrentsCommand} from "./ocean-current-edit-commands.js";
-import {captureRegenerationConstraintBundle} from "./regeneration-constraint-bundle.js";
+import {captureRegenerationConstraintBundle, createRegenerationPostMergeSession} from "./regeneration-constraint-bundle.js";
 import {createRegenerationLockPriorityBundle} from "./regeneration-lock-priority.js";
 import {assertLockedRegenerationSnapshots, captureLockedRegenerationObjects, hideRegenerationLocks, mergeLockedRiverFeatureSnapshots, regenerationLockConflict} from "./regeneration-lock-protection.js";
 import {normalizeRegenerationWorkingCopy} from "./regeneration-working-copy.js";
@@ -135,7 +136,9 @@ export async function runRegenerationWorkerTask(payload, context = {}) {
   const constraintBundle = captureRegenerationConstraintBundle(map, {closure: ["world"]});
   const restoreLockStore = hideRegenerationLocks(map);
   const setupStartedAt = regenerationTaskNow();
+  const militaryBefore = captureMilitaryBefore(map, kind, constraintBundle);
   const before = regenerationSummary(map);
+  const routesBefore = map.settlements?.routes;
   let scope;
   let populationSnapshot;
   let result;
@@ -143,7 +146,7 @@ export async function runRegenerationWorkerTask(payload, context = {}) {
   const domainStartedAt = regenerationTaskNow();
   try {
     constraintBundle.hide(map);
-    normalizeRegenerationWorkingCopy(map);
+    normalizeRegenerationWorkingCopy(map, {scoped: scopeKindOf(payload?.options) !== "all"});
     context.checkpoint?.();
     context.report?.("compute", {message: `正在 Worker 中重算 ${kind}`, progress: 0.15});
     scope = normalizeRegenerationScope(map, kind, payload?.options || {});
@@ -153,10 +156,9 @@ export async function runRegenerationWorkerTask(payload, context = {}) {
       throw taskError("worker_regeneration_option_invalid", "preservePopulation 仅支持 features、routes 和 rivers 地理派生重算");
     }
     setupMs = regenerationTaskMs(regenerationTaskNow() - setupStartedAt);
-    result = regenerateMapAttribute(map, kind, {...scope, constraintBundle: generationBundle}, constraintBundle);
+    result = regenerateMapAttribute(map, kind, {...scope, constraintBundle: generationBundle}, constraintBundle, militaryBefore);
     if (populationSnapshot) restoreClimatePopulation(map, populationSnapshot);
-    constraintBundle.restore(map);
-    constraintBundle.assertDomain(map, "world", "after");
+    result = finishRegeneration(map, constraintBundle, routesBefore, scope, result, kind);
   } finally {
     restoreLockStore();
   }
@@ -303,20 +305,25 @@ function regenerationTaskMs(value) {
   return Math.round(Number(value || 0) * 10) / 10;
 }
 
-function regenerateMapAttribute(map, kind, options, preserved) {
+function captureMilitaryBefore(map, kind, bundle) {
+  if (kind !== "military" || !(bundle.lockedMilitaryRegiments.length || bundle.lockedStates.length || bundle.lockedDiplomacyRelations.length)) return null;
+  return {counts: militaryCounts(map), events: map.military?.events?.length || 0, variation: snapshotMilitaryVariation(map), bundle};
+}
+
+function regenerateMapAttribute(map, kind, options, preserved, militaryBefore) {
   const constraintBundle = createRegenerationLockPriorityBundle(map, options?.constraintBundle);
   const protectedOptions = constraintBundle ? {...options, constraintBundle} : options;
   switch (kind) {
-    case "features": return regenerateFeatures(map, protectedOptions);
+    case "features": return regenerateFeatures(map, protectedOptions, preserved);
     case "routes": return regenerateRoutes(map, protectedOptions);
-    case "rivers": return regenerateRivers(map, protectedOptions);
+    case "rivers": return regenerateRivers(map, protectedOptions, preserved);
     case "cities": return regenerateCities(map, protectedOptions, preserved);
     case "states": return regenerateStates(map, protectedOptions);
     case "provinces": return regenerateProvinces(map, protectedOptions);
     case "markers": return regenerateMarkers(map, protectedOptions);
     case "diplomacy": return regenerateDiplomacy(map, protectedOptions);
     case "religions": return regenerateReligions(map, protectedOptions);
-    case "military": return regenerateMilitary(map, protectedOptions);
+    case "military": return regenerateMilitary(map, protectedOptions, militaryBefore);
     case "zones": return regenerateZones(map, protectedOptions);
     case "ocean-current": return regenerateOceanCurrents(map, protectedOptions);
     default: throw taskError("worker_regeneration_kind_unsupported", `重生成 Worker 不支持 ${kind || "(empty)"}`);
@@ -326,18 +333,74 @@ function regenerateMapAttribute(map, kind, options, preserved) {
 export function regenerateMapAttributeForWorker(map, kind, options = {}) {
   const normalizedKind = normalizeRegenerationKind(kind);
   const constraintBundle = options.constraintBundle || captureRegenerationConstraintBundle(map, {closure: ["world"]});
+  const militaryBefore = captureMilitaryBefore(map, normalizedKind, constraintBundle);
   const restoreLockStore = hideRegenerationLocks(map);
   try {
     constraintBundle.hide(map);
-    normalizeRegenerationWorkingCopy(map);
+    normalizeRegenerationWorkingCopy(map, {scoped: scopeKindOf(options) !== "all"});
     const scope = normalizeRegenerationScope(map, normalizedKind, options);
     const generationBundle = captureRegenerationConstraintBundle(map, {closure: ["world"]});
-    const result = regenerateMapAttribute(map, normalizedKind, {...options, ...scope, constraintBundle: generationBundle}, constraintBundle);
-    constraintBundle.restore(map);
-    constraintBundle.assertDomain(map, "world", "after");
-    return result;
+    const routesBefore = map.settlements?.routes;
+    const result = regenerateMapAttribute(map, normalizedKind, {...options, ...scope, constraintBundle: generationBundle}, constraintBundle, militaryBefore);
+    return finishRegeneration(map, constraintBundle, routesBefore, scope, result, normalizedKind);
   } finally {
     restoreLockStore();
+  }
+}
+
+// 复合操作共享一份隔离工作图。最后一步完成前不能让前一步归还的锁对象影响后续生成。
+export function createRegenerationWorkerBatch(map, kinds) {
+  const bundle = captureRegenerationConstraintBundle(map, {closure: ["world"]});
+  const militaryBefore = kinds.includes("military") ? captureMilitaryBefore(map, "military", bundle) : null;
+  const session = createRegenerationPostMergeSession(map, {closure: ["world"]}, bundle);
+  const domains = [];
+  const pending = [];
+  return {
+    generation: session.generation,
+    close: session.close,
+    regenerate(kind) {
+      normalizeRegenerationWorkingCopy(map);
+      const scope = normalizeRegenerationScope(map, kind, {scope: "all"});
+      const result = regenerateMapAttribute(map, kind, {...scope, constraintBundle: session.generation}, bundle, militaryBefore);
+      if (result?.executed === false) return result;
+      domains.push(kind);
+      if (typeof result !== "function") return result;
+      const step = {executed: true};
+      pending.push(() => Object.assign(step, result()));
+      return step;
+    },
+    commit(phase) {
+      session.commit(phase, domains);
+      const administration = domains.find(kind => ["states", "provinces", "cities"].includes(kind));
+      if (administration) reconcileMergedAdministration(map, bundle, {kind: "all"}, administration);
+      for (const finalize of pending) finalize();
+      bundle.assertDomain(map, "world", phase);
+    }
+  };
+}
+
+function finishRegeneration(map, bundle, routesBefore, scope, result, kind) {
+  const domain = result?.executed === false ? null : kind;
+  bundle.restore(map, {
+    rebuiltRoutes: routesBefore !== map.settlements?.routes && Boolean(map.settlements?.routes),
+    scope: scope.kind === "all" ? null : scope,
+    domain
+  });
+  reconcileMergedAdministration(map, bundle, scope, domain);
+  bundle.assertDomain(map, "world", "after");
+  return typeof result === "function" ? result() : result;
+}
+
+function reconcileMergedAdministration(map, bundle, scope, domain) {
+  const scopedProvinces = domain === "provinces" && scope.kind === "state";
+  if (scopedProvinces || scope.kind === "all" && ["states", "provinces", "cities"].includes(domain)) {
+    refreshMergedWorld(map, bundle, {administrationOnly: true, replaced: domain !== "cities", scope: scopedProvinces ? scope : null});
+    // 锁本体的旧指针不可改写，也不能为它恢复未锁的支撑对象。将无法安全接回的领域保留为待更新。
+    const {cells, burgs, provinces} = map.pack;
+    if (bundle.lockedStates.some(state => state.capital && burgs[state.capital]?.cell !== state.center
+      || Array.isArray(state.provinces) && state.provinces.some(id => provinces[id]?.state !== state.i))) markDerivedStale(map, ["states"]);
+    if (bundle.lockedProvinces.some(p => p.burg && burgs[p.burg]?.province !== p.i || cells.state[p.center] !== p.state)) markDerivedStale(map, ["provinces"]);
+    if (bundle.lockedCities.some(c => cells.state[c.packCell] !== c.state || cells.province[c.packCell] !== c.province)) markDerivedStale(map, ["cities"]);
   }
 }
 
@@ -361,9 +424,13 @@ function normalizeRegenerationKind(kind) {
   return normalized;
 }
 
-function normalizeRegenerationScope(map, kind, options) {
+function scopeKindOf(options) {
   const rawScope = typeof options?.scope === "object" ? options.scope?.kind : options?.scope ?? options?.regenerationScope;
-  const scopeKind = String(rawScope || "all").trim().toLowerCase();
+  return String(rawScope || "all").trim().toLowerCase();
+}
+
+function normalizeRegenerationScope(map, kind, options) {
+  const scopeKind = scopeKindOf(options);
   if (scopeKind === "all") return {kind: "all"};
   if (!['provinces', 'cities'].includes(kind)) throw taskError("worker_regeneration_scope_invalid", `${kind} 暂不支持局部重设`);
   if (kind === "provinces" && scopeKind !== "state") throw taskError("worker_regeneration_scope_invalid", "省份只能按全图或国家范围重设");
@@ -449,7 +516,7 @@ function regenerationRefresh(kind) {
   return descriptors[kind];
 }
 
-function regenerateFeatures(map, options = {}) {
+function regenerateFeatures(map, options, preserved) {
   const constraintBundle = options.constraintBundle;
   const featureLocks = constraintBundle ? constraintBundle.lockedFeatures : captureLockedRegenerationObjects(map, OBJECT_KIND.FEATURE).snapshots;
   const riverLocks = constraintBundle ? constraintBundle.lockedRivers : captureLockedRegenerationObjects(map, OBJECT_KIND.RIVER).snapshots;
@@ -461,6 +528,7 @@ function regenerateFeatures(map, options = {}) {
     lockedCities: constraintBundle?.lockedCities || [],
     lockedRoutes: constraintBundle?.lockedRoutes || [],
     lockedMarkers: constraintBundle?.lockedMarkers || [],
+    featureEntriesForMerge: preserved?.featureEntriesForMerge,
     resetUnlockedIdentity: true
   });
   if (constraintBundle) constraintBundle.assertDomain(map, "features", "feature-topology");
@@ -496,11 +564,12 @@ function regenerateRoutes(map, options = {}) {
     assertLockedRegenerationSnapshots(map, routeLocks);
     assertLockedRegenerationSnapshots(map, cityLocks);
   }
-  const after = map.settlements?.routes?.length || 0;
   markDerivedFresh(map, ["routes"]);
-  refreshGenerationSummary(map);
-  appendGenerationLog(map, `regenerate routes: salt=${routeSalt}, routes=${map.settlements.metadata.routes}, segments=${map.settlements.metadata.routeSegments}, ports-moved=${portTopology?.moved || 0}, ports-cleared=${portTopology?.cleared || 0}`);
-  return regenerationResult("routes", `道路已按当前国家、城镇、港口和陆海约束重算（扰动 #${routeSalt}）：${before} -> ${after}`, `港口拓扑迁移 ${portTopology?.moved || 0}、清除 ${portTopology?.cleared || 0}、保守跳过 ${portTopology?.skipped || 0}；陆路仍通过 pack 邻接寻路并避开水域，海路只连接同水体港口。`);
+  return () => {
+    refreshGenerationSummary(map);
+    appendGenerationLog(map, `regenerate routes: salt=${routeSalt}, routes=${map.settlements.metadata.routes}, segments=${map.settlements.metadata.routeSegments}, ports-moved=${portTopology?.moved || 0}, ports-cleared=${portTopology?.cleared || 0}`);
+    return regenerationResult("routes", `道路已按当前国家、城镇、港口和陆海约束重算（扰动 #${routeSalt}）：${before} -> ${map.settlements.metadata.routes}`, `港口拓扑迁移 ${portTopology?.moved || 0}、清除 ${portTopology?.cleared || 0}、保守跳过 ${portTopology?.skipped || 0}；陆路仍通过 pack 邻接寻路并避开水域，海路只连接同水体港口。`);
+  };
 }
 
 function reconcileRoutePoliticalMirrors(map) {
@@ -521,13 +590,13 @@ function reconcileRoutePoliticalStore(packRows, politicsRows) {
   return reconciled;
 }
 
-function regenerateRivers(map, options = {}) {
+function regenerateRivers(map, options, preserved) {
   const currentRivers = map.rivers?.rivers || [];
   const constraintBundle = options.constraintBundle;
   const riverLocks = constraintBundle
     ? {snapshots: constraintBundle.lockedRivers, ids: new Set(constraintBundle.ids(OBJECT_KIND.RIVER))}
     : captureLockedRegenerationObjects(map, OBJECT_KIND.RIVER);
-  const before = currentRivers.length;
+  const before = countRows(currentRivers) + (preserved?.lockedRivers.length || 0);
   const riverSalt = nextRegenerationSalt(map, "rivers");
   const riverOptions = {...map.options, namebases: map.namebases, riverRegenerationSalt: riverSalt, lockedRivers: riverLocks.snapshots};
   const nextRivers = buildRivers(map.grid, map.features, map.pack, riverOptions);
@@ -540,9 +609,11 @@ function regenerateRivers(map, options = {}) {
   else assertLockedRegenerationSnapshots(map, riverLocks);
   markDerivedFresh(map, ["rivers", "biomes"]);
   markDerivedStale(map, ["routes", "cities", "provinces", "states", "religions", "markers", "zones", "military", "diplomacy"]);
-  refreshGenerationSummary(map);
-  appendGenerationLog(map, `regenerate rivers: salt=${riverSalt}, rivers=${map.rivers.metadata.rivers}, stale=${map.metadata.derivedStale.systems.join(",")}`);
-  return regenerationResult("rivers", `河流已按当前高度、降水和湖泊约束重算（扰动 #${riverSalt}）：${before} -> ${map.rivers.metadata.rivers}`, "已刷新水文通量、生物群系/人口评分、河流 mesh 和对象索引；道路及其它下游系统已标记为待派生，不会自动重算。");
+  return () => {
+    refreshGenerationSummary(map);
+    appendGenerationLog(map, `regenerate rivers: salt=${riverSalt}, rivers=${map.rivers.metadata.rivers}, stale=${map.metadata.derivedStale?.systems?.join(",") || "none"}`);
+    return regenerationResult("rivers", `河流已按当前高度、降水和湖泊约束重算（扰动 #${riverSalt}）：${before} -> ${map.rivers.metadata.rivers}`, "已刷新水文通量、生物群系/人口评分、河道和拾取范围；道路及其它下游系统已标记为待派生，不会自动重算。");
+  };
 }
 
 function regenerateCities(map, options = {}, preserved) {
@@ -553,8 +624,9 @@ function regenerateCities(map, options = {}, preserved) {
   const cityLocks = constraintBundle ? {snapshots: constraintBundle.lockedCities} : captureLockedRegenerationObjects(map, OBJECT_KIND.CITY);
   const routeLocks = constraintBundle ? {snapshots: constraintBundle.lockedRoutes} : captureLockedRegenerationObjects(map, OBJECT_KIND.ROUTE);
   const scopedLockedIds = new Set(cityLocks.snapshots.map(city => Number(city.id)));
-  const beforeCities = countRows(map.settlements?.cities);
-  const beforePorts = (map.settlements?.cities || []).filter(city => city?.port).length;
+  const hidden = preserved?.lockedCities || [];
+  const beforeCities = countRows(map.settlements?.cities) + hidden.length;
+  const beforePorts = (map.settlements?.cities || []).filter(city => city?.port).length + hidden.filter(city => city.port).length;
   const beforeRoutes = map.settlements?.routes?.length || 0;
   const targetCityIds = settlementScope ? targetCities.filter(city => !scopedLockedIds.has(Number(city.id))).map(city => city.id) : null;
   const citySalt = nextRegenerationSalt(map, "cities");
@@ -583,9 +655,11 @@ function regenerateCities(map, options = {}, preserved) {
   clearGeneratedCityLabelHides(map, targetCityIds);
   markDerivedFresh(map, ["cities"]);
   markDerivedStale(map, ["provinces", "states", "religions", "markers", "zones", "military", "diplomacy"]);
-  refreshGenerationSummary(map);
-  appendGenerationLog(map, `regenerate settlements: scope=${regenerationScopeLog(scope)}, salt=${citySalt}, cities=${map.settlements.metadata.cities}, ports=${map.settlements.metadata.ports}, routes=${map.settlements.metadata.routes}, stale=${map.metadata.derivedStale?.systems?.join(",") || "none"}`);
-  return regenerationResult("cities", `${regenerationScopeLabel(map, scope)}城镇已从空结果按当前适居度、文化、政区、港口和间距约束重算（扰动 #${citySalt}）：${beforeCities} -> ${map.settlements.metadata.cities}；港口 ${beforePorts} -> ${map.settlements.metadata.ports}；道路 ${beforeRoutes} -> ${map.settlements.metadata.routes}`, "目标范围内只保留显式锁城镇；其它旧城镇、旧位置与旧行政锚点均未参与生成，国家首都和省会已在新城镇生成后重选，新生成城镇均落在陆地；范围外城镇不变。", {replacementMode: "from-empty", ...landCheck});
+  return () => {
+    refreshGenerationSummary(map);
+    appendGenerationLog(map, `regenerate settlements: scope=${regenerationScopeLog(scope)}, salt=${citySalt}, cities=${map.settlements.metadata.cities}, ports=${map.settlements.metadata.ports}, routes=${map.settlements.metadata.routes}, stale=${map.metadata.derivedStale?.systems?.join(",") || "none"}`);
+    return regenerationResult("cities", `${regenerationScopeLabel(map, scope)}城镇已从空结果按当前适居度、文化、政区、港口和间距约束重算（扰动 #${citySalt}）：${beforeCities} -> ${map.settlements.metadata.cities}；港口 ${beforePorts} -> ${map.settlements.metadata.ports}；道路 ${beforeRoutes} -> ${map.settlements.metadata.routes}`, "目标范围内只保留显式锁城镇；其它旧城镇、旧位置与旧行政锚点均未参与生成，国家首都和省会已在新城镇生成后重选，新生成城镇均落在陆地；范围外城镇不变。", {replacementMode: "from-empty", ...landCheck});
+  };
 }
 
 function assertRegeneratedCitiesOnLand(map, settlementScope, lockedIds) {
@@ -625,7 +699,7 @@ function regenerateStates(map, options = {}) {
   }, map.pack, map.settlements, {salt});
   if (!result) {
     restoreRegenerationSalt(map, previousSalt);
-    return regenerationResult("states", "未执行", "当前地图缺少可用城镇或 pack 语义图，无法重选首都并扩张国家。");
+    return regenerationResult("states", "未执行", "当前地图缺少可用地块资料，无法重建国家。");
   }
   applyPoliticsRegenerationResult(map, result);
   finalizeSettlements(map.grid, map.features, map.politics, map.settlements, map.pack, {
@@ -645,9 +719,11 @@ function regenerateStates(map, options = {}) {
   else for (const capture of [stateLocks, provinceLocks, cityLocks, routeLocks]) assertLockedRegenerationSnapshots(map, capture);
   markDerivedFresh(map, ["states", "provinces", "cities"]);
   markDerivedStale(map, ["religions", "markers", "zones", "military", "economy", "diplomacy"]);
-  refreshGenerationSummary(map);
-  appendGenerationLog(map, `regenerate states: salt=${salt}, states=${map.politics.metadata.states}, provinces=${map.politics.metadata.provinces}, routes=${map.settlements.metadata.routes}, ${riverBoundaryLog(result.riverBoundaries)}, stale=${map.metadata.derivedStale?.systems?.join(",") || "none"}`);
-  return regenerationResult("states", `国家已重选首都并按当前文化、人口和地形约束重算（扰动 #${salt}）：${beforeStates} -> ${map.politics.metadata.states}；省份 ${beforeProvinces} -> ${map.politics.metadata.provinces}；道路 ${beforeRoutes} -> ${map.settlements.metadata.routes}`, "已刷新国家/省份归属、城市政区、路线、标签、边界和对象索引；宗教、标记、区域、军事、经济已标记为待派生。", {riverBoundaries: result.riverBoundaries});
+  return () => {
+    refreshGenerationSummary(map);
+    appendGenerationLog(map, `regenerate states: salt=${salt}, states=${map.politics.metadata.states}, provinces=${map.politics.metadata.provinces}, routes=${map.settlements.metadata.routes}, ${riverBoundaryLog(result.riverBoundaries)}, stale=${map.metadata.derivedStale?.systems?.join(",") || "none"}`);
+    return regenerationResult("states", `国家已重选首都并按当前文化、人口和地形约束重算（扰动 #${salt}）：${beforeStates} -> ${map.politics.metadata.states}；省份 ${beforeProvinces} -> ${map.politics.metadata.provinces}；道路 ${beforeRoutes} -> ${map.settlements.metadata.routes}`, "已刷新国家/省份归属、城市政区、路线、标签、边界和对象索引；宗教、标记、区域、军事、经济已标记为待派生。", {riverBoundaries: result.riverBoundaries});
+  };
 }
 
 function regenerateProvinces(map, options = {}) {
@@ -693,9 +769,11 @@ function regenerateProvinces(map, options = {}) {
   else for (const capture of [provinceLocks, cityLocks, routeLocks]) assertLockedRegenerationSnapshots(map, capture);
   markDerivedFresh(map, ["provinces", "cities"]);
   markDerivedStale(map, ["markers", "zones", "military", "economy", "diplomacy"]);
-  refreshGenerationSummary(map);
-  appendGenerationLog(map, `regenerate provinces: scope=${regenerationScopeLog(scope)}, salt=${salt}, provinces=${map.politics.metadata.provinces}, routes=${map.settlements.metadata.routes}, ${riverBoundaryLog(result.riverBoundaries)}, stale=${map.metadata.derivedStale?.systems?.join(",") || "none"}`);
-  return regenerationResult("provinces", `省份已在${regenerationScopeLabel(map, scope)}内重算（扰动 #${salt}）：${beforeProvinces} -> ${map.politics.metadata.provinces}；道路 ${beforeRoutes} -> ${map.settlements.metadata.routes}`, "已刷新省份归属、省会/城市省份、路线、标签、边界和对象索引；标记、区域、军事、经济已标记为待派生。", {riverBoundaries: result.riverBoundaries});
+  return () => {
+    refreshGenerationSummary(map);
+    appendGenerationLog(map, `regenerate provinces: scope=${regenerationScopeLog(scope)}, salt=${salt}, provinces=${map.politics.metadata.provinces}, routes=${map.settlements.metadata.routes}, ${riverBoundaryLog(result.riverBoundaries)}, stale=${map.metadata.derivedStale?.systems?.join(",") || "none"}`);
+    return regenerationResult("provinces", `省份已在${regenerationScopeLabel(map, scope)}内重算（扰动 #${salt}）：${beforeProvinces} -> ${map.politics.metadata.provinces}；道路 ${beforeRoutes} -> ${map.settlements.metadata.routes}`, "已刷新省份归属、省会/城市省份、路线、标签、边界和对象索引；标记、区域、军事、经济已标记为待派生。", {riverBoundaries: result.riverBoundaries});
+  };
 }
 
 function regenerateReligions(map, options = {}) {
@@ -727,9 +805,11 @@ function regenerateReligions(map, options = {}) {
   }
   markDerivedFresh(map, ["religions"]);
   markDerivedStale(map, ["diplomacy", "military", "zones"]);
-  refreshGenerationSummary(map);
-  appendGenerationLog(map, `regenerate religions: salt=${salt}, religions=${map.society.metadata.religions}`);
-  return regenerationResult("religions", `宗教已按当前文化、城镇和人口重新扩张（扰动 #${salt}）：${before} -> ${map.society.metadata.religions}`, "已刷新宗教归属、覆盖统计和对象索引；外交、军事和地区仍标记为待派生。");
+  return () => {
+    refreshGenerationSummary(map);
+    appendGenerationLog(map, `regenerate religions: salt=${salt}, religions=${map.society.metadata.religions}`);
+    return regenerationResult("religions", `宗教已按当前文化、城镇和人口重新扩张（扰动 #${salt}）：${before} -> ${map.society.metadata.religions}`, "已刷新宗教归属、覆盖统计和对象索引；外交、军事和地区仍标记为待派生。");
+  };
 }
 
 function regenerateMarkers(map, options = {}) {
@@ -770,17 +850,19 @@ function regenerateDiplomacy(map, options = {}) {
   const militaryStale = captureMilitaryStaleShape(map);
   markDerivedFresh(map, ["diplomacy"]);
   restoreMilitaryStaleShape(map, militaryStale);
-  refreshGenerationSummary(map);
-  appendGenerationLog(map, `regenerate diplomacy: salt=${salt}, pairs=${map.diplomacy.metadata.pairs}, enemies=${map.diplomacy.metadata.enemies}`);
-  return regenerationResult("diplomacy", `外交已按当前国家邻接、文化、宗教、国力、资源竞争和海洋势力重算（扰动 #${salt}）：关系 ${beforePairs} -> ${map.diplomacy.metadata.pairs}；战争 ${beforeEnemies} -> ${map.diplomacy.metadata.enemies}`, "外交重算不会改写国家边界、城镇、经济或军队；战争状态只保留为外交记录和静态军事摘要上下文。");
+  return () => {
+    refreshGenerationSummary(map);
+    appendGenerationLog(map, `regenerate diplomacy: salt=${salt}, pairs=${map.diplomacy.metadata.pairs}, enemies=${map.diplomacy.metadata.enemies}`);
+    return regenerationResult("diplomacy", `外交已按当前国家邻接、文化、宗教、国力、资源竞争和海洋势力重算（扰动 #${salt}）：关系 ${beforePairs} -> ${map.diplomacy.metadata.pairs}；战争 ${beforeEnemies} -> ${map.diplomacy.metadata.enemies}`, "外交重算不会改写国家边界、城镇、经济或军队；战争状态只保留为外交记录和静态军事摘要上下文。");
+  };
 }
 
-function regenerateMilitary(map, options = {}) {
+function regenerateMilitary(map, options, previous) {
   const validStates = (map?.pack?.states || []).filter(state => state?.i && !state.removed);
   if (!map?.pack?.cells?.i?.length || !validStates.length) return regenerationResult("military", "未执行", "当前地图缺少 pack cells 或有效国家数据，无法重建军事。");
   const lockCapture = options.constraintBundle ? {snapshots: options.constraintBundle.lockedMilitaryRegiments} : captureLockedRegenerationObjects(map, OBJECT_KIND.MILITARY);
-  const before = militaryCounts(map);
-  const previousEvents = Number(map.military?.events?.length || 0);
+  const before = previous?.counts || militaryCounts(map);
+  const previousEvents = previous?.events ?? (map.military?.events?.length || 0);
   const salt = peekRegenerationSalt(map, "military");
   const seed = `${map.options?.seed || "map"}:regenerate-military:${salt}`;
   const command = createRegenerateMilitaryCommand({
@@ -794,14 +876,19 @@ function regenerateMilitary(map, options = {}) {
   const commandResult = command.getResult?.() || {};
   if (options.constraintBundle) options.constraintBundle.assertDomain(map, "military", "military-build");
   else assertLockedRegenerationSnapshots(map, lockCapture);
-  const variation = commandResult.variation || compareMilitaryVariation(snapshotMilitaryVariation(map), snapshotMilitaryVariation(map));
   const attempts = Number(commandResult.attempts) || 1;
   markDerivedFresh(map, ["military"]);
   markDerivedStale(map, ["zones"]);
-  refreshGenerationSummary(map);
-  appendGenerationLog(map, `regenerate military: salt=${salt}, attempts=${attempts}, changed=${variation.changedRegiments}, regiments=${map.military.metadata.regiments}, troops=${map.military.metadata.troops}`);
-  const after = militaryCounts(map);
-  return {...regenerationResult("military", `军事已按当前国家、人口、经济和外交重算（扰动 #${salt}）：变化军团 ${variation.changedRegiments}；兵力 ${variation.troopChanges}；编成 ${variation.compositionChanges}；态势 ${variation.statusChanges}；驻地 ${variation.positionChanges}`, `军团 ${before.regiments} -> ${after.regiments}；战线 ${before.fronts} -> ${after.fronts}；战役 ${before.campaigns} -> ${after.campaigns}。已刷新军事图标、标签、战线和对象索引；地区仍标记为待派生。`), details: {regenerationSalt: salt, attempts, variation, before, after, preservedBattleEvents: previousEvents}};
+  return () => {
+    if (previous) refreshMergedMilitary(map, previous.bundle);
+    const variation = previous
+      ? compareMilitaryVariation(previous.variation, snapshotMilitaryVariation(map))
+      : commandResult.variation;
+    refreshGenerationSummary(map);
+    appendGenerationLog(map, `regenerate military: salt=${salt}, attempts=${attempts}, changed=${variation.changedRegiments}, regiments=${map.military.metadata.regiments}, troops=${map.military.metadata.troops}`);
+    const after = militaryCounts(map);
+    return {...regenerationResult("military", `军事已按当前国家、人口、经济和外交重算（扰动 #${salt}）：变化军团 ${variation.changedRegiments}；兵力 ${variation.troopChanges}；编成 ${variation.compositionChanges}；态势 ${variation.statusChanges}；驻地 ${variation.positionChanges}`, `军团 ${before.regiments} -> ${after.regiments}；战线 ${before.fronts} -> ${after.fronts}；战役 ${before.campaigns} -> ${after.campaigns}。已刷新军事图标、标签、战线和对象索引；地区仍标记为待派生。`), details: {regenerationSalt: salt, attempts, variation, before, after, preservedBattleEvents: previousEvents}};
+  };
 }
 
 function regenerateZones(map) {

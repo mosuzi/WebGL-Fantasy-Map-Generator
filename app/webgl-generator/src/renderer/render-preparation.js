@@ -65,7 +65,8 @@ export const RENDER_PREPARATION_LAYERS = Object.freeze([
 const REGENERATION_RENDER_LAYERS = Object.freeze({
   features: Object.freeze(["cell-visual", "shore", "state-paths", "province-paths", "political", "surface", "line", "point", "labels", "river", "picking"]),
   routes: Object.freeze(["point", "labels", "route", "picking"]),
-  rivers: Object.freeze(["surface", "point", "river", "picking"]),
+  // 河口参与平滑岸线的避让。岸线、表面和通航共享段须同帧更新，原始道路拾取桶仍可复用。
+  rivers: Object.freeze(["shore", "surface", "line", "point", "route", "river", "picking"]),
   cities: Object.freeze(["point", "labels", "route", "picking"]),
   states: Object.freeze(["state-paths", "province-paths", "political", "surface", "line", "point", "labels", "route", "picking"]),
   provinces: Object.freeze(["state-paths", "province-paths", "political", "surface", "line", "point", "labels", "route", "picking"]),
@@ -158,17 +159,19 @@ export async function executeRenderPreparationTask(payload = {}, context = {}) {
   };
   const cacheState = resolveRenderPreparationCache(context.renderCache, binding);
   const cache = cacheState.cache;
+  if (payload.caches?.shore?.topology?.incremental) cache.shore = unpackShoreVisualPaths(payload.caches.shore, binding);
 
   for (let index = 0; index < requested.length; index++) {
     checkpoint(context, requested[index], index, requested.length);
     const layer = requested[index];
     if (layer === "route") {
       if (payload.routeShoreVertices instanceof Float32Array) {
-        setSeaRouteShoreSurface(map, null, payload.routeShoreVertices);
-      } else if (map.settlements?.routes?.some(route => route?.type === "searoute")) {
+        setSeaRouteShoreSurface(map, null, payload.routeShoreVertices, null, payload.routeShoreWaterVertices);
+      } else if (map.settlements?.routes?.length) {
         const shore = ensureShoreCache(map, binding, payload.caches, cache);
-        const surface = result.layers.shoreSurface;
-        setSeaRouteShoreSurface(map, shore, surface?.landCorrections, surface?.shorePathEnds?.landCorrections);
+        const surface = result.layers.shoreSurface ?? result.layers.surface;
+        setSeaRouteShoreSurface(map, shore, surface?.landCorrections, surface?.shorePathEnds?.landCorrections,
+          surface?.waterCorrections, surface?.shorePathEnds?.waterCorrections);
       }
       result.layers.route = buildRouteMeshVertices(
         map,

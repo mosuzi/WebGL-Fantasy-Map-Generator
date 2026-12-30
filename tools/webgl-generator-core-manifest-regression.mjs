@@ -92,7 +92,14 @@ assert.equal(registry.get("diplomacy").workerTasks[0].resultKinds[0], "diplomacy
 assert.equal(registry.get("military").workerTasks[1].task, "military-policy.compute");
 assert.equal(registry.get("labels").capabilities.worker, "not-required");
 assert.equal(registry.get("measurements").capabilities.regeneration, "unsupported");
-assert.equal(registry.snapshot().descriptors, 225);
+assert.equal(registry.snapshot().descriptors, 226);
+const manpower = registry.get("military").commands.find(command => command.id === "military.setManpower");
+assert.equal(manpower.undoPolicy, "required");
+assert.deepEqual(manpower.writeSet, ["military", "pack.military", "politics.states", "pack.states"]);
+const removeCity = registry.get("settlements").commands.find(command => command.id === "settlements.delete");
+for (const path of ["grid.cells.burg", "pack.cells.burg", "pack.routes", "pack.deals", "economy.markets", "summary.checksum"]) {
+  assert.ok(removeCity.writeSet.includes(path), "城镇删除未声明 " + path);
+}
 
 function expectManifestError(callback, code, pathValue) {
   assert.throws(callback, error => {

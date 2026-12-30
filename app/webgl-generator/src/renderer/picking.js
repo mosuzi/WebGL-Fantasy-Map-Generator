@@ -1,5 +1,6 @@
 import {locateGridPoint} from "../geometry/grid-point.js";
 import {riverShorePoints} from "../geometry/river-shores.js";
+import {RIVER_BEND_MAX_OFFSET, sampleRiverCenterline} from "../geometry/river-centerline.js";
 import {riverDeltaBranches} from "../geometry/river-deltas.js";
 import {resolveBiomeDescriptor} from "../generator/biome-registry.js";
 import {isSharedCubicCurve, sampleCentripetalCatmullRom} from "../geometry/cubic-path.js";
@@ -41,7 +42,7 @@ export function buildObjectPickingIndex(map, options = {}) {
   let riverSegmentCount = 0;
 
   for (const city of enabled.has("cities") ? map?.settlements?.cities || [] : []) {
-    if (!city) continue;
+    if (!city || city.removed) continue;
     addToBucket(buckets, columns, rows, bucketSize, city.x, city.y, "cities", city);
   }
 
@@ -89,7 +90,7 @@ export function buildObjectPickingIndex(map, options = {}) {
     rows,
     buckets,
     bucketCount: buckets.size,
-    cityCount: enabled.has("cities") ? (map?.settlements?.cities || []).filter(Boolean).length : 0,
+    cityCount: enabled.has("cities") ? (map?.settlements?.cities || []).filter(city => city && !city.removed).length : 0,
     markerCount: enabled.has("markers") ? markerPresentationRecords(map).length : 0,
     militaryCount: regiments.length,
     routeSegmentCount,
@@ -105,7 +106,7 @@ function normalizeObjectPickingComponents(components) {
 }
 
 export function relocateCityInPickingIndex(index, city, previousPoint = null) {
-  if (!index || !city) return false;
+  if (!index || !city || city.removed) return false;
   const id = Number(city.id);
   const removeFrom = point => {
     if (!Number.isFinite(Number(point?.x)) || !Number.isFinite(Number(point?.y))) return;
@@ -288,15 +289,24 @@ export function pickRiver(map, index, worldX, worldY, maxDistance, predicate = (
   if (!map?.rivers?.rivers?.length) return null;
   let best = null;
   let candidateCount = 0;
-  const riverSegments = index ? queryIndexedItems(index, worldX, worldY, maxDistance, "riverSegments", segment => `${segment.river.id}:${segment.index}`) : allRiverSegments(map);
+  const measured = new Set();
+  const riverSegments = index ? queryIndexedItems(index, worldX, worldY, maxDistance + RIVER_BEND_MAX_OFFSET, "riverSegments", segment => `${segment.river.id}:${segment.index}`) : allRiverSegments(map);
 
   for (const segment of riverSegments) {
     const river = segment.river;
     if (!predicate(river)) continue;
     candidateCount++;
-    const parent = river.parent ? map.rivers.rivers.find(item => Number(item.id ?? item.i) === Number(river.parent)) : null;
-    const distance = distanceToSegment(worldX, worldY, segment.a, segment.b);
+    let distance = distanceToSegment(worldX, worldY, segment.a, segment.b);
+    if (distance > maxDistance + RIVER_BEND_MAX_OFFSET) continue;
+    // Keep the compact original segment index. Refine only nearby main channels, once per river.
+    if (!isSharedCubicCurve(river.visualCurve) && segment.index < river.points.length - 1 && river.points.length > 2) {
+      if (measured.has(river)) continue;
+      measured.add(river);
+      const {points} = sampleRiverCenterline(river, riverShorePoints(map, river));
+      distance = pathSpanDistance(points, 0, points.length - 1, worldX, worldY);
+    }
     if (distance > maxDistance || (best && distance >= best.distance)) continue;
+    const parent = river.parent ? map.rivers.rivers.find(item => Number(item.id ?? item.i) === Number(river.parent)) : null;
     best = {
       kind: "river",
       id: river.id,
@@ -344,7 +354,7 @@ export function pickCity(map, index, worldX, worldY, maxDistance, {cycleIndex = 
   const cities = index ? queryIndexedItems(index, worldX, worldY, maxDistance, "cities", city => city.id) : map.settlements.cities;
   const eligible = [];
   for (const city of cities) {
-    if (!city) continue;
+    if (!city || city.removed) continue;
     candidateCount++;
     const worldDistance = Math.hypot(worldX - city.x, worldY - city.y);
     if (worldDistance > maxDistance) continue;
@@ -548,11 +558,11 @@ function buildRegionObject(map, gridCell) {
 }
 
 function cultureUrbanPopulation(map, cultureId) {
-  return (map.settlements?.cities || []).reduce((sum, city) => sum + (Number(city?.culture) === cultureId ? Number(city.population) || 0 : 0), 0);
+  return (map.settlements?.cities || []).reduce((sum, city) => sum + (city && !city.removed && Number(city.culture) === cultureId ? Number(city.population) || 0 : 0), 0);
 }
 
 function religionUrbanPopulation(map, religionId) {
-  return (map.settlements?.cities || []).reduce((sum, city) => sum + (Number(city?.religion) === religionId ? Number(city.population) || 0 : 0), 0);
+  return (map.settlements?.cities || []).reduce((sum, city) => sum + (city && !city.removed && Number(city.religion) === religionId ? Number(city.population) || 0 : 0), 0);
 }
 
 function allRouteSegments(map) {
@@ -619,6 +629,7 @@ function regimentPickObject(map, regiment, distance, candidateCount) {
 
 function buildPickResult(map, gridCell, worldX, worldY, candidates) {
   const mappedPackCell = map.grid.cells.pack?.[gridCell];
+  const city = map.settlements.cities[map.grid.cells.burg?.[gridCell]];
   const packCell = Number.isInteger(mappedPackCell) && mappedPackCell >= 0 ? mappedPackCell : null;
   const packCells = map.pack?.cells;
   const packBiomeId = packCell === null ? null : packCells?.biome?.[packCell];
@@ -671,7 +682,7 @@ function buildPickResult(map, gridCell, worldX, worldY, candidates) {
     state: map.politics.states[stateId]?.name || "none",
     province: map.politics.provinces[provinceId]?.name || "none",
     region: map.politics.regions[regionId]?.name || "none",
-    city: map.settlements.cities[map.grid.cells.burg[gridCell]]?.name || "none",
+    city: city && !city.removed && city.name || "none",
     population: map.grid.cells.pop[gridCell] || 0,
     worldX,
     worldY,

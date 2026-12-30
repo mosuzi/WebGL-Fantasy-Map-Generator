@@ -347,6 +347,18 @@ try {
         });
       };
       const initialVisibleStates = states.filter(item => item.visible);
+      const seats = renderer.labelItems.filter(item => item.targetKind === "city"
+        && (item.city?.capital || item.city?.provincial) && !item.layout.locked && !item.manualPath);
+      if (!seats.some(item => item.city.capital) || !seats.some(item => !item.visible)) {
+        throw new Error("国名避让样本必须同时包括首都和视野外或当前隐藏的城名");
+      }
+      for (const item of states) {
+        const local = seats.filter(label => label.city.state === item.targetId);
+        const assigned = item.homelandSeats || [];
+        if (assigned.length !== local.length || local.some(label => !assigned.some(seat =>
+          seat.x === label.x && seat.y === label.y && seat.width === label.metrics.width && seat.height === label.metrics.height
+          && seat.gap > 0 && seat.capital === label.city.capital))) throw new Error(`国名未按固定的城名范围排字：${item.text}`);
+      }
       const modes = {short:0, full:0};
       for (const item of initialVisibleStates) {
         modes[item.displayText === item.text ? "full" : "short"]++;

@@ -178,6 +178,8 @@ try {
   assert.equal(opened.panelOpen, true, "城市管理面板没有打开");
   assert.match(opened.selectedRowText, new RegExp(escapeRegExp(fixture.city.name || String(fixture.city.id))), "城市管理没有保持当前城市为选中项");
 
+  await cityPanel.getByRole("button", {name: "关闭面板"}).first().click();
+  const domainEditors = await verifyDomainEditors(page, fixture.riverId);
   const healthErrors = await page.evaluate(() => (window.__webglGeneratorHealth?.getEvents?.(200) || []).filter(event => event?.severity === "error" || event?.level === "error"));
   const glError = await page.evaluate(() => window.__webglGeneratorApp.renderer.canvas.getContext("webgl2")?.getError?.() ?? null);
   assert.deepEqual(healthErrors, [], "城市详情打开链产生 health error");
@@ -186,10 +188,82 @@ try {
   assert.deepEqual(consoleErrors, [], "城市详情打开链产生 console error");
   assert.deepEqual(pageErrors, [], "城市详情打开链产生 page error");
 
-  console.log(JSON.stringify({ok: true, fixture, draws, otherTargets, layouts, opened, healthErrors, glError, healthConsoleErrors, consoleErrors, pageErrors}, null, 2));
+  console.log(JSON.stringify({ok: true, fixture, draws, otherTargets, layouts, opened, domainEditors, healthErrors, glError, healthConsoleErrors, consoleErrors, pageErrors}, null, 2));
 } finally {
   if (browser) await Promise.race([browser.close(), delay(5000)]);
   await vite.close();
+}
+
+async function verifyDomainEditors(page, riverId) {
+  await page.setViewportSize({width: 1440, height: 900});
+  const {army, current, note, measurement, undo} = await page.evaluate(async () => {
+    const api = window.webglGeneratorApi;
+    const app = window.__webglGeneratorApp;
+    const line = await api.edit.measurements.save([{x: 360, y: 240}, {x: 720, y: 480}], {name: "测量编辑验证"});
+    const point = await api.edit.notes.createStandalone({name: "独立编辑验证", body: "独立正文", x: 360, y: 240});
+    if (!line.ok || !point.ok) throw new Error("创建备注或测量对象失败");
+    return {
+      army: app.renderer.militaryIconItems[3].id, current: app.map.oceanCurrents.currents[3].id,
+      note: app.map.notes.notes.find(item => item.name === "独立编辑验证").objectId,
+      measurement: app.map.measurements.items.at(-1).id, undo: app.editHistory.getStats().undo
+    };
+  });
+  const targets = [
+    ["state", 3, "国家管理"], ["province", 19, "省份管理"], ["culture", 3, "文化管理"],
+    ["religion", 15, "宗教管理"], ["river", riverId, "河流编辑"], ["route", 45, "路线编辑"],
+    ["zone", 3, "地区编辑"], ["marker", 5, "标记编辑"], ["military", army, "军事编辑"],
+    ["feature", 5, "地貌编辑"], ["ocean-current", current, "洋流编辑"],
+    ["economy-market", 18, "经济编辑", "economy"], ["diplomacy-relation", "3:8", "外交编辑", "diplomacy", 8],
+    ["label", 19, "标签编辑", "label-naming", "province:19", {targetKind: "province", targetId: 19}],
+    ["note", note, "备注编辑", "notes", `note:${note}`], ["measurement", measurement, "测量编辑"]
+  ];
+  const details = page.locator('[data-panel-id="object-details"]');
+  for (const [kind, id, name, panelId = kind, row = id, extra] of targets) {
+    await selectObject(page, {kind, id, ...extra});
+    await details.getByRole("button", {name, exact: true}).click();
+    const panel = page.locator(`.floating-panel[data-panel-id="${panelId}-panel"]:not(.hidden)`);
+    const currentRow = panel.locator('tr[aria-current="true"]');
+    await currentRow.waitFor({state: "visible", timeout: 5000});
+    assert.equal(await currentRow.getAttribute("data-row-key"), `${typeof row === "number" ? "n" : "s"}:${row}`, name);
+    assert.equal(await details.isVisible(), false, name);
+    const selected = await page.evaluate(() => {
+      const app = window.__webglGeneratorApp;
+      const target = app.selectionStore.getSnapshot().selection?.object;
+      return [target?.kind, target?.id, app.editHistory.getStats().undo];
+    });
+    assert.deepEqual(selected, [kind, id, undo], `${name} 应保持选区且不写入历史`);
+    if (kind === "marker") await verifyMarkerVisual(page, panel, id);
+    await panel.getByRole("button", {name: "关闭面板"}).first().click();
+    await panel.waitFor({state: "hidden"});
+  }
+  return targets.length;
+}
+
+async function verifyMarkerVisual(page, panel, id) {
+  const symbol = panel.locator('[data-inline-label="图形"] select');
+  const palette = panel.locator('[data-inline-label="配色"] select');
+  const read = () => page.evaluate(id => {
+    const marker = window.__webglGeneratorApp.map.markers.markers.find(item => item.id === id);
+    return [marker.visual, marker.data.visual];
+  }, id);
+  const original = await read();
+  assert.match(await symbol.inputValue(), /^type:/);
+  assert(await palette.isDisabled());
+  await symbol.selectOption("mine");
+  const shape = await read();
+  await palette.selectOption("culture");
+  const manual = await read();
+  assert.deepEqual(manual[0], manual[1]);
+  assert.deepEqual([manual[0].manual, manual[0].symbol, manual[0].palette], [true, "mine", "culture"]);
+  for (const [action, expected] of [
+    ["undo", shape], ["undo", original], ["redo", shape], ["redo", manual], ["undo", shape], ["undo", original]
+  ]) {
+    assert.equal(await page.evaluate(key => window.webglGeneratorApi.history[key]().data.executed, action), true);
+    assert.deepEqual(await read(), expected);
+    assert.equal(await palette.isDisabled(), expected === original);
+  }
+  assert(await palette.isDisabled());
+  assert.deepEqual(await read(), original);
 }
 
 async function waitForMapReady(page) {

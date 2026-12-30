@@ -230,6 +230,10 @@ function operationStageSnapshot(operation, detail, now) {
 export function normalizeRuntimeOperationError(error, stage = "run") {
   if (error instanceof RuntimeOperationError) return error;
   const message = error instanceof Error ? error.message : String(error);
+  // 文件诊断保留解析原因，公开操作仍使用既有的输入错误契约。
+  if (error?.name === "SyntaxError" && error.code === "invalid-json" && error.stage === "parse-json") {
+    return new RuntimeOperationError("operation_invalid_input", message, {stage: "parse", cause: error, expected: true});
+  }
   if (error?.code && error?.stage && error?.suggestion) {
     return new RuntimeOperationError(String(error.code), message, {
       stage: String(error.stage),

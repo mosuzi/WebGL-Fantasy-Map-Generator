@@ -5,6 +5,7 @@ import {createServer} from "node:http";
 import {createRequire} from "node:module";
 import {dirname, extname, join, normalize, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
+import {waitForApiReady} from "./webgl-generator-api-browser-ready.mjs";
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const sourceDir = join(rootDir, "source", "Fantasy-Map-Generator");
@@ -33,6 +34,7 @@ try {
   console.log("[lake-browser] 打开应用");
   await page.goto(`http://${host}:${port}?healthClear=1`, {waitUntil: "domcontentloaded"});
   await page.waitForFunction(() => window.webglGeneratorApi && window.__webglGeneratorApp?.renderer?.getStats?.()?.webgl2);
+  await waitForApiReady(page, timeoutMs);
   console.log("[lake-browser] 生成固定地图并准备选择");
   const before = await page.evaluate(async () => {
     const api = window.webglGeneratorApi;
@@ -51,7 +53,7 @@ try {
     const packCells = featureCells(map.pack.cells, lakeId);
     const gridLakeId = Number(map.grid.cells.f[map.pack.cells.g[packCells[0]]]);
     const gridCells = featureCells(map.grid.cells, gridLakeId);
-    unwrap(api.edit.notes.set({kind: "lake", id: lakeId}, "浏览器删除验收备注", {name: lake.name}), "edit.notes.set");
+    unwrap(await api.edit.notes.set({kind: "lake", id: lakeId}, "浏览器删除验收备注", {name: lake.name}), "edit.notes.set");
     unwrap(api.selection.select({kind: "lake", id: lakeId}), "selection.select");
     unwrap(api.selection.highlight([{kind: "lake", id: lakeId}]), "selection.highlight");
     return {
@@ -60,6 +62,7 @@ try {
       packCells,
       gridCells,
       lakeCount: lakes.length,
+      lakeName: lake.name,
       lakeShore: map.features.shore.lakeShore.length,
       noteId: `lake:${lakeId}`,
       deleteCapability: capabilities.methods.edit.includes("lakes.delete"),
@@ -84,8 +87,26 @@ try {
   await page.evaluate(() => document.getElementById("open-lake-panel")?.click());
   const lakePanel = page.locator('.floating-panel[data-panel-id="lake-panel"]:not(.hidden)');
   await lakePanel.waitFor({state: "visible"});
-  await lakePanel.getByRole("button", {name: "填平并删除选中湖泊"}).click();
-  await page.waitForFunction(lakeId => !window.__webglGeneratorApp.map.pack.features[lakeId], before.lakeId);
+  const inspected = await page.evaluate(id => window.webglGeneratorApi.edit.lakes.delete(id, {inspectOnly: true}), before.lakeId);
+  assert.equal(inspected.data?.preview?.requiresConfirm, true);
+  const historyDepth = () => page.evaluate(() => window.__webglGeneratorApp.editHistory.getStats().undo);
+  const undoBefore = await historyDepth();
+  for (const accept of [false, true]) {
+    const message = page.waitForEvent("dialog").then(async dialog => {
+      const text = dialog.message();
+      if (accept) await dialog.accept();
+      else await dialog.dismiss();
+      return text;
+    });
+    await lakePanel.getByRole("button", {name: "填平并删除选中湖泊"}).click();
+    assert.equal(await message, inspected.data.preview.confirmationMessage);
+    if (!accept) {
+      assert.equal(await historyDepth(), undoBefore);
+      assert.equal(await page.evaluate(id => Boolean(window.__webglGeneratorApp.map.pack.features[id]), before.lakeId), true);
+    }
+  }
+  await page.waitForFunction(lakeId => window.__webglGeneratorApp.map.pack.features[lakeId]?.removed === true, before.lakeId);
+  assert.equal(await historyDepth(), undoBefore + 1);
   console.log("[lake-browser] 核验删除结果");
   const after = await inspect(page, before);
   assertDeletion(after, before);
@@ -104,6 +125,30 @@ try {
   assert.equal(redo.ok, true, redo.error?.message);
   const redone = await inspect(page, before);
   assertDeletion(redone, before);
+  assert.deepEqual(redone.packFeature, after.packFeature);
+  assert.deepEqual(redone.gridFeature, after.gridFeature);
+  const renamed = await page.evaluate(id => window.webglGeneratorApi.edit.lakes.rename(id, "不应写入旧记录"), before.lakeId);
+  assert.equal(renamed.ok, true);
+  assert.equal(renamed.data.executed, false);
+  assert.equal(await historyDepth(), undoBefore + 1);
+  const rebuilt = await page.evaluate(() => window.webglGeneratorApi.generate.regenerate("rivers", {confirm: true}));
+  assert.equal(rebuilt.ok && rebuilt.data.executed, true, rebuilt.error?.message);
+  const rebuiltState = await inspect(page, before);
+  assert.equal(rebuiltState.overflowLakes, before.lakeCount - 1);
+  assert.equal(rebuiltState.noteBody, after.noteBody);
+  assert.deepEqual(rebuiltState.packFeature, after.packFeature);
+  assert.deepEqual(rebuiltState.exportedFeature, after.exportedFeature);
+  assert.deepEqual(rebuiltState.gridFeature, after.gridFeature);
+  assert.equal(await historyDepth(), undoBefore + 2);
+  for (const action of ["undo", "redo"]) {
+    const result = await page.evaluate(action => window.webglGeneratorApi.history[action](), action);
+    assert.equal(result.ok, true, result.error?.message);
+    const record = await inspect(page, before);
+    assert.deepEqual(record.packFeature, after.packFeature);
+    assert.deepEqual(record.gridFeature, after.gridFeature);
+    assert.equal(record.noteBody, after.noteBody);
+    assert.equal(record.resolved, false);
+  }
   assert.deepEqual(consoleErrors, []);
   assert.deepEqual(pageErrors, []);
 
@@ -121,12 +166,18 @@ async function inspect(page, fixture) {
     const selection = api.selection.get();
     const resolved = api.selection.resolve({kind: "lake", id: lakeId});
     const full = await api.data.exportAll({download: false});
-    const documentObject = full.ok ? JSON.parse(full.data.text) : null;
+    if (!full.ok) throw new Error(full.error.message);
+    const documentObject = JSON.parse(full.data.text);
     const stats = app.renderer.getStats?.() || {};
     const gl = document.querySelector("canvas")?.getContext?.("webgl2");
     const healthErrors = (window.__webglGeneratorHealth?.getEvents?.(200) || []).filter(event => event.level === "error").length;
     return {
-      lakeCount: map.pack.features.filter(feature => feature?.type === "lake").length,
+      lakeCount: map.pack.features.filter(feature => feature?.type === "lake" && !feature.removed).length,
+      overflowLakes: map.rivers.metadata.lakeOverflow.lakes,
+      packTarget: map.pack.cells.f[packCells[0]],
+      gridTarget: map.grid.cells.f[gridCells[0]],
+      packRedirected: packCells.every(cell => map.pack.cells.f[cell] === map.pack.features[lakeId]?.redirectTo),
+      gridRedirected: gridCells.every(cell => map.grid.cells.f[cell] === map.features.features[gridLakeId]?.redirectTo),
       lakeShore: map.features.shore.lakeShore.length,
       packFeature: map.pack.features[lakeId] || null,
       gridFeature: map.features.features[gridLakeId] || null,
@@ -136,6 +187,9 @@ async function inspect(page, fixture) {
       highlightCount: app.persistentObjectHighlights?.size || 0,
       resolved: Boolean(resolved.ok && resolved.data),
       noteExists: map.notes.notes.some(note => note.id === noteId),
+      noteBody: map.notes.notes.find(note => note.id === noteId)?.body,
+      exportedNote: documentObject.map.notes.notes.find(note => note.id === noteId)?.body,
+      exportedGridFeature: documentObject.map.features.features[gridLakeId],
       staleRivers: map.metadata.derivedStale?.systems?.includes("rivers") || false,
       havenMetadata: map.pack.metadata.havenCells,
       havenActual: Array.from(map.pack.cells.haven || []).filter(value => Number(value) > 0).length,
@@ -152,19 +206,33 @@ async function inspect(page, fixture) {
 
 function assertDeletion(actual, before) {
   assert.equal(actual.lakeCount, before.lakeCount - 1);
-  assert.equal(actual.packFeature, null);
-  assert.equal(actual.gridFeature, null);
+  for (const [feature, id, target] of [[actual.packFeature, before.lakeId, actual.packTarget],
+    [actual.gridFeature, before.gridLakeId, actual.gridTarget]]) {
+    assert.equal(feature.removed, true);
+    assert.equal(feature.tombstone, true);
+    assert.equal(feature.i, id);
+    assert.equal(feature.id, id);
+    assert.equal(feature.redirectTo, target);
+    assert.notEqual(target, id);
+  }
+  assert.equal(actual.packFeature.name, before.lakeName);
+  assert.equal(actual.packFeature.cells, 0);
+  assert.deepEqual(actual.gridFeature.cells, []);
+  assert.equal(actual.packRedirected && actual.gridRedirected, true);
   assert.equal(actual.packCellsLand, true);
   assert.equal(actual.gridCellsLand, true);
   assert.equal(actual.selection, null);
   assert.equal(actual.highlightCount, 0);
   assert.equal(actual.resolved, false);
-  assert.equal(actual.noteExists, false);
+  assert.equal(actual.noteExists, true);
+  assert.equal(actual.noteBody, "浏览器删除验收备注");
+  assert.equal(actual.exportedNote, actual.noteBody);
   assert.equal(actual.staleRivers, true);
   assert.equal(actual.havenMetadata, actual.havenActual);
   assert.equal(actual.harborMetadata, actual.harborActual);
   assert.equal(actual.stalePortDiagnostic, false);
-  assert.equal(actual.exportedFeature, null);
+  assert.deepEqual(actual.exportedFeature, JSON.parse(JSON.stringify(actual.packFeature)));
+  assert.deepEqual(actual.exportedGridFeature, JSON.parse(JSON.stringify(actual.gridFeature)));
   assert.equal(actual.historyDomain, "lake");
   assert.equal(actual.glError, 0);
   assert.equal(actual.healthErrors, 0);

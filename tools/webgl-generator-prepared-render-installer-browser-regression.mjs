@@ -81,15 +81,28 @@ try {
   const metricsBefore = indexMetrics(await cdp.send("Performance.getMetrics"));
 
   const result = await page.evaluate(async () => {
-    const [{executeRenderPreparationTask, RENDER_PREPARATION_LAYERS, renderPreparationLayersForRegeneration}, {prepareRendererWorkerInstall}, picking] = await Promise.all([
+    const [{executeRenderPreparationTask, RENDER_PREPARATION_LAYERS, renderPreparationLayersForRegeneration}, {prepareRendererWorkerInstall}, picking,
+      {routeVisualPath}, {sampleRiverCenterline}, {riverShorePoints}] = await Promise.all([
       import("/__src__/renderer/render-preparation.js"),
       import("/__src__/renderer/prepared-render-installer.js"),
-      import("/__src__/renderer/picking.js")
+      import("/__src__/renderer/picking.js"),
+      import("/__src__/geometry/route-visual-path.js"),
+      import("/__src__/geometry/river-centerline.js"),
+      import("/__src__/geometry/river-shores.js")
     ]);
     const app = window.__webglGeneratorApp;
     const renderer = app.renderer;
     const map = app.map;
-    const binding = app.mapRevision.getSnapshot();
+    // 当前初载仅上传几何和格子编号，颜色从地块属性采样。先比对两条真实路径，再执行下方完整逐列断言。
+    const geometry = () => gpuBufferSequenceFingerprint(renderer.gl, renderer.surfaceBaseBufferSet.segments.map(s => s.geometryBuffer));
+    renderer.draw();
+    const compactFrame = canvasFingerprint(renderer);
+    const compactGeometry = geometry();
+    renderer.refreshCellSurface();
+    const expandedFrame = canvasFingerprint(renderer);
+    if (JSON.stringify(compactGeometry) !== JSON.stringify(geometry())) throw new Error("紧凑与完整地表几何或格子编号不符");
+    if (compactFrame.bytes !== expandedFrame.bytes || compactFrame.hash !== expandedFrame.hash) throw new Error("紧凑与完整地表画面不符");
+    const binding = renderer.issueRenderResourceBinding(app.mapRevision.getCoreSnapshot(), {replaceResources: true});
     const city = (map.settlements?.cities || []).find(item => item && !item.removed);
     const route = (map.settlements?.routes || []).find(item => item && !item.removed && item.points?.length > 1);
     const river = (map.rivers?.rivers || []).find(item => item && !item.removed && (item.displayPoints || item.points)?.length > 1);
@@ -255,7 +268,7 @@ try {
     });
     riverTransaction.commit();
     renderer.draw({updateDynamicBuffers: false});
-    assertRouteInvariant(renderer, map, routeInvariant, "river commit");
+    assertRouteInvariant(renderer, map, routeInvariant, "river commit", riverPrepared.layers.route);
     riverTransaction.rollback();
     assertRouteInvariant(renderer, map, routeInvariant, "river rollback");
     assertPresentation(renderer, presentation, "river rollback");
@@ -477,10 +490,19 @@ try {
       };
     }
 
-    function assertRouteInvariant(target, formalMap, expected, label) {
+    function assertRouteInvariant(target, formalMap, expected, label, preparedRoute = null) {
       if (formalMap.settlements?.routes !== expected.settlementRoutes || formalMap.pack?.routes !== expected.packRoutes || formalMap.pack?.cells?.routes !== expected.packCellRoutes) throw new Error(`${label} 改写道路三镜像 identity`);
       if ((formalMap.settlements?.routes || []).some((item, index) => item !== expected.routeObjects[index])) throw new Error(`${label} 改写 route object identity`);
-      if (target.routeBuffer !== expected.buffer || target.routeVertexCount !== expected.routeVertexCount || target.routeDrawRanges !== expected.routeDrawRanges || target.routeBufferCamera !== expected.routeBufferCamera) throw new Error(`${label} 改写 route renderer identity`);
+      if (label === "river commit") {
+        // 河口和岸线参与道路避让，须同步替换显示数据。这里未改地图，新旧字节应完全相同。
+        if (!preparedRoute || target.routeBuffer === expected.buffer || !target.gl.isBuffer(target.routeBuffer)
+          || !target.gl.isBuffer(expected.buffer) || target.routeDrawRanges !== preparedRoute.drawRanges
+          || target.routeVertexCount !== expected.routeVertexCount
+          || JSON.stringify(target.routeDrawRanges) !== JSON.stringify(expected.routeDrawRanges)
+          || JSON.stringify(target.routeBufferCamera) !== JSON.stringify(expected.routeBufferCamera)) {
+          throw new Error("河流提交没有同步换入等价道路显示数据或丢失回滚基线");
+        }
+      } else if (target.routeBuffer !== expected.buffer || target.routeVertexCount !== expected.routeVertexCount || target.routeDrawRanges !== expected.routeDrawRanges || target.routeBufferCamera !== expected.routeBufferCamera) throw new Error(`${label} 改写 route renderer identity`);
       const fingerprint = gpuBufferFingerprint(target.gl, target.routeBuffer);
       if (fingerprint.bytes !== expected.bufferFingerprint.bytes || fingerprint.hash !== expected.bufferFingerprint.hash) throw new Error(`${label} 改写 route GPU bytes`);
       if (target.objectPickingIndex !== expected.picking) throw new Error(`${label} 改写 route picking index identity`);
@@ -492,10 +514,11 @@ try {
 
     function verifyPicking(module, formalMap, index, objects) {
       const cityHit = module.pickCity(formalMap, index, objects.city.x, objects.city.y, 1e-3, {maxPickDistance: Infinity, distanceToCity: () => 0});
-      const routePoints = objects.route.points;
+      // 取实际绘制曲线的第一段，原始控制点间的弦可能在笔画外。
+      const routePoints = routeVisualPath(objects.route, undefined, formalMap).points;
       const routeMidpoint = midpoint(routePoints[0], routePoints[1]);
       const routeHit = module.pickRoute(formalMap, index, routeMidpoint[0], routeMidpoint[1], 1e-2);
-      const riverPoints = objects.river.displayPoints || objects.river.points;
+      const riverPoints = sampleRiverCenterline(objects.river, riverShorePoints(formalMap, objects.river)).points;
       const riverMidpoint = midpoint(riverPoints[0], riverPoints[1]);
       const riverHit = module.pickRiver(formalMap, index, riverMidpoint[0], riverMidpoint[1], 1e-2);
       if (Number(cityHit?.id) !== Number(objects.city.id)) throw new Error(`city picking 未命中 #${objects.city.id}`);

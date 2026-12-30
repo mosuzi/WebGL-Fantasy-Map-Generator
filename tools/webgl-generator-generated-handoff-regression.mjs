@@ -12,7 +12,11 @@ const generated = createGeneratedMapAdoptionPackage(document);
 const received = structuredClone(generated.handoff);
 const digest = await generatedHandoffDigest(generated.handoff);
 assert.equal(await generatedHandoffDigest(received), digest);
-const copy = await materializeMapAdoptionHandoff(received, {yieldToMain: async () => {}});
+const [parallelDigest, copy] = await Promise.all([
+  generatedHandoffDigest(received, async () => {}),
+  materializeMapAdoptionHandoff(received, {yieldToMain: async () => {}})
+]);
+assert.equal(parallelDigest, digest);
 for (const result of [copy, generated.document]) {
   assertEditableGraph(result.map);
   assert.deepEqual(result, expected);

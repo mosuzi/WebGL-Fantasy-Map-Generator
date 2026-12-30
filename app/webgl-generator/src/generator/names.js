@@ -518,7 +518,7 @@ export function getStateFullName(name, formName) {
 
 export function getBuiltinNamebaseSummaries({includeSource = false} = {}) {
   const baseRows = [
-    analyzeNamebase("ancient-state-roots", "春秋古国根名", "state-root", "国家根名", ANCIENT_STATE_ROOTS, "国家短根名，参与 state-family 去重", {includeSource}),
+    analyzeNamebase("ancient-state-roots", "春秋古国根名", "state-root", "国家根名", ANCIENT_STATE_ROOTS, "国家短根名，同源国名会自动去重", {includeSource}),
     analyzeNamebase("ancient-state-compounds", "古国复合根名", "state-root", "国家根名", ANCIENT_STATE_COMPOUND_ROOTS, "低概率补充，用于东晋、南越一类国名", {includeSource}),
     analyzeNamebase("state-forms-generic", "通用国家形制", "state-form", "国家形制", STATE_FORMS.Generic, "古国根名优先使用这组形制", {includeSource}),
     analyzeNamebase("state-forms-naval", "海洋国家形制", "state-form", "国家形制", STATE_FORMS.Naval, "非古国根名的海洋文化国家形制", {includeSource}),

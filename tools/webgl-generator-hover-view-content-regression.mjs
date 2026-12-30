@@ -79,6 +79,14 @@ assert.deepEqual(biomeRows, [
 
 const stateWithCity = buildHoverRowEntries({...pick, city: "临川城", object: {kind: "city", id: 8, name: "临川城"}}, {}, {colorMode: "states", map});
 assert.equal(stateWithCity[0].label, "对象", "国家视图没有保留必要的城市对象摘要");
+const coastal = {...pick, city: "西岸", object: {kind: "city", id: 7, name: "东港"}, route: {from: "西岸", to: "南湾"}};
+const hoverCity = input => buildHoverRowEntries(input, {}, {colorMode: "height", map});
+assert.deepEqual(hoverCity(coastal)[0], {label: "附近", value: "城市 东港"}, "城镇热区不得误报光标所在格的另一座城");
+const water = {...coastal, city: "none", featureLand: false, featureType: "ocean", height: 19, packHeight: 19};
+assert.deepEqual(hoverCity(water)[0], {label: "附近", value: "城市 东港"}, "岸边城镇要与指针处地形区分");
+assert.equal(hoverCity(water).find(row => row.label === "地貌").value, "海洋");
+assert.deepEqual(hoverCity({...water, object: {kind: "lake", id: 3, name: "明湖"}})[0],
+  {label: "对象", value: "湖泊 明湖"}, "湖面拾取不得被经过的路线提示覆盖");
 const diplomacyRows = buildHoverRowEntries(pick, {}, {colorMode: "diplomacy", map, viewOptions: {diplomacySubjectId: 6}});
 assert.equal(diplomacyRows.find(row => row.label === "外交关系")?.value, "友好");
 

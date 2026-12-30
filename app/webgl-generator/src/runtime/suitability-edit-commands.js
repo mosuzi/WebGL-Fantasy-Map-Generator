@@ -11,7 +11,6 @@ import {
 } from "../generator/suitability.js";
 import {BRUSH_RADIUS_ID, normalizeBrushRadius} from "./brush-radius-contract.js";
 import {queryBrushCellsInRadius} from "./height-cell-spatial-index.js";
-import {captureClimatePopulation, restoreClimatePopulation} from "./climate-population-preservation.js";
 import {systemAffected} from "./edit-command-effects.js";
 
 export const SUITABILITY_EDIT_MODE = Object.freeze({SET: "set", RESET: "reset"});
@@ -195,9 +194,8 @@ export function createApplySuitabilityCommand(changes, {label = "数值适居度
 
 export function refreshSuitabilityDerived(map, {markStale = true, preservePopulation = false} = {}) {
   invalidateSuitabilityStats(map);
-  const populationSnapshot = preservePopulation ? captureClimatePopulation(map) : null;
-  const suitability = applySuitabilityOverrides(map.pack);
-  if (populationSnapshot) restoreClimatePopulation(map, populationSnapshot);
+  // 载入旧档时直接保留城外人口列，避免重算后再整列覆盖玩家的手动调整。
+  const suitability = applySuitabilityOverrides(map.pack, {preservePopulation});
   mirrorSuitabilityPopulationToGrid(map.grid, map.pack);
   const packSuitability = map.pack.cells.s || [];
   const packPopulation = map.pack.cells.pop || [];

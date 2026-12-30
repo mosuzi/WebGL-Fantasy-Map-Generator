@@ -127,6 +127,12 @@ assert.equal(session.mapPicked({kind: "province", id: 1}), false);
 assert.equal(session.mapPicked({kind: "state", id: 2}), true);
 assert.deepEqual(session.snapshot().selectedIds, [1, 3]);
 assert.deepEqual(highlights.at(-1), ["state:1", "state:3"]);
+assert.equal(session.toggleMapSelection("state-panel", "state"), false);
+assert.deepEqual(mapTransitions.at(-1), {type: "stop", reason: "selection-pause"});
+assert.deepEqual(session.snapshot().selectedIds, [1, 3]);
+assert.equal(session.mapPicked({kind: "state", id: 2}), false);
+assert.equal(session.toggleMapSelection("state-panel", "state"), true);
+assert.equal(session.snapshot().mapSelectionActive, true);
 
 assert.equal(session.setMany([], true).executed, false);
 const filteredRows = [{kind: "state", id: 2}, {kind: "state", id: 3}];

@@ -11,7 +11,7 @@ import {reexpandPackPoliticsPreservingIdentity, refreshMergedTerritories} from "
 import {applyProvincialCapitalPlan, fillMergedProvinceVacancies, inspectProvincialCapitalReassessment} from "./provincial-capitals.js";
 import {createRandom} from "./random.js";
 import {buildRivers, renameHydronymsByCulture} from "./rivers.js";
-import {finalizeSettlements, refreshProvincialCapitalRoutePriorities, regenerateSettlementsWithinPolitics} from "./settlements.js";
+import {finalizeSettlements, refreshProvincialCapitalRoutePriorities, regenerateSettlementsWithinPolitics, reserveMergedCitySlots, syncPoliticalSettlementStats} from "./settlements.js";
 import {reexpandSocietyCultures, reexpandSocietyReligions} from "./society.js";
 import {resolveWarzoneStatePair} from "./war-consistency.js";
 import {buildZones} from "./zones.js";
@@ -176,6 +176,9 @@ export async function rebuildOceanCurrentWorldStage(map, system, {seed, signal, 
         reassessProvincialCapitals: true,
         repairInconsistentProvincialCapitals: true
       });
+      // 补选省会也可能占用锁城的格或编号。经济选址前让出这些槽，避免市场绑定到稍后会被替换的城镇。
+      const slots = worldMerge?.settlementSlots?.();
+      if (slots?.entries.length) reserveMergedCitySlots(map, slots.entries);
       result = politics.metadata;
       break;
     }
@@ -358,22 +361,59 @@ function finalizeWorldProvincialCapitals(map, suitability) {
   refreshProvincialCapitalRoutePriorities(settlements.cities, settlements.routes, pack);
 }
 
+// 按国家重建产生的新省可能只覆盖了锁省原有领土。只收回这些临时槽，不动旧空省或范围外格子。
+function reconcileScopedProvinceCenters({pack, grid, politics}, stateId, protectedIds) {
+  const {cells} = pack;
+  const first = new Map();
+  for (const cell of cells.i) {
+    if (cells.h[cell] >= 20 && cells.state[cell] === stateId && !first.has(cells.province[cell])) {
+      first.set(cells.province[cell], cell);
+    }
+  }
+  const displaced = new Set();
+  for (const p of pack.provinces) {
+    if (!p?.i || p.state !== stateId || protectedIds.has(p.i) || cells.province[p.center] === p.i) continue;
+    const center = first.get(p.i);
+    if (center === undefined) {
+      displaced.add(p.i);
+      pack.provinces[p.i] = politics.provinces[p.i] = null;
+    } else {
+      p.center = center;
+      p.gridCenter = cells.g[center];
+    }
+  }
+  if (displaced.size) {
+    const owners = grid.cells.province;
+    for (let i = 0; i < owners.length; i++) if (displaced.has(owners[i])) owners[i] = 0;
+  }
+}
+
 // 隐藏锁时各阶段的计数只覆盖新生成结果。提交摘要和城镇归属以并回后的地图为准。
-export function refreshMergedWorld(map, preserved) {
+export function refreshMergedWorld(map, preserved, {administrationOnly = false, replaced = false, scope = null} = {}) {
   if (!preserved.selectedKinds.some(kind => preserved.ids(kind).length)) return;
+  if (administrationOnly && !preserved.lockedStates.length && !preserved.lockedProvinces.length && !preserved.lockedCities.length) return;
   const {pack, settlements, politics} = map;
   const active = rows => (rows || []).filter(row => row && !row.removed);
   const cities = active(settlements.cities);
   const lockedCities = new Set(preserved.lockedCities.map(city => Number(city.id)));
-  const lockedMarkets = new Set(preserved.lockedMarkets.map(market => Number(market.i ?? market.id)));
+  const lockedMarkets = new Set(administrationOnly ? [] : preserved.lockedMarkets.map(market => Number(market.i ?? market.id)));
   const centers = lockedMarkets.size ? uniqueMarketCenters(pack.markets) : null;
   const lockedStates = new Set(preserved.lockedStates.map(state => Number(state.i ?? state.id)));
   const lockedProvinces = new Set(preserved.lockedProvinces.map(province => Number(province.i ?? province.id)));
+  if (scope) {
+    // 这里仅处理按国家重建省份。范围外的统计、邻接和旧档缺省字段不参与回填。
+    for (const state of pack.states) if (state && state.i !== scope.id) lockedStates.add(state.i);
+    for (const p of pack.provinces) if (p && (p.state !== scope.id || p.removed)) lockedProvinces.add(p.i);
+    for (const city of cities) if (city.state !== scope.id) lockedCities.add(city.id);
+    reconcileScopedProvinceCenters(map, scope.id, lockedProvinces);
+  }
   // 并回领土或锁城后，临时首府可能已经归属另一行政区。仅清掉失效的未锁指针。
   for (const state of active(pack.states)) {
     if (state.capital && !lockedStates.has(state.i) && pack.cells.state[pack.burgs[state.capital]?.cell] !== state.i) {
-      state.capital = 0;
-      state.capitalName = "";
+      const burg = replaced && pack.cells.state[state.center] === state.i && pack.burgs[pack.cells.burg[state.center]];
+      const city = burg && !burg.removed && !lockedCities.has(burg.cityId) && settlements.cities[burg.cityId];
+      state.capital = city && city.burgId === burg.i && city.packCell === state.center ? burg.i : 0;
+      state.capitalName = state.capital ? city.name : "";
     }
   }
   for (const province of active(pack.provinces)) {
@@ -390,7 +430,7 @@ export function refreshMergedWorld(map, preserved) {
     // 与正常分配顺序一致：中心城镇优先归属本市场，所在格可以属于另一市场。
     const center = centers?.get(burg.i);
     const market = center && cityForBurg(pack, settlements.cities, burg.i, center.cell) === city
-      ? Number(center.i ?? center.id) : pack.cells.market[city.packCell];
+      ? Number(center.i ?? center.id) : pack.cells.market?.[city.packCell];
     if (lockedMarkets.has(market)) {
       burg.market = market;
       if (Object.hasOwn(city, "market")) city.market = market;
@@ -404,17 +444,20 @@ export function refreshMergedWorld(map, preserved) {
   }
   const administrativeMerge = lockedStates.size || lockedProvinces.size || lockedCities.size;
   if (administrativeMerge) {
-    refreshMergedTerritories(pack, lockedStates, lockedProvinces);
+    refreshMergedTerritories(pack, lockedStates, lockedProvinces, {replaced});
+    if (administrationOnly) syncPoliticalSettlementStats(pack, politics, cities, {
+      lockedStates: preserved.lockedStates, lockedProvinces: preserved.lockedProvinces, lockedCities: preserved.lockedCities, settlementScope: scope
+    });
     fillMergedProvinceVacancies(map, lockedProvinces, lockedCities);
     refreshProvincialCapitalRoutePriorities(cities, settlements.routes, pack, {lockedRoutes: preserved.lockedRoutes});
     const names = rows => active(rows).filter(row => row.i > 0).map(row => row.fullName || row.name);
     politics.metadata.stateNames = names(politics.states);
     politics.metadata.provinceNames = names(politics.provinces);
   }
-  if (administrativeMerge || lockedMarkets.size || preserved.lockedDeals.length) {
-    refreshMergedPoliticalEconomy(map, lockedStates, lockedProvinces);
+  if (!administrationOnly) {
+    if (administrativeMerge || lockedMarkets.size || preserved.lockedDeals.length) refreshMergedPoliticalEconomy(map, lockedStates, lockedProvinces);
+    syncSocietyCollections(map);
   }
-  syncSocietyCollections(map);
   politics.metadata.states = activeCount(politics.states);
   politics.metadata.provinces = activeCount(politics.provinces);
   Object.assign(settlements.metadata, {
@@ -424,6 +467,7 @@ export function refreshMergedWorld(map, preserved) {
     packBurgs: activeCount(pack.burgs),
     routes: active(settlements.routes).length
   });
+  if (administrationOnly) return;
   const currents = active(map.oceanCurrents.currents);
   const segments = currents.reduce((sum, current) => sum + (current.path?.segments?.length || 0), 0);
   Object.assign(map.oceanCurrents.metadata, {

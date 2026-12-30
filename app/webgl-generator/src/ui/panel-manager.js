@@ -226,6 +226,34 @@ export class PanelManager {
     }
   }
 
+  findOpenCanvasPoint(rect, point, margin) {
+    // 起拖环需要整圈可见。只在进入工具时读取浮窗，不在拖动中反复测量。
+    const blockers = Array.from(this.host.querySelectorAll(
+      ".floating-panel:not(.hidden), .map-toolbar, .map-keys > :not([hidden]), .map-badge"
+    ), element => element.getBoundingClientRect()).filter(box => box.width && box.height);
+    const clearance = (x, y) => {
+      let space = Math.min(x, y, rect.width - x, rect.height - y);
+      for (const box of blockers) {
+        const dx = rect.left + x;
+        const dy = rect.top + y;
+        space = Math.min(space, Math.max(box.left - dx, dx - box.right, box.top - dy, dy - box.bottom));
+      }
+      return space;
+    };
+    if (clearance(point.x, point.y) >= margin) return point;
+    let best = null;
+    let radius = margin;
+    for (let y = margin; y <= rect.height - margin; y += margin) {
+      for (let x = margin; x <= rect.width - margin; x += margin) {
+        const available = clearance(x, y);
+        if (available < radius || best && available === radius) continue;
+        best = {x, y};
+        radius = available;
+      }
+    }
+    return best;
+  }
+
   setCollapsed(id, collapsed) {
     const record = this.panels.get(id);
     if (!record || record.collapsed === collapsed || record.panel.classList.contains("hidden")) return;
@@ -263,6 +291,7 @@ export class PanelManager {
     left = Number.parseFloat(panel.style.left),
     top = Number.parseFloat(panel.style.top),
     reachableOnly = false,
+    avoidToolbar = !reachableOnly,
     safeTop = null
   } = {}) {
     const hostRect = this.host.getBoundingClientRect();
@@ -294,6 +323,13 @@ export class PanelManager {
         left: clamp(finiteCoordinate(left, 0), PANEL_MARGIN, Math.max(PANEL_MARGIN, hostWidth - width - PANEL_MARGIN)),
         top: clamp(finiteCoordinate(top, 0), effectiveSafeTop, Math.max(effectiveSafeTop, hostHeight - height - PANEL_MARGIN))
     };
+    if (avoidToolbar && position.top < PANEL_FIRST_OPEN_TOP) {
+      const toolbar = this.documentRef.querySelector?.(".map-toolbar")?.getBoundingClientRect();
+      const x = hostRect.left + position.left;
+      if (toolbar && x < toolbar.right && x + width > toolbar.left) {
+        position.top = Math.max(position.top, Math.min(maxSafeTop, toolbar.bottom - hostRect.top + PANEL_MARGIN));
+      }
+    }
     writePanelRuntimePosition(panel, position);
     writePanelAvailableHeight(panel, panelAvailableHeight(hostHeight, position.top));
     return position;
@@ -304,6 +340,7 @@ export class PanelManager {
       left: record.preferredLeft,
       top: record.preferredTop,
       reachableOnly: record.positionMode === PANEL_POSITION_MANUAL,
+      avoidToolbar: false,
       safeTop
     });
   }
@@ -397,7 +434,7 @@ export class PanelManager {
     }
     const contentHeight = record.collapsed ? 0 : PANEL_MIN_BODY_HEIGHT;
     const maxTop = hostRect.height - headerHeight - contentHeight - 2 * PANEL_MARGIN;
-    this.constrain(record.panel, {left, top: Math.min(top, maxTop), reachableOnly: true, safeTop});
+    this.constrain(record.panel, {left, top: Math.min(top, maxTop), reachableOnly: true, avoidToolbar: true, safeTop});
   }
 
   requestReflow() {
@@ -464,7 +501,7 @@ export class PanelManager {
       return;
     }
     const {panel} = record;
-    this.constrain(panel);
+    this.constrain(panel, {avoidToolbar: false});
     const toolbar = this.documentRef.querySelector(".map-toolbar");
     if (!toolbar || !rectanglesOverlap(panel.getBoundingClientRect(), toolbar.getBoundingClientRect())) return;
     const hostWidth = this.host.clientWidth || this.host.getBoundingClientRect().width;

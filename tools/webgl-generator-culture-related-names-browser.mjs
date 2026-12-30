@@ -96,6 +96,7 @@ async function run() {
   const before = await page.evaluate(snapshot);
   const one = await applyAndMeasure(page, dialog);
   const afterOne = await page.evaluate(snapshot);
+  assert.deepEqual(afterOne.gridFeatures, before.gridFeatures, "重命名城市不得修改 Grid 地物");
   assert.equal(afterOne.history, before.history + 1);
   const cityChanges = namesChanged(before, afterOne);
   assert.ok(cityChanges.length > 0);
@@ -118,6 +119,7 @@ async function run() {
   await page.getByRole("option", {name: "全部名称类型", exact: true}).click();
   const all = await applyAndMeasure(page, dialog);
   const afterAll = await page.evaluate(snapshot);
+  assert.deepEqual(afterAll.gridFeatures, before.gridFeatures, "Pack 湖泊编号不得用于重写同编号的 Grid 地物");
   assert.equal(afterAll.history, afterOne.history + 1);
   const allChanges = namesChanged(afterOne, afterAll);
   assert.ok(allChanges.some(key => key.startsWith("city:") && afterAll.names[key].culture !== culture.id));
@@ -216,7 +218,8 @@ function snapshot() {
       names[`${kind}:${id}`] = {name: item.name, culture: Number(culture) || 0};
     }
   }
-  return {history: app.editHistory.getStats().undo, names};
+  const gridFeatures = map.features.features.map(feature => feature && [feature.i, feature.type, feature.name, feature.removed]);
+  return {history: app.editHistory.getStats().undo, names, gridFeatures};
 }
 
 function instrument() {

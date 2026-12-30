@@ -88,9 +88,12 @@ try {
       const after = captureState(app);
       const publishedProfile = JSON.parse(document.documentElement.dataset.regenerationPerformanceProfile || "null");
       const longTasks = await window.__task347DrainLongTasks();
-      const undo = api.history.undo();
+      const undo = await api.history.undo();
       const restored = captureState(app);
-      return {runIndex, response, wallMs, before, after, publishedProfile, longTasks, undo, restored};
+      const redo = await api.history.redo();
+      const replayed = captureState(app);
+      const undoAgain = await api.history.undo();
+      return {runIndex, response, wallMs, before, after, publishedProfile, longTasks, undo, restored, redo, replayed, undoAgain};
 
       function captureState(runtime) {
         const cities = (runtime.map.pack?.burgs || []).filter(city => city && !city.removed);
@@ -129,6 +132,9 @@ try {
     assert.notEqual(sample.after.fingerprint, sample.before.fingerprint, "城镇完全重生成没有改变身份指纹");
     assert.equal(sample.undo?.ok, true, sample.undo?.error?.message || "撤销失败");
     assert.deepEqual(compactState(sample.restored), compactState(sample.before), "撤销没有恢复原始城镇 / 港口 / 道路 / 指纹");
+    assert.equal(sample.redo?.ok, true, sample.redo?.error?.message || "重做失败");
+    assert.deepEqual(compactState(sample.replayed), compactState(sample.after), "重做没有重现城镇 / 港口 / 道路 / 指纹");
+    assert.equal(sample.undoAgain?.ok, true, "再次撤销失败");
     samples.push({...sample, response: summarizeResponse(result), ledger});
   }
 

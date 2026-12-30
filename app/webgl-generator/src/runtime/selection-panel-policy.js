@@ -28,8 +28,10 @@ export const SELECTION_PANEL_BINDINGS = Object.freeze({
   [OBJECT_KIND.ECONOMY_MARKET]: binding("economy-panel")
 });
 
-export function decideSelectionPanelRoute({binding: panelBinding, sourcePanelId = null, panelOpen = false} = {}) {
+export function decideSelectionPanelRoute({binding: panelBinding, sourcePanelId = null, panelOpen = false, replayed = false} = {}) {
   if (!panelBinding) return SELECTION_PANEL_ROUTE.OBJECT_DETAILS;
+  // 提交时刷新过列表，先前点击的行可能已被原选中项覆盖。
+  if (replayed && panelOpen) return SELECTION_PANEL_ROUTE.UPDATE_OPEN_PANEL;
   if (sourcePanelId && panelBinding.sourcePanelIds.includes(sourcePanelId)) return SELECTION_PANEL_ROUTE.SOURCE_PANEL;
   return panelOpen ? SELECTION_PANEL_ROUTE.UPDATE_OPEN_PANEL : SELECTION_PANEL_ROUTE.OBJECT_DETAILS;
 }

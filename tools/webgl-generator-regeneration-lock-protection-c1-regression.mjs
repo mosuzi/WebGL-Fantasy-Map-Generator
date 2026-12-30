@@ -89,13 +89,31 @@ function verifyOceanCurrentProtection(map) {
 
   const allLockedMap = structuredClone(map);
   allLockedMap.regenerationLocks = store(allLockedMap.oceanCurrents.currents.map(current => ({kind: "ocean-current", id: current.id})));
-  const command = createRegenerateOceanCurrentsCommand(allLockedMap, {seed: "regeneration-lock-c1:currents-noop"});
+  const allCapture = captureLockedRegenerationObjects(allLockedMap, "ocean-current");
+  const command = createRegenerateOceanCurrentsCommand(allLockedMap, {seed: allLockedMap.oceanCurrents.seed});
   const checksum = stable(allLockedMap);
   const historyBefore = history.getStats().undo;
-  assert.equal(command.isNoop({map: allLockedMap}), true, "洋流全锁没有成为 no-op");
+  assert.equal(command.isNoop({map: allLockedMap}), true, "相同种子和完整内容重算应为 no-op");
   assert.equal(stable(allLockedMap), checksum, "洋流全锁预检改写了地图");
-  assert.equal(history.getStats().undo, historyBefore, "洋流全锁推进了历史");
-  return {lockedId: locked.id, changed: true, allLockedNoop: true};
+  assert.equal(history.getStats().undo, historyBefore, "洋流全锁预检推进了历史");
+
+  // 第 365 项取消全锁短路。异种子仍重建模型，生成结束后才放回所有显式锁。
+  const seed = "regeneration-lock-c1:currents-noop";
+  const reseed = createRegenerateOceanCurrentsCommand(allLockedMap, {seed});
+  assert.equal(reseed.isNoop({map: allLockedMap}), false);
+  assert.equal(stable(allLockedMap), checksum);
+  history.execute(reseed, {map: allLockedMap});
+  assert.equal(history.getStats().undo, historyBefore + 1);
+  assert.equal(allLockedMap.oceanCurrents.seed, seed);
+  assertLockedRegenerationSnapshots(allLockedMap, allCapture);
+  const changed = stable(allLockedMap);
+  assert.notEqual(changed, checksum);
+  history.undo({map: allLockedMap});
+  assert.equal(stable(allLockedMap), checksum);
+  history.redo({map: allLockedMap});
+  assert.equal(stable(allLockedMap), changed);
+  assert.equal(createRegenerateOceanCurrentsCommand(allLockedMap, {seed}).isNoop(), true);
+  return {lockedId: locked.id, changed: true, sameSeedNoop: true, allLockedReseed: true};
 }
 
 function verifyC1GenerationConstraintBypass(map) {

@@ -79,6 +79,7 @@ try {
     exports[name] = await exportPng(page, join(artifactRoot, `png-crop-${name}.png`), options);
   }
 
+  const projected = await checkProjectedCrop(page);
   const rejection = await page.evaluate(async () => window.webglGeneratorApi.data.exportPNG({
     download: false,
     includeDataUrl: false,
@@ -124,7 +125,7 @@ try {
     glError: final.glError,
     loadingVisible: final.loading?.visible === true
   };
-  evidence.setResult({before, exports, rejection, final, performanceSignals, applicationErrors, pageErrors}, compact);
+  evidence.setResult({before, exports, rejection, projected, final, performanceSignals, applicationErrors, pageErrors}, compact);
   assert.deepEqual([exports.pixel.file.width, exports.pixel.file.height], [640, 360]);
   assert.equal(compact.worldRectExact, true);
   assert.equal(compact.labelsDiffer, true);
@@ -139,6 +140,12 @@ try {
   assert.deepEqual(final.health?.events || [], []);
   assert.equal(final.loading?.visible, false);
   assert.equal(final.glError, 0);
+  const errorOffset = consoleErrors.length;
+  await checkFailedDraw(page);
+  const failureMessages = consoleErrors.slice(errorOffset).filter(text => !/\[FMG health\] (operation-stall|main-thread-long-task|render-frame-gap|input-handler-stall)/u.test(text));
+  assert.equal(failureMessages.length, 1, JSON.stringify(failureMessages));
+  assert.match(failureMessages[0], /^\[FMG health\] operation-failed /u);
+  assert.deepEqual(pageErrors, []);
   evidence.succeed();
   console.log(JSON.stringify({ok: true, ...compact, performanceSignals}, null, 2));
 } catch (error) {
@@ -169,6 +176,106 @@ try {
 
 if (primaryError) throw primaryError;
 if (!evidence.artifact.ok) throw Object.assign(new Error(evidence.artifact.failure?.message || "PNG crop teardown failed"), {code: evidence.artifact.failure?.code || "png_crop_teardown_failed"});
+
+async function checkProjectedCrop(page) {
+  const report = await page.evaluate(async () => {
+    const api = window.webglGeneratorApi, renderer = window.__webglGeneratorApp.renderer;
+    const original = {camera: {...renderer.camera}, width: renderer.canvas.width, height: renderer.canvas.height};
+    const {graphWidth, graphHeight} = renderer.map.metadata;
+    const bar = document.getElementById("map-scale-bar");
+    const caption = () => bar.querySelector(".map-scale-label").textContent;
+    const before = caption(), routeBuffer = renderer.routeBuffer, riverBuffer = renderer.riverBuffer;
+    const rect = {x: 260, y: 100, width: 800, height: 540};
+    const snapshots = [];
+    let frames = 0, wrongFrames = 0;
+    const sample = () => {
+      frames++;
+      if (original.width !== renderer.canvas.width || original.height !== renderer.canvas.height ||
+        JSON.stringify(original.camera) !== JSON.stringify(renderer.camera) || caption() !== before) wrongFrames++;
+      frame = requestAnimationFrame(sample);
+    };
+    let frame = requestAnimationFrame(sample);
+    let w, h, projected, projectedWidth, previousWidth;
+    const draw = renderer.draw;
+    try {
+      previousWidth = bar.querySelector(".map-scale-line").getBoundingClientRect().width;
+      renderer.draw = function(options) {
+        if (this.camera.scale !== original.camera.scale) {
+          projected = caption();
+          projectedWidth = bar.querySelector(".map-scale-line").getBoundingClientRect().width;
+        }
+        return draw.call(this, options);
+      };
+      for (const measurements of [true, false]) {
+        const result = await api.data.exportPNG({download: false, includeDataUrl: true, pixelScale: 1,
+          crop: {mode: "world", rect}, overlays: {labels: false, cityIcons: false, markers: false, military: false, measurements, legend: false, scaleBar: true}});
+        if (!result.ok) throw Error(result.error.message);
+        const image = await createImageBitmap(await (await fetch(result.data.dataUrl)).blob());
+        w = image.width;
+        h = image.height;
+        const ctx = new OffscreenCanvas(w, h).getContext("2d");
+        ctx.drawImage(image, 0, 0);
+        image.close();
+        snapshots.push(ctx.getImageData(0, 0, w, h).data);
+      }
+      const options = {download: false, includeDataUrl: true, outputWidth: 1800, crop: {mode: "world", rect}};
+      const resized = await api.data.exportPNG(options);
+      if (!resized.ok) throw Error(resized.error.message);
+      const png = await createImageBitmap(await (await fetch(resized.data.dataUrl)).blob());
+      if (png.width !== 1800 || png.height !== 1215) throw Error("自定分辨率没有按裁剪范围输出");
+      png.close();
+      await new Promise(done => requestAnimationFrame(done));
+    } finally {
+      renderer.draw = draw;
+      cancelAnimationFrame(frame);
+    }
+    let left = w, top = h, right = 0, bottom = 0;
+    const [withLine, withoutLine] = snapshots;
+    for (let i = 0; i < withLine.length; i += 4) {
+      if (withLine[i] === withoutLine[i] && withLine[i + 1] === withoutLine[i + 1] && withLine[i + 2] === withoutLine[i + 2]) continue;
+      const x = (i / 4) % w, y = Math.floor(i / 4 / w);
+      left = Math.min(left, x); right = Math.max(right, x);
+      top = Math.min(top, y); bottom = Math.max(bottom, y);
+    }
+    const expected = [(360 - rect.x) * w / rect.width, (960 - rect.x) * w / rect.width,
+      (240 - rect.y) * h / rect.height, (480 - rect.y) * h / rect.height];
+    return {bounds: [left, right, top, bottom], expected, frames, wrongFrames, before, after: caption(), projected,
+      previousWidth, projectedWidth, zoom: Math.min(graphWidth / rect.width, graphHeight / rect.height),
+      buffersRestored: renderer.routeBuffer === routeBuffer && renderer.riverBuffer === riverBuffer};
+  });
+  assert.ok(report.frames > 0 && report.wrongFrames === 0, JSON.stringify(report));
+  assert.ok(report.buffersRestored && report.before === report.after);
+  assert.ok(report.bounds.every((n, i) => Math.abs(n - report.expected[i]) <= 3), JSON.stringify(report));
+  const ratio = parseFloat(report.projected) / parseFloat(report.before);
+  assert.ok(Math.abs(ratio * report.zoom * report.previousWidth - report.projectedWidth) < 2, JSON.stringify(report));
+  return report;
+}
+
+async function checkFailedDraw(page) {
+  const report = await page.evaluate(async () => {
+    const api = window.webglGeneratorApi, renderer = window.__webglGeneratorApp.renderer;
+    const {draw, canvas, canvasSize} = renderer;
+    const state = () => JSON.stringify([canvas.width, canvas.height, renderer.camera, api.info.mapSummary().data, api.history.get().data, api.layers.get().data]);
+    const before = state();
+    let injected = 0;
+    renderer.draw = function(settings) {
+      if (settings?.lineLayers && canvas.width !== canvasSize.width) {
+        injected++;
+        throw Error("导出绘制故障");
+      }
+      return draw.call(this, settings);
+    };
+    try {
+      const result = await api.data.exportPNG({download: false, outputWidth: 1800,
+        crop: {mode: "world", rect: {x: 260, y: 100, width: 800, height: 540}}});
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      return {injected, ok: result.ok, error: result.error?.message, unchanged: before === state() && renderer.canvasSize === canvasSize, gl: renderer.gl.getError()};
+    } finally {
+      renderer.draw = draw;
+    }
+  });
+  assert.deepEqual(report, {injected: 1, ok: false, error: "导出绘制故障", unchanged: true, gl: 0});
+}
 
 async function exportPng(page, path, options) {
   const [download, result] = await Promise.all([

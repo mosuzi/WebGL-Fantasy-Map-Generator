@@ -34,6 +34,7 @@ import {PlaceholderMapRenderer} from "../renderer/placeholder-renderer.js";
 import {prepareRendererWorkerInstall} from "../renderer/prepared-render-installer.js";
 import {assertMatchingPreparedDisplayIntents} from "../renderer/prepared-display-intent.js";
 import {assertRenderPreparationBinding, RENDER_PREPARATION_LAYERS, renderPreparationLayersForRegeneration, renderPreparationPickingComponentsForRegeneration, retargetPreparedPointLayer} from "../renderer/render-preparation.js";
+import {packShoreVisualPaths} from "../renderer/render-cache-dto.js";
 import {createRenderRequestSourceBinding, createRenderResourceBinding, sameRenderResourceBinding} from "../renderer/render-resource-binding.js";
 import {
   createUserVisualThemeDocument,
@@ -106,8 +107,8 @@ import {prepareMapFileIoWorkerPayload} from "./map-file-io-worker-client.js";
 import {MAP_FILE_IO_WORKER_OPERATIONS, MAP_FILE_IO_WORKER_TASK_TYPE} from "./map-file-io-worker-task.js";
 import {generatedHandoffDigest, materializeMapAdoptionHandoff} from "./map-adoption-handoff.js";
 import {gunzipWebfmgV3Bytes, isWebfmgV3Bytes} from "./webfmg-v3-container.js";
-import {applyMainThreadMapProjectionAsync} from "./main-thread-map-projection.js";
-import {normalizeMapForRuntimeAdoption} from "./map-runtime-adoption.js";
+import {applyMainThreadMapProjectionAsync, isEditableMap} from "./main-thread-map-projection.js";
+import {normalizeMapForRuntimeAdoption, prepareLargeMapForRuntimeAdoption} from "./map-runtime-adoption.js";
 import {
   validateWholeMapAdoptionDocument,
   validateGeneratedHandoff,
@@ -541,7 +542,7 @@ export const CANVAS_TOOL_MODE_FEEDBACK = Object.freeze({
   [CANVAS_TOOL_MODE.PROVINCE_DELETE]: canvasToolModeFeedback("删除省份", "单击要删除的省份。", "one-shot", "crosshair"),
   [CANVAS_TOOL_MODE.CITY_ADD]: canvasToolModeFeedback("新增城镇", "单击合法陆地以创建城镇。", "one-shot", "crosshair"),
   [CANVAS_TOOL_MODE.CITY_DELETE]: canvasToolModeFeedback("删除城镇", "单击要删除的城镇。", "one-shot", "crosshair"),
-  [CANVAS_TOOL_MODE.CITY_MOVE]: canvasToolModeFeedback("移动城镇", "可反复拖动所选城镇；点击别处或手动退出结束。", "move", "grab"),
+  [CANVAS_TOOL_MODE.CITY_MOVE]: canvasToolModeFeedback("移动城镇", "拖动橙色圆环，点击别处退出。", "move", "grab"),
   [CANVAS_TOOL_MODE.CULTURE_ASSIGN]: canvasToolModeFeedback("文化归属笔刷", "在地图上拖动以调整文化归属。", "brush", "none"),
   [CANVAS_TOOL_MODE.RELIGION_ASSIGN]: canvasToolModeFeedback("宗教归属笔刷", "在地图上拖动以调整宗教归属。", "brush", "none"),
   [CANVAS_TOOL_MODE.CULTURE_CENTER]: canvasToolModeFeedback("拾取文化中心", "单击要设为文化中心的位置。", "pick", "cell"),
@@ -555,7 +556,7 @@ export const CANVAS_TOOL_MODE_FEEDBACK = Object.freeze({
   [CANVAS_TOOL_MODE.ROUTE_DRAW]: canvasToolModeFeedback("绘制路线", "依次单击路线起点和终点，成功创建后退出。", "one-shot", "crosshair"),
   [CANVAS_TOOL_MODE.ROUTE_EDIT_WAYPOINT]: canvasToolModeFeedback("拾取路线途经点", "单击新的途经位置。", "pick", "cell"),
   [CANVAS_TOOL_MODE.RIVER_ADD]: canvasToolModeFeedback("新增河流", "单击合法河源位置。", "one-shot", "crosshair"),
-  [CANVAS_TOOL_MODE.RIVER_EDIT_WAYPOINT]: canvasToolModeFeedback("调整河道曲线", "单击任意位置新增；拖动已有点调整，双击已有点删除。", "pick", "world-point"),
+  [CANVAS_TOOL_MODE.RIVER_EDIT_WAYPOINT]: canvasToolModeFeedback("调整河道曲线", "单击加点，拖动调整，双击删除。", "pick", "crosshair"),
   [CANVAS_TOOL_MODE.LAKE_EXCAVATE]: canvasToolModeFeedback("开挖湖泊", "单击开挖中心位置。", "one-shot", "crosshair"),
   [CANVAS_TOOL_MODE.FEATURE_PATCH_SELECT]: canvasToolModeFeedback("拾取水陆修正区域", "单击局部水陆修正的中心。", "pick", "cell"),
   [CANVAS_TOOL_MODE.FEATURE_TOPOLOGY_SELECT]: canvasToolModeFeedback("选择海岸编辑区域", "逐次单击地图区域以组成持续选区。", "persistent", "cell"),
@@ -691,6 +692,7 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
       dragController: null,
       movePreview: null,
       movePending: false,
+      moveCommit: null,
       movePerformanceSamples: [],
       lastCommitPerformance: null,
       lastMoveError: null,
@@ -770,7 +772,7 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
   });
   mapPublication.subscribe(["route-mesh", "river-mesh", "city-relocation", "object-index", "regeneration", "regeneration-locks"], event => {
     if (event.replaced) return;
-    if (event.changes.some(({domain, effects}) => effects?.derived?.includes("river-picking") ||
+    if (event.changes.some(({domain, effects}) => (effects?.derived?.includes("river-picking") && !effects.derived.includes("route-mesh")) ||
       (domain === OBJECT_KIND.RIVER && effects?.derived?.includes("river-mesh") && effects.derived.includes("object-index")) ||
       (domain === "regeneration-locks" && effects?.affected?.some(({kind}) => kind === OBJECT_KIND.RIVER)))) {
       state.renderer?.refreshRouteRiverPaths();
@@ -812,7 +814,13 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
     state.provinceBrushDiagnosticsPending = false;
     updateRuntimePanel(documentRef, state);
   });
+  const mapHistoryActions = {
+    getHistory: () => state.editHistory.getStats(),
+    onUndo: () => executeHistoryCommand(state, documentRef, "undo"),
+    onRedo: () => executeHistoryCommand(state, documentRef, "redo")
+  };
   state.panels.climate = createClimatePanel(documentRef, panelManager, {
+    historyActions: mapHistoryActions,
     onInspectDownstreamRebuild: options => runtimeActions.climate.inspectDownstreamRebuild(options),
     onApplyDownstreamRebuild: options => runtimeActions.climate.applyDownstreamRebuild(options)
   });
@@ -839,6 +847,7 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
   });
   state.panels.emblem = createEmblemPanel(documentRef, panelManager);
   state.panels.feature = createFeaturePanel(documentRef, panelManager, {
+    historyActions: mapHistoryActions,
     onSelect: row => {
       const object = resolveObject(state.map, {kind: OBJECT_KIND.FEATURE, id: row?.id});
       if (object) selectFromPanel("feature-panel", object);
@@ -878,13 +887,14 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
   let measurementPanel = null;
   let suppressNextRiverPanelOpen = false;
   const selectFromPanel = (panelId, object) => {
+    if (queueSelectionDuringCommit(state, {object}, panelId)) return;
     selectionStore.setSelection({object}, {sourcePanelId: panelId});
   };
   const locateAndSelectObject = (panelId, object, {afterSelect = null, locate = null, sourcePanelId = panelId} = {}) => {
     const located = object ? (locate ? locate(object) : state.renderer.locateObject(object)) : false;
     if (located) {
       if (sourcePanelId) selectFromPanel(sourcePanelId, object);
-      else selectionStore.setSelection({object});
+      else if (!queueSelectionDuringCommit(state, {object})) selectionStore.setSelection({object});
       afterSelect?.(object);
     } else {
       const kindLabel = OBJECT_KIND_LABEL[object?.kind] || "对象";
@@ -1807,7 +1817,7 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
       culturePanel.setSelectedCultureId(object.id);
     },
     onClearSelection: () => {
-      if (state.selection?.object?.kind === OBJECT_KIND.CULTURE) state.selectionStore.clear();
+      if (state.selection?.object?.kind === OBJECT_KIND.CULTURE && !queueSelectionDuringCommit(state, null)) state.selectionStore.clear();
     },
     onLocate: object => {
       locateAndSelectObject("culture-panel", object, {
@@ -1997,6 +2007,7 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
   });
   state.panels.diplomacy = diplomacyPanel;
   economyPanel = createEconomyPanel(documentRef, panelManager, {
+    historyActions: mapHistoryActions,
     onBrushRadiusChange: radius => saveBrushRadius(BRUSH_RADIUS_ID.ECONOMY_MARKET, radius),
     onLocate: object => {
       locateAndSelectObject("economy-panel", object);
@@ -2774,6 +2785,7 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
     updateEditingInteractionLock(state, documentRef);
   }, selection => {
     if (state.canvasToolModes.isActive(CANVAS_TOOL_MODE.RIVER_EDIT_WAYPOINT)) return;
+    if (queueSelectionDuringCommit(state, selection)) return;
     selectionStore.setSelection(selection);
   }, {deferWebGlResources: true});
   await renderer.initializeWebGlResourcesForStartup();
@@ -2814,6 +2826,7 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
       documentRef,
       suppressNextRiverPanelOpen,
       sourcePanelId: metadata?.sourcePanelId || null,
+      replayed: metadata?.replayed,
       clearRiverSuppressor: () => {
         suppressNextRiverPanelOpen = false;
       }
@@ -3018,7 +3031,8 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
     },
     onClimateControls: () => applyClimateControls(state, documentRef, runtimeActions.climate.apply),
     onLayerVisible: (layer, visible) => invokeRuntimeDisplayActionFromUi(state, documentRef, () => runtimeActions.layers.setVisible(layer, visible)),
-    onLayerGroupVisible: (layers, visible) => invokeRuntimeDisplayActionFromUi(state, documentRef, () => runtimeActions.layers.setManyVisible(layers.map(layer => [layer, visible]))),
+    onLayerGroupVisible: (layers, visible, choice) => invokeRuntimeDisplayActionFromUi(state, documentRef, () =>
+      runtimeActions.layers.setManyVisible(layers.map(layer => [layer, choice?.[layer] ?? visible]))),
     onOpenGenerationPanel: () => {
       state.panels.generation.open();
     },
@@ -3431,21 +3445,23 @@ function restoreRuntimeDisplayControls(state, documentRef) {
   syncRuntimeBooleanControl(documentRef.getElementById("smooth-cell-borders"), smoothCellBorders);
   syncRuntimeBooleanControl(documentRef.getElementById("map-edge-fade"), mapEdgeFade);
   syncRuntimeControlValue(documentRef, "max-city-labels", maxCityLabels);
-  const layers = {};
   for (const control of documentRef.querySelectorAll("[data-layer]")) {
     const layer = control.dataset.layer;
     if (!Object.prototype.hasOwnProperty.call(rendererLayers, layer)) continue;
     syncRuntimeBooleanControl(control, rendererLayers[layer]);
-    layers[layer] = Boolean(rendererLayers[layer]);
   }
   updateControlPreferences(documentRef, {colorMode, visualTheme, showOceanHeight, smoothCellBorders, mapEdgeFade, stateBorderBlend, maxCityLabels,
-    layers: normalizeLayerVisibilityPreferences(layers)});
+    layers: normalizeLayerVisibilityPreferences(rendererLayers)});
   syncLayerGroupControls(documentRef, rendererLayers);
   updateRuntimePanel(documentRef, state);
 }
 
 function createRuntimeActions(state, documentRef, options = {}) {
   const operation = state.runtimeOperation;
+  // 界面提供可等待的操作上下文，控制台主入口与历史别名继续同步返回。
+  const exportMap = (options = {}, context = null) => context && options.download && options.includeText === false
+    ? downloadMapJsonViaWorker(state, documentRef, context)
+    : exportAllMapData(state, documentRef, options);
   state.notesDomain ||= createNotesDomainRuntime({
     getMap: () => state.map,
     getLegacyRevision: () => state.mapRevision.getCoreSnapshot(),
@@ -3797,8 +3813,8 @@ function createRuntimeActions(state, documentRef, options = {}) {
       replace: (request, options = {}) => executeNamebaseReplacementViaApi(state, documentRef, request, options)
     },
     data: {
-      exportAll: (options = {}) => exportAllMapData(state, documentRef, options),
-      exportMap: (options = {}) => exportAllMapData(state, documentRef, options),
+      exportAll: exportMap,
+      exportMap,
       exportGEO: (options = {}) => {
         const rangeOptions = resolveGeoJsonRangeOptions(state, options.range);
         normalizeGeoJsonExportRange(state.map, rangeOptions.range, {viewportBbox: rangeOptions.viewportBbox});
@@ -4463,7 +4479,7 @@ function setRuntimeLayerVisible(state, documentRef, layer, visible) {
 
 function setRuntimeLayersVisible(state, documentRef, entries) {
   const normalized = [];
-  const knownLayers = state.renderer?.getStats?.()?.layerVisibility || state.renderer?.layerVisibility || {};
+  const knownLayers = state.renderer?.layerVisibility || state.renderer?.getStats?.()?.layerVisibility || {};
   for (const entry of entries || []) {
     const [rawLayer, rawVisible] = Array.isArray(entry) ? entry : [entry?.layer, entry?.visible];
     const layer = String(rawLayer || "").trim();
@@ -4479,14 +4495,16 @@ function setRuntimeLayersVisible(state, documentRef, entries) {
   return measureHealthOperation(state, operation, detail, () => {
     const layerControls = [...documentRef.querySelectorAll("[data-layer]")];
     let updatesMeasurements = false;
+    if (normalized.length === 1) updateLayerPreference(documentRef, ...normalized[0]);
+    else updateControlPreferences(documentRef, {layers: normalizeLayerVisibilityPreferences(Object.fromEntries(normalized))});
     for (const [layer, visible] of normalized) {
-      updateLayerPreference(documentRef, layer, visible);
+      state.canvasToolRevealedLayers?.delete(layer);
       const controls = layer === "coastline" ? ["coastline", "lakeShore"] : [layer];
       for (const item of controls) syncRuntimeBooleanControl(layerControls.find(control => control.dataset.layer === item), visible);
       if (layer === "measurements") updatesMeasurements = true;
     }
     state.renderer?.setLayersVisible?.(normalized);
-    const rendererLayers = state.renderer?.getStats?.()?.layerVisibility || state.renderer?.layerVisibility || {};
+    const rendererLayers = state.renderer?.layerVisibility || state.renderer?.getStats?.()?.layerVisibility || {};
     const preferredLayers = normalizeLayerVisibilityPreferences(readControlPreferences(documentRef).layers || {});
     syncLayerGroupControls(documentRef, {...rendererLayers, ...preferredLayers});
     updateRuntimePanel(documentRef, state);
@@ -4695,9 +4713,13 @@ function setRuntimeMapEdgeFade(state, documentRef, enabled) {
   });
 }
 
-function setRuntimeStateBorderBlend(state, documentRef, patch = {}) {
+async function setRuntimeStateBorderBlend(state, documentRef, patch = {}) {
   const current = normalizeStateBorderBlendStyle(readControlPreferences(documentRef).stateBorderBlend);
   const next = normalizeStateBorderBlendStyle({...current, ...(patch || {})});
+  const renderer = state.renderer;
+  if (next.enabled && next.strength > 0 && renderer?.colorMode === "states"
+    && !renderer.workerRenderInstallSuspended && renderer.stateVisualPaths?.boundaries?.length
+    && renderer.stateBorderHazeCompositor?.prepare?.()) await yieldToBrowser(documentRef);
   return measureHealthOperation(state, "set-state-border-blend", {stateBorderBlend: next, timings: {}}, () => {
     updateControlPreferences(documentRef, {stateBorderBlend: next});
     state.renderer?.setViewOptions?.({stateBorderBlend: next});
@@ -5356,7 +5378,7 @@ function generationApiMapSummary(map) {
     packCells: map.metadata?.packCells || map.pack?.metadata?.cells || 0,
     states: countPoliticalItems(map.politics?.states || []),
     provinces: countPoliticalItems(map.politics?.provinces || []),
-    cities: map.settlements?.cities?.filter(Boolean).length || 0,
+    cities: map.settlements?.cities?.filter(city => city && !city.removed).length || 0,
     routes: map.settlements?.routes?.filter(Boolean).length || 0,
     rivers: map.rivers?.rivers?.filter(Boolean).length || 0,
     markers: map.markers?.markers?.filter(Boolean).length || 0,
@@ -5380,7 +5402,10 @@ async function loadMapIntoRuntime(state, documentRef, map, {
     if (workerAdoption?.session?.id) {
       beginPendingMapAdoptionLoad(state, workerAdoption, renderBinding || preparedRender?.binding);
     }
-    normalizeMapForRuntimeAdoption(map);
+    if (preparedRender && map !== state.map && map.grid?.cells?.i?.length >= 20000) {
+      await prepareLargeMapForRuntimeAdoption(map, () => yieldMapHandoffDecode(documentRef));
+      operation?.throwIfCancelled?.();
+    } else normalizeMapForRuntimeAdoption(map);
   if (preparedRender) {
     operation?.report("prepare-map-render", {message: "正在准备地图画面"});
     const installProfile = {startedAt: performance.now(), stages: []};
@@ -5803,6 +5828,11 @@ async function restoreMapReplaceRendererAsync(state, documentRef, map, operation
 }
 
 async function restoreMapReplaceSnapshot(state, documentRef, snapshot, _error, operation) {
+  if (operation?.mapImportParseFailed && state.map === snapshot.map) {
+    // 解析和首屏预备在隔离副本上完成。此时尚未替换地图或展示设置，重装旧图反而会丢失编辑现场。
+    state.pendingGenerateId = snapshot.pendingGenerateId;
+    return;
+  }
   const rollbackMessage = "正在恢复任务前的地图状态";
   operation?.report("rollback", {message: rollbackMessage});
   setMythicGenerationLoading(documentRef, true, rollbackMessage);
@@ -6003,7 +6033,7 @@ async function generateMapOffMainThread(state, documentRef, options, generateId,
       onGeneratedHandoff: handoff => {
         if (earlyDocument) throw new Error("新地图资料重复返回");
         validateGeneratedHandoff(handoff);
-        earlyDocument = Promise.all([generatedHandoffDigest(handoff), decodeHandoff(handoff)]);
+        earlyDocument = Promise.all([generatedHandoffDigest(handoff, () => yieldMapHandoffDecode(documentRef)), decodeHandoff(handoff)]);
         earlyDocument.catch(() => {});
       },
       onProgress: (stage, detail = {}) => {
@@ -6286,6 +6316,15 @@ async function saveMapToBrowserStorageViaApi(state, documentRef, options = {}, o
   };
 }
 
+async function downloadMapJsonViaWorker(state, documentRef, operation) {
+  const saveTicket = state.saveState?.capture();
+  const filename = `${mapFileBaseName(state.map)}.webgl-map.json`;
+  const exported = await exportMapArchiveViaWorker(state, documentRef, {operation, encoding: "plain"});
+  downloadBlob(documentRef, new Blob([exported.data], {type: exported.mimeType}), filename);
+  state.saveState?.record(saveTicket, "download", filename);
+  return {filename, mimeType: exported.mimeType, bytes: exported.originalCharacters, metadata: exported.metadata, effects: ["download"]};
+}
+
 async function exportCompressedAllMapDataViaWorker(state, documentRef, options = {}, operation = null) {
   assertMapAvailable(state);
   const saveTicket = state.saveState?.capture();
@@ -6561,6 +6600,10 @@ async function parseMapDocumentViaWorker(state, documentRef, input, {operation =
 }
 
 async function shareMapImportInput(input, view) {
+  // 字符串不可变。两个导入任务各自持有分片目录即可，避免整张地图的文本再复制一遍。
+  if (input?.kind === "text-chunks" && Array.isArray(input.chunks) && input.chunks.every(chunk => typeof chunk === "string")) {
+    return {...input, chunks: input.chunks.slice()};
+  }
   const source = input?.kind === "bytes" ? input.bytes : input;
   const bytes = source instanceof ArrayBuffer ? new Uint8Array(source)
     : ArrayBuffer.isView(source) ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength) : null;
@@ -6668,10 +6711,12 @@ function elapsedStorageMs(documentRef, startedAt) {
   return Math.max(0, Number((storageClock(documentRef) - startedAt).toFixed(1)));
 }
 
-function exportMapData(state, documentRef, exportAction = state.runtimeActions?.data?.exportMap) {
+async function exportMapData(state, documentRef, exportAction = state.runtimeActions?.data?.exportMap) {
   try {
     setFileOperationStatus(documentRef, "正在导出地图数据...");
-    const result = exportAction({download: true, includeText: false});
+    const result = await state.runtimeOperation.run("data.exportMap",
+      context => exportAction({download: true, includeText: false}, context),
+      {message: "正在导出地图数据", paintLoadingFirst: true});
     setFileOperationStatus(documentRef, "地图数据已导出。");
     return result;
   } catch (error) {
@@ -7692,6 +7737,7 @@ function copyBuiltinNamebase(state, documentRef, row) {
       return;
     }
     setFileOperationStatus(documentRef, `已复制“${row.name}”为用户名称库“${result.name}”，当前用户库 ${result.total} 个，已保存为本地偏好。`);
+    return result;
   } catch (error) {
     reportFileOperationError(documentRef, "复制名称库失败", error);
   }
@@ -7929,7 +7975,8 @@ async function importMapDocumentViaApi(state, documentRef, document, options = {
       emitLoadTrace(documentRef, {phase: "metric", id: "map-import-canonical-main", message: "map-import-canonical-main", ms: parsed.timings.canonicalDecodeMs});
     }
   } catch (error) {
-    if (!operation) updateGenerationLoading(documentRef, false);
+    if (operation) operation.mapImportParseFailed = true;
+    else updateGenerationLoading(documentRef, false);
     reportMapImportError(state, documentRef, error, source === "ui" ? document : null, {source, prefix: mapImportFailurePrefix(source)});
     throw error;
   }
@@ -7964,7 +8011,10 @@ async function importParsedMapDocumentViaApi(state, documentRef, document, optio
       setFileOperationStatus(documentRef, `正在${sourceLabel}导入地图数据...`);
       setMythicGenerationLoading(documentRef, true, "map-import-read");
     }
+    const savedTheme = document.map.options?.visualTheme ?? document.options?.visualTheme;
     const normalizedOptions = normalizeOptions(document.map.options || document.options || state.options);
+    // 主题不参与地形生成，恢复时仍需保留存档中已存在的选项镜像。
+    if (typeof savedTheme === "string" && savedTheme.trim()) normalizedOptions.visualTheme = document.map.visualTheme?.preset || savedTheme;
     document.map.options = normalizedOptions;
     state.options = normalizedOptions;
     const importedUnits = document.map.display?.units;
@@ -8346,13 +8396,12 @@ function assertMapAvailable(state) {
   if (!state.map) throw new Error("当前没有可用地图");
 }
 
-function setFileOperationStatus(documentRef, message, targetIds = ["file-operation-status"]) {
+function setFileOperationStatus(documentRef, message, targetIds = ["file-operation-status"], feedbackState = fileOperationFeedbackState(message)) {
   for (const id of targetIds) {
     const status = documentRef.getElementById(id);
     if (!status) continue;
     status.textContent = message;
-    const nextState = fileOperationFeedbackState(message);
-    if (nextState) status.dataset.state = nextState;
+    if (message && feedbackState) status.dataset.state = feedbackState;
     else delete status.dataset.state;
   }
 }
@@ -8384,7 +8433,9 @@ function reportImportDiagnostic(state, documentRef, diagnostic, prefix, targetId
     ? `${prefix}：${message}`
     : diagnostic.source === "browser-storage"
       ? ""
-      : "导入未完成，当前地图已保留。", targetIds);
+      : diagnostic.error?.code === "invalid-gzip"
+        ? "压缩地图读取失败，请检查文件是否完整。当前地图已保留。"
+        : "导入失败，当前地图已保留。", targetIds, "error");
   setFileOperationDetails(documentRef, formatMapImportDiagnosticLines(diagnostic));
   const exportButton = documentRef.getElementById("export-map-import-diagnostic");
   if (exportButton) exportButton.hidden = false;
@@ -8444,7 +8495,7 @@ function exportMapImportDiagnosticViaApi(state, documentRef, options = {}) {
 
 function reportFileOperationError(documentRef, prefix, error, targetIds) {
   const message = error instanceof Error ? error.message : String(error);
-  setFileOperationStatus(documentRef, `${prefix}：${message}`, targetIds);
+  setFileOperationStatus(documentRef, `${prefix}：${message}`, targetIds, "error");
   console.error(error);
 }
 
@@ -9143,6 +9194,7 @@ function routeSelectionToPanel(state, selection, context, {panel, prepare = null
   const route = decideSelectionPanelRoute({
     binding,
     sourcePanelId: context?.sourcePanelId || null,
+    replayed: context?.replayed,
     panelOpen: Boolean(panel?.isOpen?.())
   });
   if (route === SELECTION_PANEL_ROUTE.OBJECT_DETAILS) return false;
@@ -9163,7 +9215,7 @@ function openSelectionAwarePanelForState(state, {kind = null, beforeOpen = null,
 function openObjectEditorFromDetails(state, documentRef, object) {
   const resolved = resolveObject(state.map, object) || object;
   const history = state.editHistory.getStats();
-  state.panels.objectDetails?.clear();
+  state.panels.objectDetails?.show(null);
 
   if (resolved.kind === OBJECT_KIND.ROUTE) {
     state.panels.route?.setSelectedRouteId(resolved.id);
@@ -9264,6 +9316,29 @@ function wrapControlPanelChildOpeners(handlers, panelManager) {
       const launchGeometry = sourcePanelId === "generation-panel" ? captureControlPanelLaunchGeometry(event.currentTarget.ownerDocument, event.currentTarget) : null;
       return panelManager.withLaunchGeometry(launchGeometry, () => open(event));
     };
+  }
+}
+
+// 领域写入与图层安装之间切换选中对象会使正在安装的标签、拾取失效，连带撤回已执行的命令。
+// 只排队玩家的最后一次选择，事务自身的 selection.refresh 仍须同步校验。
+function queueSelectionDuringCommit(state, selection, sourcePanelId = null) {
+  if (!state.workerAtomicCommitGuard) return false;
+  state.pendingCommitSelection = {map: state.map, selection, sourcePanelId};
+  return true;
+}
+
+function applyPendingCommitSelection(state) {
+  const pending = state.pendingCommitSelection;
+  if (!pending) return;
+  state.pendingCommitSelection = null;
+  if (pending.map !== state.map) return;
+  const {selection, sourcePanelId} = pending;
+  try {
+    // 使用最终地图重新解析对象，避免恢复已经失效的行或编辑目标。
+    if (selection?.object && !resolveObject(state.map, selection.object)) return;
+    state.selectionStore.setSelection(selection, sourcePanelId ? {sourcePanelId, replayed: true} : null);
+  } catch (error) {
+    state.healthMonitor?.record?.("selection-replay-failed", {message: error?.message || String(error)}, "error");
   }
 }
 
@@ -10764,7 +10839,7 @@ async function applyRoutePathMutationViaWorker(state, documentRef, {request, ope
         error.code = "route-path-worker-result-invalid";
         throw error;
       }
-      await assertRoutePathWorkerPlanAsync(output.plan, sourceMap, binding, {yieldToMain: () => yieldToBrowser(documentRef)});
+      await assertRoutePathWorkerPlanAsync(output.plan, sourceMap, binding, {yieldToMain: () => yieldMapHandoffDecode(documentRef)});
     },
     createCommand: ({output}) => {
       const command = request.kind === "create"
@@ -10832,7 +10907,7 @@ async function inspectRoutePathViaWorker(state, documentRef, request, operation)
       error.code = "route-path-worker-inspection-invalid";
       throw error;
     }
-    await assertRoutePathWorkerPlanAsync(output.plan, state.map, binding, {yieldToMain: () => yieldToBrowser(documentRef)});
+    await assertRoutePathWorkerPlanAsync(output.plan, state.map, binding, {yieldToMain: () => yieldMapHandoffDecode(documentRef)});
     const sessionId = output.worker?.session?.id;
     if (!sessionId || !validateRegenerationWorkerBinding(state, binding)) {
       const error = new Error("路径规划 Worker 会话已过期");
@@ -11343,7 +11418,7 @@ async function moveCityViaApi(state, documentRef, cityId, target, operationConte
         error.code = "route-path-worker-city-result-invalid";
         throw error;
       }
-      await assertRoutePathWorkerPlanAsync(output.plan, sourceMap, binding, {yieldToMain: () => yieldToBrowser(documentRef)});
+      await assertRoutePathWorkerPlanAsync(output.plan, sourceMap, binding, {yieldToMain: () => yieldMapHandoffDecode(documentRef)});
     },
     createCommand: ({output}) => {
       const preflight = importCityMovePreflight(output.cityPreflight);
@@ -13726,7 +13801,7 @@ function refreshPanelsForEdit(state, commandOrEffects) {
     if (isPanelOpen(state.panels.city)) state.panels.city.update(state.map, state.selection, state.editHistory.getStats(),
       affected.filter(item => item.kind === "city").map(item => Number(item.id)));
     for (const refresh of [updateStatePanel, updateProvincePanel, updateCulturePanel, updateReligionPanel,
-      updatePopulationPanel, updateEconomyPanel, updateMilitaryPanel]) refresh(state);
+      updatePopulationPanel, updateEconomyPanel, updateMilitaryPanel, updateNotesPanel]) refresh(state);
     if (derived.includes("state-capital")) {updateGovernmentPanel(state); updateDiplomacyPanel(state);}
     return;
   }
@@ -13744,6 +13819,8 @@ function refreshPanelsForEdit(state, commandOrEffects) {
     return;
   }
   if (SCOPED_MAP_PANEL_DOMAINS.has(domain)) kinds.add(domain);
+  // Open notes resolve their display names and orphan status from the live target.
+  if (isPanelOpen(state.panels.notes) && Object.values(OBJECT_KIND).some(kind => kinds.has(kind))) kinds.add(OBJECT_KIND.NOTE);
   if (domain === "culture-related-names" && kinds.has(OBJECT_KIND.STATE) && !kinds.has(OBJECT_KIND.CULTURE)) {
     updateCulturePanel(state);
   }
@@ -14007,7 +14084,7 @@ async function regenerateMapAttributeViaWorker(state, documentRef, kind, options
     rebuildPickingFromMap: targetKind === "cities",
     effects: {
       ...(targetKind === "rivers"
-        ? RIVER_REGENERATION_TRANSACTION_EFFECTS
+        ? {...RIVER_REGENERATION_TRANSACTION_EFFECTS, derived: [...RIVER_REGENERATION_TRANSACTION_EFFECTS.derived, "route-mesh"]}
         : targetKind === "routes"
           ? ROUTE_REGENERATION_TRANSACTION_EFFECTS
           : REGENERATION_TRANSACTION_EFFECTS),
@@ -14171,6 +14248,12 @@ async function executeWorkerMapMutation(state, documentRef, mutation, operation 
       await yieldToBrowser(documentRef);
       assertWorkerRegenerationOutputCurrent(state, binding, output, operation);
       await mutation.assertOutput({state, sourceMap, binding, renderBinding: renderRequest.binding, output, operation});
+      // 细分网格等整图替换在独立候选上分段展开可编辑列，历史事务只负责交换。
+      if (output.replacementMap && output.replacementMap !== sourceMap && isEditableMap(sourceMap)) {
+        await applyMainThreadMapProjectionAsync(output.replacementMap, {
+          yieldToMain: () => yieldMapHandoffDecode(documentRef), signal: operation?.signal
+        });
+      }
       await yieldToBrowser(documentRef);
       assertWorkerRegenerationOutputCurrent(state, binding, output, operation);
     }
@@ -14322,9 +14405,10 @@ async function executeWorkerMapMutation(state, documentRef, mutation, operation 
         binding: renderRequest.binding,
         signal: operation?.signal,
         preserveRoutePicking: Boolean(mutation.preserveRoutePicking),
+        retainUnchangedIcons: targetKind === "city-relocation",
         rebuildPickingFromMap: Boolean(mutation.rebuildPickingFromMap),
         inPlaceSurfaceColorPatch,
-        prewarmStateLabels: targetKind === "height-derived",
+        prewarmStateLabels: state.renderer?.layerVisibility?.stateLabels !== false,
         isCurrent: installIsCurrent,
         onProgress: (stage, detail) => {
           recordWorkerRenderInstallStage(renderInstallStages, stage, detail, readCommitTime() - renderPrepareStartedAt);
@@ -14499,6 +14583,7 @@ async function executeWorkerMapMutation(state, documentRef, mutation, operation 
       try {
         restoreWorkerRegenerationUiSnapshot(state, documentRef, uiSnapshot, targetKind, output.refresh, {
           preserveRenderContext,
+          redraw: Boolean(preparedInstall) || preserveRenderContext,
           restoreDeferredPresentation: hasDeferredPresentation
         });
       } catch (failure) {
@@ -14597,6 +14682,7 @@ async function executeWorkerMapMutation(state, documentRef, mutation, operation 
     if (atomicCommitGuarded) {
       state.workerAtomicCommitGuard = false;
       state.mapPublication?.schedule();
+      applyPendingCommitSelection(state);
     }
     if (!workerSessionFinalized) state.workerTaskCoordinator.invalidateSession("worker-result-not-committed");
     if (!workerOperationSucceeded && state.map === committedMap) {
@@ -14868,8 +14954,8 @@ function createWorkerRegenerationRenderRequest(state, targetKind, binding, layer
   const renderer = state.renderer;
   const canvasSize = renderer?.canvasSize || {};
   const requestedLayers = Array.isArray(layers) ? [...layers] : renderPreparationLayersForRegeneration(targetKind);
-  // 河流和国家重算不会改地块几何。常驻画面只消费共享边修正，无需生成或替换整份剖分缓存。
-  const boundaryOnlySurface = (targetKind === "rivers" || targetKind === "states")
+  // 河流、国家重算与人口调整不会改地块几何。常驻画面只消费共享边修正。
+  const boundaryOnlySurface = (targetKind === "rivers" || targetKind === "states" || targetKind === "population")
     && requestedLayers.includes("surface")
     && !requestedLayers.includes("cell-visual")
     && renderer?.canPresentGpuResidentColorMode?.(renderer.colorMode);
@@ -14902,11 +14988,19 @@ function createWorkerRegenerationRenderRequest(state, targetKind, binding, layer
   });
   const renderBinding = renderer?.issueRenderResourceBinding?.(targetBinding, {replaceResources})
     || createFallbackRenderResourceBinding(targetBinding, `regeneration:${targetKind}`);
+  // 局部海陆变化后岸段的排列可能不同于完整遍历。保留现有岸线的操作须按当前顺序生成线和面。
+  const retainEditedShore = targetKind !== "generation" && !requestedLayers.includes("shore")
+    && (requestedLayers.includes("line") || requestedLayers.includes("surface"))
+    && renderer?.shoreVisualPaths?.topology?.incremental;
   return {
     binding: renderBinding,
     layers: requestedLayers,
+    ...(retainEditedShore ? {caches: {shore: packShoreVisualPaths(renderer.shoreVisualPaths, renderBinding)}} : {}),
     ...(targetKind !== "generation" && requestedLayers.includes("route") && !requestedLayers.includes("shore")
-      && renderer?.landCorrectionVertices instanceof Float32Array ? {routeShoreVertices: renderer.landCorrectionVertices} : {}),
+      && renderer?.landCorrectionVertices instanceof Float32Array ? {
+        routeShoreVertices: renderer.landCorrectionVertices,
+        routeShoreWaterVertices: renderer.waterCorrectionVertices
+      } : {}),
     ...(targetKind === "generation" ? {cellVisualTransferMode: "runtime-compact"} : {}),
     ...(boundaryOnlySurface ? {cellVisualGeometryMode: "boundary-only"} : {}),
     ...(pickingComponents.length ? {pickingComponents} : {}),
@@ -15194,7 +15288,7 @@ async function replayWorkerRegenerationDeferredPresentation(state, documentRef, 
         signal: operation?.signal,
         preserveRoutePicking: targetKind === "rivers",
         rebuildPickingFromMap: targetKind === "cities",
-        prewarmStateLabels: targetKind === "height-derived",
+        prewarmStateLabels: renderer.layerVisibility?.stateLabels !== false,
         isCurrent,
         onProgress: () => operation?.report("render-install", {message: "正在更新最终显示效果"})
       });
@@ -15526,7 +15620,7 @@ function refreshHeightImpactCells(state, refresh) {
   if (refresh.editedGrid.length) state.renderer?.refreshEditedCellColors(refresh.editedGrid, {draw: false});
 }
 
-function restoreWorkerRegenerationUiSnapshot(state, documentRef, snapshot, targetKind, refresh, {preserveRenderContext = false, restoreDeferredPresentation = false} = {}) {
+function restoreWorkerRegenerationUiSnapshot(state, documentRef, snapshot, targetKind, refresh, {preserveRenderContext = false, restoreDeferredPresentation = false, redraw = true} = {}) {
   refreshHeightImpactCells(state, refresh);
   if (!snapshot) return;
   if (restoreDeferredPresentation) {
@@ -15555,8 +15649,11 @@ function restoreWorkerRegenerationUiSnapshot(state, documentRef, snapshot, targe
   updateRuntimePanel(documentRef, state);
   updatePickPanel(documentRef, state);
   updateEditingInteractionLock(state, documentRef);
-  state.renderer?.updateSelectionBuffer?.();
-  state.renderer?.draw?.({updateDynamicBuffers: false});
+  // 若领域校验在安装前拒绝且视口未变，原有画面和选中缓冲仍完整。
+  if (redraw) {
+    state.renderer?.updateSelectionBuffer?.();
+    state.renderer?.draw?.({updateDynamicBuffers: false});
+  }
   restoreWorkerRegenerationStatus(documentRef, snapshot.regenerationSection);
 }
 
@@ -15945,7 +16042,7 @@ function regenerationApiSummary(map) {
     checksum: map?.metadata?.checksum || map?.summary?.checksum || "",
     states: countPoliticalItems(map?.politics?.states || []),
     provinces: countPoliticalItems(map?.politics?.provinces || []),
-    cities: map?.settlements?.cities?.filter(Boolean).length || 0,
+    cities: map?.settlements?.cities?.filter(city => city && !city.removed).length || 0,
     routes: map?.settlements?.routes?.filter(Boolean).length || 0,
     rivers: map?.rivers?.rivers?.filter(Boolean).length || 0,
     markers: map?.markers?.markers?.filter(Boolean).length || 0,
@@ -16936,17 +17033,43 @@ function shouldSwitchDiplomacySubjectForSelection(state) {
   return state.renderer?.getStats?.().colorMode === "diplomacy";
 }
 
+// 点选工具不能要求玩家先离开面板去开图层。临时显示不写入地图或偏好，手动切换始终优先。
+function revealCanvasToolLayers(state, documentRef, modeId, context) {
+  const kind = modeId === CANVAS_TOOL_MODE.REGENERATION_LOCK_SELECT ? context?.kind : modeId.split(":")[0];
+  const targets = {
+    marker: ["resources", "markers"], military: ["military"], river: ["rivers"],
+    route: ["routes"], city: ["cities"], "ocean-current": ["oceanCurrents"]
+  }[kind];
+  const hidden = targets?.filter(layer => state.renderer?.layerVisibility?.[layer] === false);
+  if (!hidden?.length) return;
+  state.canvasToolRevealedLayers = new Set(hidden);
+  applyCanvasToolLayers(state, documentRef, hidden, true);
+}
+
+function applyCanvasToolLayers(state, documentRef, layers, visible) {
+  if (!layers.length) return;
+  state.renderer.setLayersVisible(layers.map(layer => [layer, visible]));
+  for (const layer of layers) syncRuntimeBooleanControl(documentRef.querySelector(`[data-layer="${layer}"]`), visible);
+  syncLayerGroupControls(documentRef, state.renderer.layerVisibility);
+}
+
 function registerCanvasToolModes(state, documentRef, {stopObjectEditing} = {}) {
   const register = (modeId, panelId, hooks = {}) => {
     const exit = payload => {
       state.brushCursorPreview?.clear();
       clearCanvasToolModeFeedback(state, documentRef);
+      if (state.canvasToolRevealedLayers) {
+        const layers = [...state.canvasToolRevealedLayers];
+        state.canvasToolRevealedLayers = null;
+        applyCanvasToolLayers(state, documentRef, layers, false);
+      }
       hooks.onExit?.(payload);
     };
     state.canvasToolModes.register(modeId, {
       locksInteraction: hooks.locksInteraction,
       allowedPanelIds: Array.isArray(panelId) ? panelId : panelId ? [panelId] : [],
       onEnter: payload => {
+        revealCanvasToolLayers(state, documentRef, modeId, payload.context);
         hooks.onEnter?.(payload);
         showCanvasToolModeFeedback(state, documentRef, modeId);
       },
@@ -17075,8 +17198,10 @@ function registerCanvasToolModes(state, documentRef, {stopObjectEditing} = {}) {
       state.panels.city?.updateDeleteMode?.(false);
       state.panels.city?.updateMoveMode?.(true, cityId);
       state.panels.city?.updateMovePreview?.(null);
-      ensureCityMoveStartVisible(state, cityId);
-      showCityMoveStartHandle(state, cityId);
+      queueMicrotask(() => {
+        if (!state.cityEdit.moveMode || state.cityEdit.moveCityId !== cityId || state.cityEdit.activeDrag) return;
+        showCityMoveStartHandle(state, cityId);
+      });
     },
     onExit: () => {
       state.cityEdit.dragController?.cancel("mode-exit", false);
@@ -17086,6 +17211,7 @@ function registerCanvasToolModes(state, documentRef, {stopObjectEditing} = {}) {
       state.cityEdit.moveCityId = null;
       state.cityEdit.movePreview = null;
       state.cityEdit.movePending = false;
+      state.cityEdit.moveCommit = null;
       state.renderer?.clearCityMovePreview?.();
       state.panels.city?.updateMoveMode?.(false, null);
       state.panels.city?.updateMovePreview?.(null);
@@ -17311,7 +17437,7 @@ function registerCanvasToolModes(state, documentRef, {stopObjectEditing} = {}) {
       const previous = state.regenerationLockMapSelection?.previousHighlights || [];
       state.regenerationLockMapSelection = null;
       state.renderer?.setObjectHighlights?.(previous);
-      state.regenerationLockUiSession?.finishMapSelection(reason, {clearSelection: true});
+      state.regenerationLockUiSession?.finishMapSelection(reason, {clearSelection: reason !== "selection-pause"});
     }
   });
   state.canvasToolModes.assertRegistrationComplete();
@@ -19297,7 +19423,7 @@ function bindCityEditing(canvas, state, documentRef) {
   canvas.addEventListener("pointerdown", postponePopulationRefresh, true);
   documentRef.addEventListener("keydown", postponePopulationRefresh, true);
   state.cityEdit.dragController = bindCityRelocationDrag(canvas, {
-    isActive: () => Boolean(state.cityEdit.moveMode && state.map),
+    isActive: () => Boolean(state.cityEdit.moveMode && !state.cityEdit.moveCommit && state.map),
     isPrimaryPointerDown,
     getCityId: event => getCityIdAtEvent(state, event),
     getSelectedCityId: () => state.cityEdit.moveCityId,
@@ -19307,6 +19433,9 @@ function bindCityEditing(canvas, state, documentRef) {
     releasePointer: pointerId => releasePointer(canvas, pointerId),
     onDragChange: drag => {
       state.cityEdit.activeDrag = drag;
+      // 面板让位引起的镜头平移可能尚未落定。拖动期间保留预览，结束或取消后再提交。
+      if (drag) state.renderer.beginViewportPointerInteraction({kind: "city-move"});
+      else state.renderer.endViewportPointerInteraction({kind: "city-move"});
     },
     onPerformance: sample => {
       state.cityEdit.movePerformanceSamples.push(sample);
@@ -19342,9 +19471,12 @@ function bindCityEditing(canvas, state, documentRef) {
     onCancel: reason => cancelCanvasToolMode(state, documentRef, CANVAS_TOOL_MODE.CITY_MOVE, reason),
     onCommit: (cityId, target) => {
       const commitStartedAt = performance.now();
-      state.cityEdit.movePending = false;
+      // 指针释放后，提交和渲染仍在进行。已退出的上一轮不能覆盖下一轮的起拖环。
+      const commit = state.cityEdit.moveCommit = {cityId};
+      state.cityEdit.movePending = true;
       void Promise.resolve(state.runtimeActions.edit.cities.move(cityId, target)).then(execution => {
         if (!execution?.executed) throw new Error("城市移动命令未执行");
+        if (state.cityEdit.moveCommit !== commit) return;
         const cleanupStartedAt = performance.now();
         state.cityEdit.movePreview = null;
         state.cityEdit.lastMoveError = null;
@@ -19358,10 +19490,15 @@ function bindCityEditing(canvas, state, documentRef) {
           stages: {}
         };
       }).catch(error => {
+        if (state.cityEdit.moveCommit !== commit) return;
         state.cityEdit.lastMoveError = error?.message || String(error);
         state.renderer?.clearCityMovePreview?.({draw: false});
         showCityMoveStartHandle(state, cityId);
         setFileOperationStatus(documentRef, `城市移动失败：${error?.message || "未知错误"}`);
+      }).finally(() => {
+        if (state.cityEdit.moveCommit !== commit) return;
+        state.cityEdit.moveCommit = null;
+        state.cityEdit.movePending = false;
       });
     }
   });
@@ -19412,24 +19549,29 @@ function bindCityEditing(canvas, state, documentRef) {
   }, true);
 }
 
-function ensureCityMoveStartVisible(state, cityId) {
-  const city = state.map?.settlements?.cities?.find(item => Number(item?.id) === Number(cityId) && !item?.removed);
+function ensureCityMoveStartVisible(state, city) {
   const renderer = state.renderer;
   const rect = renderer?.canvas?.getBoundingClientRect?.();
-  if (!city || !rect || typeof renderer.worldToScreen !== "function") return false;
+  if (!city || !rect?.width || !rect.height || typeof renderer.worldToScreen !== "function") return false;
   const screen = renderer.worldToScreen(city.x, city.y, rect);
   const padding = 28;
-  const visible = screen.x >= padding && screen.y >= padding && screen.x <= rect.width - padding && screen.y <= rect.height - padding;
-  if (visible) return true;
-  return renderer.locateObject?.({kind: OBJECT_KIND.CITY, id: city.id}, {minScale: Math.max(4, renderer.camera?.scale || 1)}) ?? false;
+  const target = state.panelManager?.findOpenCanvasPoint?.(rect, screen, padding);
+  if (target && target !== screen) {
+    renderer.camera.offsetX += 2 * (target.x - screen.x) / rect.width;
+    renderer.camera.offsetY -= 2 * (target.y - screen.y) / rect.height;
+    renderer.drawViewportPreview();
+  }
+  return true;
 }
 
 function showCityMoveStartHandle(state, cityId) {
+  if (!state.cityEdit.moveMode || state.cityEdit.moveCityId !== cityId || state.cityEdit.activeDrag) return false;
   const city = state.map?.settlements?.cities?.find(item => Number(item?.id) === Number(cityId) && !item?.removed);
   if (!city) {
     state.renderer?.clearCityMovePreview?.();
     return false;
   }
+  ensureCityMoveStartVisible(state, city);
   state.renderer?.setCityMovePreview?.({
     valid: true,
     changed: false,
@@ -19784,6 +19926,8 @@ function bindEditingInteractionLock(canvas, state) {
     canvas.addEventListener(eventName, event => {
       if (!isEditingInteractionLocked(state)) return;
       if (isMouseButtonNavigationEvent(event)) return;
+      // 空手移动仅更新光标下的信息，避免删除等工具继续显示进入模式前的对象。
+      if (eventName === "pointermove" && event.buttons === 0 && event.pointerType !== "touch") return;
       event.preventDefault();
       event.stopImmediatePropagation();
     }, true);

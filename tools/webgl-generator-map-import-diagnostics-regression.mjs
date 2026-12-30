@@ -14,8 +14,21 @@ import {
   inspectGeoImportSource,
   stringifyMapImportDiagnostic
 } from "../app/webgl-generator/src/runtime/map-import-diagnostics.js";
-import {MAP_DOCUMENT_VERSION, MAP_SCHEMA_VERSION} from "../app/webgl-generator/src/runtime/map-file-io.js";
+import {restoreWorkerTaskError, serializeWorkerTaskError} from "../app/webgl-generator/src/runtime/worker-task-protocol.js";
+import {MAP_DOCUMENT_VERSION, MAP_SCHEMA_VERSION, parseMapDocument} from "../app/webgl-generator/src/runtime/map-file-io.js";
 import {normalizeRuntimeOperationError} from "../app/webgl-generator/src/runtime/runtime-operation.js";
+
+assert.throws(() => parseMapDocument("{invalid"), error => {
+  const fromWorker = restoreWorkerTaskError(serializeWorkerTaskError(error));
+  const operation = normalizeRuntimeOperationError(fromWorker);
+  assert.equal(operation.code, "operation_invalid_input");
+  assert.equal(operation.stage, "parse");
+  assert.equal(fromWorker.stage, "parse-json");
+  assert.equal(operation.expected, true);
+  assert.equal(createMapImportDiagnostic(fromWorker).error.code, "invalid-json");
+  return error instanceof SyntaxError;
+});
+assert.equal(normalizeRuntimeOperationError(restoreWorkerTaskError(serializeWorkerTaskError(new Error("renderer load failed")))).expected, false);
 
 const cases = [
   ["文件不是当前地图保存格式", "wrong-document-type", "validate-document"],

@@ -136,10 +136,10 @@ export function resolveCityVisual(city = {}, culture = null, fallbackVisual = nu
   };
 }
 
-export function refreshCityScaleVisuals(map, {cityIds = null} = {}) {
+export function refreshCityScaleVisuals(map, {cityIds = null, context = null} = {}) {
   const cities = map?.settlements?.cities || [];
   const burgs = map?.pack?.burgs || [];
-  const context = createCityScaleContext(cities, burgs);
+  context ??= createCityScaleContext(cities, burgs);
   for (const city of cityIds ? cityIds.map(id => cities[id]) : cities) {
     if (!city || city.removed) continue;
     const burg = findCityBurg(map, city);

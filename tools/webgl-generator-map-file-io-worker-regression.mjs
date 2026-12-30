@@ -7,6 +7,8 @@ import {Worker} from "node:worker_threads";
 import {generatePlaceholderMap} from "../app/webgl-generator/src/generator/index.js";
 import {PlaceholderMapRenderer} from "../app/webgl-generator/src/renderer/placeholder-renderer.js";
 import {createRenderResourceBinding} from "../app/webgl-generator/src/renderer/render-resource-binding.js";
+import {resolveVisualTheme} from "../app/webgl-generator/src/renderer/themes.js";
+import {assertPreparedDisplayIntent} from "../app/webgl-generator/src/renderer/prepared-display-intent.js";
 
 import {
   MAP_FILE_IO_WORKER_OPERATIONS,
@@ -111,6 +113,23 @@ assert.equal(renderedImport.result.upgrade, null, "当前导出文档错误提�
 assert.deepEqual(renderedImport.result.preparedRender.binding, renderBinding);
 assert.deepEqual(Object.keys(renderedImport.result.preparedRender.layers), ["point"]);
 assert.ok(renderedImport.result.preparedRender.layers.point.vertices instanceof Float32Array);
+
+const darkDocument = structuredClone(renderMap);
+darkDocument.options.visualTheme = "night";
+const darkExport = await runMapFileIoWorkerTask({operation: "export", map: darkDocument, encoding: "gzip", resultType: "bytes"});
+const previousDisplay = {binding: renderBinding, layers: ["point"], colorMode: "states", viewOptions: {
+  smoothCellBorders: true, showOceanHeight: true, visualTheme: resolveVisualTheme("ancient")
+}};
+const darkPayload = {operation: "import", input: {kind: "bytes", bytes: darkExport.data}, render: previousDisplay};
+const darkDirect = await runMapFileIoWorkerTask(darkPayload);
+const darkWorker = (await runTaskInWorker(darkPayload)).result;
+for (const result of [darkDirect, darkWorker]) {
+  const display = result.preparedRender.presentation.display;
+  const viewOptions = {...previousDisplay.viewOptions, visualTheme: resolveVisualTheme("night")};
+  assert.equal(assertPreparedDisplayIntent(display, {...previousDisplay, viewOptions}, renderBinding, {required: true}), true);
+  assert.throws(() => assertPreparedDisplayIntent(display, previousDisplay, renderBinding), {code: "render-display-intent-mismatch"});
+}
+assert.equal(previousDisplay.viewOptions.visualTheme.id, "ancient");
 
 const directGeoJson = await runMapFileIoWorkerTask({
   operation: MAP_FILE_IO_WORKER_OPERATIONS.EXPORT_GEOJSON,

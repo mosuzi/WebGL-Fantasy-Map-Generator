@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 
 import {apiCall} from "../app/webgl-generator/src/runtime/api-result.js";
+import {currentGeometryJson, prepareMapJsonGeometry} from "../app/webgl-generator/src/runtime/map-json-geometry.js";
 import {
   BROWSER_MAP_STORAGE_TYPE,
   createBrowserMapStorageEnvelope,
@@ -19,6 +20,38 @@ import {
   stringifyMapDocument
 } from "../app/webgl-generator/src/runtime/map-file-io.js";
 import {createRuntimeOperationManager} from "../app/webgl-generator/src/runtime/runtime-operation.js";
+
+{
+  const points = Array.from({length: 50003}, (_, i) => [i / 17, -i]);
+  const cells = {i: points.map((_, i) => i), c: [[1], [0, 2], [1]], market: new Uint16Array([0, 26, 1])};
+  const large = {map: {grid: {points, cells}, metadata: {name: "松渡", nested: [null, undefined, new Float32Array([1.25, -3])]},
+    extra: {missing: undefined, empty: [], unknown: NaN}, ratio: Infinity}};
+  const expected = () => JSON.stringify(large, (key, value) => ArrayBuffer.isView(value) && !(value instanceof DataView)
+    ? {__webglGeneratorTypedArray: value.constructor.name, data: Array.from(value)} : value);
+  assert.equal(stringifyMapDocument(large), expected());
+  const interrupted = points.slice();
+  interrupted.slice = () => { throw new Error("几何列准备中断"); };
+  const interruptedMap = {grid: {points: interrupted, cells}};
+  await prepareMapJsonGeometry(interruptedMap, {yield: async () => {}});
+  assert.equal(currentGeometryJson(cells.c), null);
+  assert.equal(stringifyMapDocument({...large, map: {...large.map, grid: interruptedMap.grid}}), expected());
+  await prepareMapJsonGeometry(large.map, {yield: async () => {}});
+  assert.equal(currentGeometryJson(points), JSON.stringify(points));
+  for (const edit of [() => {cells.market[0] = 1;}, () => {points[48000][1] = 0;},
+    () => {cells.c[2] = new Int32Array([1]);}, () => {points.splice(1, 1);}, () => {cells.c[0].push(3);}]) {
+    edit();
+    assert.equal(stringifyMapDocument(large), expected(), "异步载入后导出的几何或类型与当前地图不符");
+  }
+  assert.equal(currentGeometryJson(points), null);
+  assert.equal(currentGeometryJson(cells.c), null);
+  const result = {metadata: {kind: "text"}, text: expected(), effects: ["serialize"]};
+  const receipt = apiCall(() => result);
+  assert.equal(receipt.data.text, result.text);
+  receipt.data.metadata.kind = "changed";
+  receipt.data.effects.pop();
+  assert.equal(result.metadata.kind, "text");
+  assert.deepEqual(result.effects, ["serialize"]);
+}
 
 const fixtureText = await readFile(new URL("./fixtures/webgl-map-v1-minimal.json", import.meta.url), "utf8");
 const oldImported = parseMapDocument(fixtureText);
