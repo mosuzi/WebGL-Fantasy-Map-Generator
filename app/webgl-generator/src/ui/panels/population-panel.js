@@ -37,6 +37,7 @@ export function createPopulationPanel(documentRef, manager, callbacks = {}) {
     transferAmount: 10,
     transferInspection: null,
     transferResult: null,
+    applying: false,
     version: 0
   });
   const panelCallbacks = {
@@ -89,15 +90,8 @@ export function createPopulationPanel(documentRef, manager, callbacks = {}) {
     },
     onApplyAdjustment: () => {
       const target = populationTarget(panelState.selectedPopulationId);
-      if (!target || !panelState.adjustmentInspection?.valid) return null;
-      try {
-        panelState.adjustmentResult = callbacks.onApplyAdjustment?.(target, {delta: panelState.adjustmentDelta}) || null;
-        panelState.adjustmentInspection = null;
-      } catch (error) {
-        panelState.adjustmentResult = {executed: false, error: {message: error?.message || String(error)}};
-      }
-      panelState.version++;
-      return panelState.adjustmentResult;
+      if (!target) return null;
+      return applyPopulationEdit("adjustment", () => callbacks.onApplyAdjustment?.(target, {delta: panelState.adjustmentDelta}));
     },
     onTransferTarget: value => {
       panelState.transferTargetId = String(value || "") || null;
@@ -123,19 +117,33 @@ export function createPopulationPanel(documentRef, manager, callbacks = {}) {
     onApplyTransfer: () => {
       const source = populationTarget(panelState.selectedPopulationId);
       const target = populationTarget(panelState.transferTargetId);
-      if (!source || !target || !panelState.transferInspection?.valid) return null;
-      try {
-        panelState.transferResult = callbacks.onApplyTransfer?.(source, target, {amount: panelState.transferAmount, confirm: true}) || null;
-        panelState.transferInspection = null;
-      } catch (error) {
-        panelState.transferResult = {executed: false, error: {message: error?.message || String(error)}};
-      }
-      panelState.version++;
-      return panelState.transferResult;
+      if (!source || !target) return null;
+      return applyPopulationEdit("transfer", () => callbacks.onApplyTransfer?.(source, target, {amount: panelState.transferAmount, confirm: true}));
     },
     onUndo: () => callbacks.onUndo?.(),
     onRedo: () => callbacks.onRedo?.()
   };
+
+  async function applyPopulationEdit(kind, execute) {
+    const inspection = panelState[`${kind}Inspection`];
+    if (panelState.applying || !inspection?.valid) return null;
+    panelState.applying = true;
+    const map = panelState.map;
+    let result;
+    try {
+      result = await execute();
+    } catch (error) {
+      result = {executed: false, error: {message: error?.message || String(error)}};
+    } finally {
+      panelState.applying = false;
+    }
+    // 确认期间可能换图、切换区域或重新预览，只回填对应的那次结果。
+    if (panelState.map === map && panelState[`${kind}Inspection`] === inspection) {
+      clearFeedback();
+      panelState[`${kind}Result`] = result;
+    }
+    return result;
+  }
 
   function clearAdjustmentFeedback() {
     panelState.adjustmentInspection = null;
@@ -193,6 +201,7 @@ export function createPopulationPanel(documentRef, manager, callbacks = {}) {
 
   return {
     open(map, history) {
+      if (map !== panelState.map) clearFeedback();
       panelState.map = map ? markRaw(map) : null;
       panelState.history = history;
       if (!populationRowExists(map, panelState.selectedPopulationId)) panelState.selectedPopulationId = firstPopulationRowId(map);
@@ -203,6 +212,9 @@ export function createPopulationPanel(documentRef, manager, callbacks = {}) {
       lazyPanel.load();
     },
     update(map, history) {
+      if (map !== panelState.map || (!panelState.applying && (history?.undo !== panelState.history?.undo || history?.redo !== panelState.history?.redo))) {
+        clearFeedback();
+      }
       panelState.map = map ? markRaw(map) : null;
       panelState.history = history;
       if (!populationRowExists(map, panelState.selectedPopulationId)) panelState.selectedPopulationId = firstPopulationRowId(map);

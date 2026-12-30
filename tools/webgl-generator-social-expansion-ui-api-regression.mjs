@@ -9,6 +9,7 @@ import {API_METHODS, CONFIRM_REQUIRED_METHODS} from "../app/webgl-generator/src/
 import {EditHistory} from "../app/webgl-generator/src/runtime/edit-history.js";
 import {resolveObject} from "../app/webgl-generator/src/runtime/object-resolver.js";
 import {SelectionStore} from "../app/webgl-generator/src/runtime/selection-store.js";
+import {inspectRemainingRuleAction, REMAINING_RULE_ACTION} from "../app/webgl-generator/src/runtime/remaining-rule-inspectors.js";
 
 for (const method of ["cultures.inspectExpansion", "cultures.applyExpansion", "religions.inspectExpansion", "religions.applyExpansion"]) {
   assert(API_METHODS.edit.includes(method), `稳定 API 目录缺少 ${method}`);
@@ -109,6 +110,34 @@ async function testDynamicRuntime() {
     assert.equal(appliedReligion.data.executed, true, appliedReligion.data.error?.message);
     assert.notDeepEqual(mapDigest(apiMap), beforeReligion, "宗教重扩没有修改地图");
     assert.equal(api.state.editHistory.getStats().undo, 2, "文化 save 与宗教重扩没有各形成一条历史");
+    for (const [kind, id, action] of [
+      ["culture", cultureId, REMAINING_RULE_ACTION.CULTURE_LIFECYCLE],
+      ["religion", religionId, REMAINING_RULE_ACTION.RELIGION_LIFECYCLE]
+    ]) {
+      const locked = structuredClone(uiMap);
+      locked.regenerationLocks = {version: 1, entries: [{kind, id}]};
+      const {api, state} = createHarness(locked, appRuntime, consoleRuntime);
+      const before = mapDigest(locked);
+      const edit = api.edit[kind + "s"];
+      for (const mode of ["save", "reexpand"]) {
+        const options = {mode, expansionism: 9.5};
+        const preview = edit.inspectExpansion(id, options);
+        assert.equal(preview.ok, true);
+        assert.equal(preview.data.code, "regeneration_locked_noop");
+        assert.equal(preview.data.changed, false);
+        assert.equal(preview.data.requiresConfirm, false);
+        assert.deepEqual(preview.data.current, preview.data.next);
+        assert.deepEqual(preview.data.parameterChanges, []);
+        const rule = inspectRemainingRuleAction(locked, action, {operation: "expand", id, options});
+        assert.equal(rule.allowed, false);
+        assert.equal(rule.code, preview.data.code);
+        const result = await edit.applyExpansion(id, {...options, confirm: true});
+        assert.equal(result.ok, true);
+        assert.equal(result.data.executed, false);
+        assert.equal(state.editHistory.getStats().undo, 0);
+        assert.deepEqual(mapDigest(locked), before);
+      }
+    }
     return {cultureId, religionId, history: api.state.editHistory.getStats(), conditionalConfirm: true, uiApiConverged: true};
   } finally {
     await server.close();

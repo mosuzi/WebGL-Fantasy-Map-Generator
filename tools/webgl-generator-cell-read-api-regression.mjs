@@ -155,6 +155,30 @@ assert(legacyCodes.includes("grid-pack-mapping-missing"), "旧图缺映射没有
 assert(legacyCodes.includes("invalid-polygon"), "旧图缺 polygon 没有结构化诊断");
 assert.equal(JSON.parse(JSON.stringify(legacySnapshot)).ref.id, landGrid, "旧图诊断结果不可 JSON 序列化");
 
+const mixed = {grid: {cells: {
+  i: [3, 1, 0, 1, 2], f: [0, 1, 1, 1], h: [89, 50, 70, 9], state: [0, 1, 1, 0],
+  province: [0, 0, 3, null], culture: [0, 1, 1, 0], religion: [0, 1, 0, 0], biome: [0, 3, 3, 0],
+  pack: [null, 1, 2, 0]
+}}, features: {features: [{land: false}, {land: true}]}, pack: {
+  cells: {i: [0, 1, 2], g: [3, 1, 2], state: [0, 1, 1], province: [0, 2, 3]}
+}};
+const matches = {land: true, stateId: 1, provinceId: 0, cultureId: 1, religionId: 1, biomeId: 3, featureId: 1};
+const actual = queryCells(mixed, {filter: matches, fields: ["id", "stateId", "provinceId", "packCellId"]});
+assert.deepEqual(actual.items, [{id: 1, stateId: 1, provinceId: 0, packCellId: 1}]);
+assert.deepEqual(queryCells(mixed, {fields: ["id"], filter: {provinceId: 0}}).items, [{id: 0}, {id: 1}], "空归属和 0 混用或未按编号去重");
+assert.deepEqual(queryCells(mixed, {fields: ["id"], filter: {land: true}}).items, [{id: 1}, {id: 2}, {id: 3}], "按高度代替了正式地貌");
+for (const space of ["grid", "pack"]) {
+  const filter = {consistency: ["pack-province-mismatch", "invalid-polygon"]};
+  const row = queryCells(mixed, {space, filter, fields: ["id", "gridCellId", "packCellId", "consistency"]});
+  assert.equal(row.total, 1);
+  assert.deepEqual(row.items[0], {id: 1, gridCellId: 1, packCellId: 1,
+    consistency: getCellSnapshot(mixed, {space, id: 1}, {includeDiagnostics: true}).diagnostics.map(item => item.code)});
+  assert.deepEqual(queryCells(mixed, {space, filter, fields: ["id"]}).items, [{id: 1}], "省略诊断投影不应跳过诊断筛选");
+}
+const projected = {...mixed, grid: {cells: {...mixed.grid.cells, get v() { throw Error("未请求的全图几何诊断"); }}},
+  pack: {cells: {...mixed.pack.cells, get g() { throw Error("未请求的反向映射"); }}}};
+assert.deepEqual(queryCells(projected, {filter: matches, fields: ["id"]}).items, [{id: 1}]);
+
 const historyVersion = new MapRevisionTracker({identityFactory: () => `history-map-${++identitySequence}`});
 historyVersion.replaceMap();
 const editHistory = new EditHistory({

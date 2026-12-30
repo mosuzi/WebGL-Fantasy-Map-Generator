@@ -107,18 +107,41 @@ const longColors = vertexColors(longVertices);
 assert(longColors.some(color => color[0] === 1 && color[1] === 0.23 && color[2] === 0.07), "正常进攻线暖色箭头丢失");
 assert(longColors.some(color => color[0] === 0.2 && color[1] === 0.58 && color[2] === 1), "正常防守线冷色箭头丢失");
 
-const realMap = generatePlaceholderMap({
-  seed: "military-front-12",
+const frontMap = seed => generatePlaceholderMap({
+  seed,
   cellsTarget: 3000,
   graphWidth: 960,
   graphHeight: 640,
   heightmapTemplate: "continents"
 });
+function landEdges(map, a, b) {
+  const c = map.pack.cells;
+  let count = 0;
+  for (const i of c.i) {
+    if (c.state[i] !== a || c.h[i] < 20) continue;
+    for (const j of c.c[i]) if (c.state[j] === b && c.h[j] >= 20) count++;
+  }
+  return count;
+}
+
+// 保留共享顶点精度后，原种子仍有战争，但两方已无共同陆地边。
+const separated = frontMap("military-front-12");
+assert.equal(separated.military.campaigns.length, 1);
+assert.equal(separated.pack.states[19].diplomacy[9], "Enemy");
+assert.equal(separated.pack.states[9].diplomacy[19], "Enemy");
+assert.equal(landEdges(separated, 19, 9), 0);
+assert.deepEqual(separated.military.fronts, [], "不能在不接壤的国家间凭空绘制战线");
+
+const realMap = frontMap("military-front-1");
+assert.equal(landEdges(realMap, 12, 9), 8);
+assert.deepEqual(realMap.military.fronts.map(f => f.id), ["12:9:attack:992", "12:9:defense:992"]);
 const realPlan = buildMilitaryFrontRenderPlan(realMap.military?.fronts || [], widthWorld);
 assert(realMap.military.fronts.length >= 2, "固定真实样本没有生成可验证战线");
 assert.equal(realPlan.arrows.length, 0, "固定真实样本的极近战线没有全部转为交战点");
 assert(realPlan.battlePoints.length > 0, "固定真实样本没有生成交战点");
 assert.equal(realPlan.collapsedFrontCount, realMap.military.fronts.length);
+assert.equal(realPlan.battlePoints.length, 1, "同一真实战事的两条短战线必须只画一个交战点");
+assert.deepEqual(realPlan.battlePoints[0].center.map(x => Math.round(x * 1000)), [220254, 197800]);
 
 const rendererSource = await readFile(new URL("../app/webgl-generator/src/renderer/placeholder-renderer.js", import.meta.url), "utf8");
 assert.match(rendererSource, /import \{pushMilitaryFrontLayer\} from "\.\/military-front-layer\.js";/, "主渲染器没有接入独立战线图层");

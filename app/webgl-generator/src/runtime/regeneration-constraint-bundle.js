@@ -209,8 +209,10 @@ export function captureRegenerationConstraintBundle(map, {domains = null, closur
       for (const capture of captures.values()) restoreLockedRegenerationSnapshots(targetMap, capture, rebuiltPolitics);
       if (rebuiltRivers) refreshMergedRivers(targetMap);
       if (rebuiltReligions) refreshMergedReligions(targetMap, bundle);
-      if (bundle.lockedDiplomacyRelations.length && targetMap.pack?.diplomacy !== diplomacyBefore) {
-        refreshMergedDiplomacy(targetMap, bundle, chronicle);
+      if (targetMap.pack?.diplomacy !== diplomacyBefore) {
+        if (bundle.lockedDiplomacyRelations.length) refreshMergedDiplomacy(targetMap, bundle, chronicle);
+        // 单独锁定的地区也在外交计算后才合回。只更新统计，不改变锁定对象或强制两国交战。
+        else if (bundle.lockedZones.length) updateZoneMetadata(targetMap.zones?.metadata, targetMap.zones?.zones, targetMap.pack?.cells);
       }
       if (reconcile) refreshMergedRoutes(targetMap, bundle, scope);
       return targetMap;

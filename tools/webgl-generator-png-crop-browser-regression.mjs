@@ -146,6 +146,9 @@ try {
   assert.equal(failureMessages.length, 1, JSON.stringify(failureMessages));
   assert.match(failureMessages[0], /^\[FMG health\] operation-failed /u);
   assert.deepEqual(pageErrors, []);
+  evidence.mark("legacy", {active: "transitions"});
+  compact.legacy = await checkLegacyTransitions(await context.newPage());
+  evidence.artifact.result.legacy = compact.legacy;
   evidence.succeed();
   console.log(JSON.stringify({ok: true, ...compact, performanceSignals}, null, 2));
 } catch (error) {
@@ -176,6 +179,90 @@ try {
 
 if (primaryError) throw primaryError;
 if (!evidence.artifact.ok) throw Object.assign(new Error(evidence.artifact.failure?.message || "PNG crop teardown failed"), {code: evidence.artifact.failure?.code || "png_crop_teardown_failed"});
+
+async function checkLegacyTransitions(page) {
+  const issues = [];
+  page.on("pageerror", error => issues.push(error.message));
+  page.on("console", message => { if (message.type() === "error") issues.push(message.text()); });
+  await page.goto(`http://127.0.0.1:${port}/`, {waitUntil: "domcontentloaded"});
+  await waitForApiReady(page, 180_000);
+  const previous = await page.evaluate(() => window.__webglGeneratorApp.runtimeOperation.getSnapshot().last?.id);
+  await page.locator("#import-map-file").setInputFiles(join(root, "tools/fixtures/webgl-map-v2-playable-legacy-notes.webfmg"));
+  await page.waitForFunction(id => {
+    const last = window.__webglGeneratorApp.runtimeOperation.getSnapshot().last;
+    return last?.id !== id && last?.name === "data.importMap" && last.status === "success";
+  }, previous);
+  await waitForApiReady(page, 180_000);
+  const report = await page.evaluate(async () => {
+    const api = window.webglGeneratorApi;
+    const {renderer, map, mapRevision} = window.__webglGeneratorApp;
+    const unwrap = result => {
+      if (!result?.ok) throw Error(JSON.stringify(result?.error || "同步调用未返回结果"));
+      return result.data;
+    };
+    const png = async options => unwrap(await api.data.exportPNG({download: false, includeMapOverlays: true, ...options})).dataUrl;
+    const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const activeIcons = () => renderer.cityIconLayer.instances.filter(item => item.visibilityFrom !== item.visibilityTarget
+      && item.visibilityStartedMs + renderer.cityIconLayer.transitionMs > performance.now()).length;
+    await pause(400);
+    const item = renderer.labelItems.find(label => label.targetKind === "city" && label.visible);
+    const city = map.settlements.cities.find(city => city?.id === item.targetId);
+    const burg = map.pack.burgs[city.burgId];
+    const expectName = name => {
+      const label = renderer.labelItems.find(row => row.targetKind === "city" && row.targetId === city.id);
+      const current = unwrap(api.objects.get({kind: "city", id: city.id}));
+      if ([city.name, burg.name, current.name, label?.text].some(value => value !== name)) throw Error("同步改名后城镇、城市与标签不一致");
+    };
+    const initial = mapRevision.getSnapshot();
+    const initialUploads = renderer.cityIconLayer.snapshot().modelUploads;
+    unwrap(api.edit.cities.rename(city.id, "桥山"));
+    expectName("桥山");
+    unwrap(api.edit.cities.rename(city.id, "松渡"));
+    expectName("松渡");
+    unwrap(api.history.undo());
+    expectName("桥山");
+    const stats = unwrap(api.info.runtimeStats());
+    if (stats.revision.mapRevision !== initial.mapRevision + 3 || stats.renderer.draw.sequence !== renderer.lastDraw.sequence) throw Error("同步状态读取滞后");
+    unwrap(api.history.redo());
+    unwrap(api.history.undo());
+    unwrap(api.history.redo());
+    expectName("松渡");
+    const uploads = renderer.cityIconLayer.snapshot().modelUploads - initialUploads;
+    const immediate = await png();
+    await pause(400);
+    const stable = await png();
+    const camera = JSON.stringify(renderer.camera);
+    const crop = {mode: "world", rect: {x: 435, y: 245, width: 380, height: 290}};
+    const projected = await png({crop, overlays: {labels: false}});
+    const animatingAfterCrop = activeIcons();
+    const restored = await png();
+    const noIcons = await png({crop, overlays: {labels: false, cityIcons: false}});
+    unwrap(await api.layers.setVisible("provinceLabels", false));
+    await pause(300);
+    unwrap(await api.layers.setVisible("provinceLabels", true));
+    await pause(40);
+    const labels = renderer.labelItems.filter(row => row.visible && row.targetKind === "province");
+    const early = await png({overlays: {cityIcons: false}});
+    await pause(350);
+    const late = await png({overlays: {cityIcons: false}});
+    const hidden = await png({overlays: {cityIcons: false, labels: false}});
+    return {
+      grid: map.grid.cells.i.length, icons: renderer.visibleCityIconCount, labels: labels.length, uploads, animatingAfterCrop,
+      sameEdit: immediate === stable, sameCamera: camera === JSON.stringify(renderer.camera), sameView: restored === stable,
+      includesIcons: projected !== noIcons, sameLabels: early === late, includesLabels: late !== hidden,
+      revisions: mapRevision.getSnapshot().mapRevision - initial.mapRevision, gl: renderer.gl.getError()
+    };
+  });
+  assert.deepEqual(issues, []);
+  assert.equal(report.grid, 10004);
+  assert.equal(report.revisions, 6);
+  assert(report.icons > 0 && report.labels > 0);
+  assert.equal(report.uploads, 0, "修改城名不得重新上传所有城镇图标");
+  assert.equal(report.animatingAfterCrop, 0, "还原相机时重新触发了图标淡入");
+  assert.equal(report.gl, 0);
+  for (const key of ["sameEdit", "sameCamera", "sameView", "includesIcons", "sameLabels", "includesLabels"]) assert.equal(report[key], true, key);
+  return report;
+}
 
 async function checkProjectedCrop(page) {
   const report = await page.evaluate(async () => {

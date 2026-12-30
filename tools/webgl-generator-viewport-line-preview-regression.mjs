@@ -34,6 +34,22 @@ for (const visibilityState of ["visible", "hidden"]) {
   assert.equal(now, 30);
 }
 
+// 松手前最后一片也要留出一次呈现机会。若此时又开始拖图，旧提交不得动选择层。
+for (const visibilityState of ["visible", "hidden"]) {
+  let now = 0, paints = 0, selected = 0;
+  const view = {document: {visibilityState}, performance: {now: () => now},
+    requestAnimationFrame: callback => { paints++; callback(now); }, scheduler: {yield: async () => {}}};
+  const renderer = Object.assign(Object.create(PlaceholderMapRenderer.prototype), {
+    map: {}, canvas: {ownerDocument: {defaultView: view}}, viewportInteractionKind: "pan",
+    dynamicBuffersDirty: {rivers: true, selection: true}, layerVisibility: {rivers: true},
+    updateRiverBufferAsync: async () => { now += 12; return true; },
+    updateSelectionBuffer: () => { selected++; }
+  });
+  assert.equal(await renderer.rebuildViewportDynamicBuffersAsync(() => !paints), visibilityState === "hidden");
+  assert.equal(paints, visibilityState === "visible" ? 1 : 0);
+  assert.equal(selected, visibilityState === "hidden" ? 1 : 0);
+}
+
 const identity = viewportBufferTransform(
   {scale: 2, offsetX: 0.25, offsetY: -0.4},
   {scale: 2, offsetX: 0.25, offsetY: -0.4}
@@ -78,7 +94,8 @@ const rendererSource = fs.readFileSync(
 );
 assert.match(rendererSource, /viewportBufferTransform\(this\.routeBufferCamera, this\.camera\)/);
 assert.match(rendererSource, /viewportBufferTransform\(this\.riverBufferCamera, this\.camera\)/);
-assert.match(rendererSource, /draw\(\{[^\n]+lineLayers = this\} = \{\}\)/);
+assert.match(rendererSource, /draw\(\{[^\n]+lineLayers = this, forExport = false\} = \{\}\)/);
+assert.match(rendererSource, /this\.cityIconLayer\.draw\(\{[^}]+settled: forExport,/, "导出终态不能成为视口预览的默认行为");
 assert.match(rendererSource, /viewportBufferTransform\(lineLayers\.riverBufferCamera, this\.camera\)/);
 assert.match(rendererSource, /if \(this\.layerVisibility\.routes && lineLayers\.routeVertexCount > 0\) \{\s+const routePreviewTransform = viewportBufferTransform\(lineLayers\.routeBufferCamera, this\.camera\);\s+gl\.bindBuffer\(gl\.ARRAY_BUFFER, lineLayers\.routeBuffer\);[\s\S]*layerOrder\.push\("routes"\)/);
 assert.match(rendererSource, /if \(this\.layerVisibility\.rivers && lineLayers\.riverVertexCount > 0\) \{\s+drawStableBlend\(gl, this\.multisampled, \(\) => drawLandMaskedTriangles\(gl, \{first: 0, count: lineLayers\.riverVertexCount\}\)\);\s+layerOrder\.push\("rivers"\)/);

@@ -71,7 +71,7 @@ const REGENERATION_RENDER_LAYERS = Object.freeze({
   states: Object.freeze(["state-paths", "province-paths", "political", "surface", "line", "point", "labels", "route", "picking"]),
   provinces: Object.freeze(["state-paths", "province-paths", "political", "surface", "line", "point", "labels", "route", "picking"]),
   markers: Object.freeze(["point", "labels", "picking"]),
-  diplomacy: Object.freeze(["surface", "line", "picking"]),
+  diplomacy: Object.freeze(["surface", "line", "labels", "picking"]),
   religions: Object.freeze(["surface", "picking"]),
   military: Object.freeze(["point", "line", "labels", "picking"]),
   zones: Object.freeze(["surface", "line", "labels"]),

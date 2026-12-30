@@ -99,80 +99,112 @@ export function placeHomelandLabel({item, screen, scale, sx, sy, sites, banks = 
     return {...g, box: bounds};
   });
   const cityCollides = overlapSummary(glyphs, box, obstacles, padding).count > 0;
-  const peerCollides = overlapSummary(glyphs, box, peers, padding).count > 0;
+  // 自动国名已经逐字缩进本土。远景仍用城名的 9–14 像素间隔会让窄国无故消失。
+  const peerPadding = Math.min(padding, Math.max(5, (item.resolvedStyle?.strokeWidth || 0) * 2));
+  const peerCollides = overlapSummary(glyphs, box, peers, peerPadding).count > 0;
   return {...layout, anchor, box, glyphs, fontSize: size, mapScale: scale, candidateIndex, rootSize: projected.rootSize,
     cityCollides, peerCollides, collides: cityCollides || peerCollides};
 }
 
-// 在固定的全图投影上一次排定。首都优先，省会按中景可见时的占地估计。
-// 优先保留原字形和折行。只有整组字仍在本土内、减少的遮挡足以抵偿偏移时才采用新位置。
+// 国名只在全图坐标中排一次。固定字号的城名随镜头放大向城市靠近，预留这段范围。
+// 小省缺少能平移的余地，在国名首次定位时给它们留下一个字的净空。
 function avoidSeatLabels(result, item, sites, sx, sy, fits) {
-  const seats = item.homelandSeats;
-  if (!result || !seats?.length) return result;
+  if (!result || !(item.homelandSeats?.length || item.homelandProvinces?.length)) return result;
   const {layout, site, fontSize} = result;
-  const ink = layout.glyphs.filter(g => g.character.trim()).map(g => g.box);
   const margin = Math.max(2, fontSize * 0.12);
-  const obstacles = seats.map(s => {
-    const scale = s.capital ? 1 : 1.8;
+  const tiny = item.homelandProvinces?.some(p => p.area * sx * sy < p.size ** 2);
+  const obstacles = [];
+  for (const s of item.homelandSeats || []) {
+    const scale = s.capital ? 1 : 1.55;
     const x = (s.x - site.x) * sx, y = (s.y - site.y) * sy;
-    return {left: x - s.width / (2 * scale), right: x + s.width / (2 * scale),
-      top: y - (s.gap + s.height) / scale, bottom: y + 1, capital: s.capital};
-  });
-  const cost = (dx, dy, boxes = ink, capitalsOnly = false) => {
+    const half = (s.width / 2 + 1) / scale;
+    obstacles.push({left: x - half, right: x + half, top: y - (s.gap + s.height + 1) / scale,
+      bottom: y + 1, weight: s.capital ? 40 : 8});
+    // 小省挤占净空时，仍先保护两倍至国名淡出前实际显示的城名字面。
+    if (tiny) obstacles.push({left: x - s.width / 4, right: x + s.width / 4, top: y - (s.gap + s.height) / 2,
+      bottom: y - s.gap / 2.8, weight: 160});
+  }
+  for (const p of item.homelandProvinces || []) {
+    const room = Math.sqrt(p.area * sx * sy);
+    if (!(room < 2.5 * p.size)) continue;
+    const x = (p.x - site.x) * sx, y = (p.y - site.y) * sy;
+    const r = Math.max(2, p.size * 0.86 - room / 4);
+    obstacles.push({left: x - r, right: x + r, top: y - r, bottom: y + r, weight: room < p.size ? 32 : 1});
+  }
+  const ink = row => row.glyphs.filter(g => g.character.trim()).map(g => g.box);
+  const cost = (dx, dy, boxes, limit) => {
     let sum = 0;
     for (const rect of obstacles) for (const b of boxes) {
-      if (capitalsOnly && !rect.capital) continue;
       const w = Math.min(rect.right, b.right + dx) - Math.max(rect.left, b.left + dx);
       if (w <= 0) continue;
       const h = Math.min(rect.bottom, b.bottom + dy) - Math.max(rect.top, b.top + dy);
-      if (h > 0) sum += w * h * (rect.capital ? 6 : 1);
+      if (h > 0) sum += w * h * rect.weight;
+      if (sum >= limit) return sum;
     }
     return sum;
   };
-  const start = cost(0, 0);
-  if (start < 10) return result;
-  let score = start, winner;
-  const sample = (x, y) => {
-    const distance = Math.hypot(x, y);
-    if (distance > fontSize * 3 || distance * 2 >= score) return;
-    const value = cost(x, y) + distance * 2;
-    if (value >= score) return;
-    const candidate = {x: site.x + x / sx, y: site.y + y / sy};
-    if (!ink.every(box => fits(box, margin, candidate))) return;
-    winner = candidate;
-    score = value;
+  let score = cost(0, 0, ink(layout), Infinity);
+  if (score === 0) return result;
+  let winner = result;
+  const place = (row, penalty) => {
+    const boxes = ink(row);
+    const sample = (x, y) => {
+      const distance = Math.hypot(x, y);
+      const offset = distance * 0.5 + penalty;
+      if (distance > fontSize * 3 || offset >= score) return;
+      const value = cost(x, y, boxes, score - offset) + offset;
+      if (value >= score) return;
+      const candidate = {x: site.x + x / sx, y: site.y + y / sy};
+      if (!boxes.every(box => fits(box, margin, candidate))) return;
+      score = value;
+      winner = {...result, site: candidate, layout: row};
+    };
+    const b = row.box;
+    for (const rect of obstacles) {
+      if (!boxesOverlap(b, rect, 0)) continue;
+      for (const delta of [0, -1, 1, -2, 2, -4, 4]) {
+        const shift = delta * fontSize / 5;
+        sample(rect.left - b.right - 1, shift);
+        sample(rect.right - b.left + 1, shift);
+        sample(shift, rect.top - b.bottom - 1);
+        sample(shift, rect.bottom - b.top + 1);
+      }
+    }
+    if (score > fontSize) {
+      const divisions = row.spacing > fontSize * 0.6 ? 12 : 5;
+      const step = fontSize / divisions;
+      for (let radius = 1; radius <= divisions * 1.8 && score > radius * step / 2; radius++) {
+        for (let i = -radius; i < radius; i++) {
+          sample(i * step, -radius * step);
+          sample(-i * step, radius * step);
+          sample(-radius * step, -i * step);
+          sample(radius * step, i * step);
+        }
+      }
+    }
+    for (const candidate of sites || []) sample((candidate.x - site.x) * sx, (candidate.y - site.y) * sy);
   };
-  for (const rect of obstacles) {
-    const b = layout.box;
-    if (!boxesOverlap(b, rect, 0)) continue;
-    for (const delta of [0, -1, 1, -2, 2, -4, 4]) {
-      const shift = delta * fontSize / 5;
-      sample(rect.left - b.right - 1, shift);
-      sample(rect.right - b.left + 1, shift);
-      sample(shift, rect.top - b.bottom - 1);
-      sample(shift, rect.bottom - b.top + 1);
+  place(layout, 0);
+  // 平移不能同时避开城名和边界时，只在原轴附近微调。跨海排字、手调及缩写保留原形。
+  if (layout.lines && !layout.splitAt && score > fontSize && /^[\p{Script=Han}]{2,}$/u.test(item.text)
+    && layout.glyphs.map(g => g.character).join("") === item.text) {
+    const rows = splitHomelandName(item.text, item.state?.name?.trim() || item.text);
+    const variants = rows?.every(line => Array.from(line).length >= 2) ? [rows, [item.text]] : [[item.text]];
+    const axis = item.rotation;
+    for (const tilt of axis ? [0, axis, axis - 8, axis + 8] : [0]) {
+      const angle = tilt < -45 ? tilt + 180 : tilt;
+      for (const lines of variants) {
+        if (score <= fontSize || (Math.abs(angle - layout.rotation) < 0.05 && lines.length === layout.lines)) continue;
+        place(homelandLineLayout(lines, item.resolvedStyle, fontSize, angle, true), fontSize);
+        // 两字之间留出缝隙，让单格省名仍有落点。
+        if (!tiny || item.text.length !== 2 || score <= fontSize) continue;
+        for (const gap of [0.5, 0.75]) {
+          place(homelandLineLayout(lines, item.resolvedStyle, fontSize, angle, true, fontSize * gap), fontSize * (1 + gap));
+        }
+      }
     }
   }
-  const placed = winner ? {...result, site: winner} : result;
-  // 狭长国名可能只剩首都正上方这一条可用横带。仅在平移无解时试用同字号的完整双行国名。
-  if (layout.lines !== 1 || layout.rotation || !sites?.length || !/^[\p{Script=Han}]{4,}$/u.test(item.text)
-    || layout.glyphs.map(g => g.character).join("") !== item.text
-    || !cost((placed.site.x - site.x) * sx, (placed.site.y - site.y) * sy, ink, true)) return placed;
-  const rows = splitHomelandName(item.text, item.state?.name?.trim() || item.text);
-  if (!rows || rows.some(line => Array.from(line).length < 2)) return placed;
-  const wrapped = homelandLineLayout(rows, item.resolvedStyle, fontSize, 0, true);
-  const boxes = wrapped.glyphs.map(g => g.box);
-  let alternative;
-  for (const candidate of sites) {
-    const x = (candidate.x - site.x) * sx, y = (candidate.y - site.y) * sy;
-    const distance = Math.hypot(x, y);
-    if (distance > fontSize * 3 || cost(x, y, boxes, true)) continue;
-    const value = cost(x, y, boxes) + 2 * (distance + fontSize);
-    if (value >= score || !boxes.every(box => fits(box, margin, candidate))) continue;
-    alternative = {...result, layout: wrapped, site: candidate};
-    score = value;
-  }
-  return alternative || placed;
+  return winner;
 }
 
 function scaleBox(box, scale) {
@@ -584,22 +616,16 @@ export function restorePoliticalLabelPlacementSnapshot(item, screen) {
 function fallbackPlacement(item, screen, targetKind, rotation) {
   const layout = createPoliticalLabelGlyphLayout(item?.text, item?.resolvedStyle, {targetKind, rotation, bend: 0});
   const anchor = {x: finite(screen?.x), y: finite(screen?.y)};
+  return placePoliticalGlyphs(layout, anchor, positive(item?.resolvedStyle?.fontSize, targetKind === "state" ? 30 : 18));
+}
+
+export function placePoliticalGlyphs(layout, anchor, fontSize, obstacles = [], peers = [], padding = 0) {
   const glyphs = layout.glyphs.map(glyph => ({...glyph, box: translateBox(glyph.box, anchor.x, anchor.y)}));
-  return {
-    anchor,
-    glyphs,
-    box: translateBox(layout.box, anchor.x, anchor.y),
-    rootSize: symmetricRootSize(layout.box, positive(item?.resolvedStyle?.fontSize, targetKind === "state" ? 30 : 18)),
-    bend: 0,
-    rotation,
-    spacing: layout.spacing,
-    candidateIndex: 0,
-    cityCollides: false,
-    peerCollides: false,
-    collides: false,
-    onScreen: true,
-    score: Infinity
-  };
+  const box = translateBox(layout.box, anchor.x, anchor.y);
+  const cityCollides = overlapSummary(glyphs, box, obstacles, padding).count > 0;
+  const peerCollides = overlapSummary(glyphs, box, peers, padding).count > 0;
+  return {...layout, anchor, glyphs, box, rootSize: symmetricRootSize(layout.box, fontSize), candidateIndex: 0,
+    cityCollides, peerCollides, collides: cityCollides || peerCollides, onScreen: true, score: Infinity};
 }
 
 function politicalCandidateSpecs(fontSize, rotation, locked) {

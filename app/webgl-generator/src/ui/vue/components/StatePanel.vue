@@ -461,6 +461,7 @@ function handleActionSelect(key) {
 }
 
 function beginTopologyDraft(kind) {
+  props.callbacks.onBeginTopology?.();
   if (!topologyActionActive() || topologySourceStateId.value === null) {
     topologySourceStateId.value = Number(selected.value?.id) || null;
     mergeOtherStateId.value = activeStateNeighbors(props.state.map, topologySourceStateId.value)[0]?.value ?? null;

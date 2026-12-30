@@ -209,8 +209,8 @@ for (const functionName of ["buildRouteMeshVerticesAsync", "buildRiverMeshVertic
 }
 assert.match(rendererSource, /const camera = snapshotCamera\(this\.camera\)[\s\S]{0,500}?buildRouteMeshVerticesAsync/, "异步道路构建必须使用 camera snapshot");
 assert.match(rendererSource, /const camera = snapshotCamera\(this\.camera\)[\s\S]{0,300}?buildRiverMeshVerticesAsync/, "异步河流构建必须使用 camera snapshot");
-assert.match(pngSource, /markViewportBuffersDirty\?\.\(\)[\s\S]{0,120}?draw\(\{updateDynamicBuffers: true, updateOverlay: true\}\)/, "PNG 世界范围必须复用 dirty + draw 动态线层路径");
-assert.match(pngSource, /function copyWebglCanvasTo2d[\s\S]{0,400}?renderer\.draw\(\{drawCityIcons: includeCityIcons\}\)/, "PNG 像素读取前必须复用 renderer.draw 并保留城镇实例导出选项");
+assert.match(pngSource, /markViewportBuffersDirty\?\.\(\)[\s\S]{0,120}?draw\(\{updateDynamicBuffers: true, updateOverlay: true, forExport: true\}\)/, "PNG 世界范围必须复用 dirty + draw 动态线层路径且还原时不重播动画");
+assert.match(pngSource, /function copyWebglCanvasTo2d[\s\S]{0,400}?renderer\.draw\(\{drawCityIcons: includeCityIcons, lineLayers: lineLayers \|\| undefined, forExport: true\}\)/, "PNG 像素读取前必须复用 renderer.draw 并保留城镇实例与线层导出选项");
 
 // Several broad channels crossing a very narrow highland would each drown it
 // if only average spacing, source height or single-river coverage were tested.

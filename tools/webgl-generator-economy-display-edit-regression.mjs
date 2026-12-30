@@ -9,6 +9,7 @@ import {
 } from "../app/webgl-generator/src/generator/economy-display-properties.js";
 import {createSetGoodDisplayCommand, createSetMarketDisplayCommand} from "../app/webgl-generator/src/runtime/economy-edit-commands.js";
 import {EditHistory} from "../app/webgl-generator/src/runtime/edit-history.js";
+import {captureCommandMapReplicaWrites} from "../app/webgl-generator/src/runtime/map-replica-command-patch.js";
 import {createMapDocument, parseMapDocument, stringifyMapDocument} from "../app/webgl-generator/src/runtime/map-file-io.js";
 import {API_METHODS} from "../app/webgl-generator/src/runtime/api-contract.js";
 
@@ -57,6 +58,22 @@ const roundtrip = parseMapDocument(stringifyMapDocument(createMapDocument(map, m
 assert.deepEqual(normalizeGoodDisplayProperties(roundtrip.pack.goods[good.i]), normalizeGoodDisplayProperties(map.pack.goods[good.i]));
 assert.deepEqual(normalizeMarketDisplayProperties(roundtrip.pack.markets[market.i]), normalizeMarketDisplayProperties(map.pack.markets[market.i]));
 assert.equal(economyNumericChecksum(roundtrip), numericBefore);
+
+// 压缩旧表与稀疏镜像各按本表下标同步，下一次计算从 pack 读取。
+for (const [key, item, command, field] of [
+  ["goods", good, createSetGoodDisplayCommand(good.i, {label: "新米"}), "label"],
+  ["markets", market, createSetMarketDisplayCommand(market.i, {name: "新集"}), "name"]
+]) {
+  const detached = {pack: {[key]: [structuredClone(item)]}, economy: {[key]: [null, null, structuredClone(item)]}};
+  const original = item[field];
+  for (const [action, value] of [["apply", key === "goods" ? "新米" : "新集"], ["revert", original]]) {
+    command[action]({map: detached});
+    const writes = captureCommandMapReplicaWrites({map: detached, command});
+    assert.deepEqual(writes.map(w => [w.path, w.mode, w.ranges.map(r => [r.start, r.values.length, r.values[0][field]])]), [
+      ["pack." + key, "ranges", [[0, 1, value]]], ["economy." + key, "ranges", [[2, 1, value]]]
+    ]);
+  }
+}
 
 const oldDocument = createMapDocument(generatePlaceholderMap({seed: "economy-display-old-map", cellsTarget: 1000}), {});
 const oldGood = oldDocument.map.pack.goods.find(item => item?.i);

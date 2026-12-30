@@ -132,9 +132,10 @@ function inspectSocialLifecycle(map, kind, input) {
       ...(input.options && typeof input.options === "object" ? input.options : {}),
       kind,
       id
-    });
+    }, {targeted: true});
     if (!inspection.valid) return reject(inspection.code || "expansion-invalid", inspection.reason || `${label}扩张预检未通过`);
-    if (!inspection.changed) return reject(inspection.code === "regeneration_locked_noop" ? inspection.code : "expansion-unchanged", `${label}扩张没有变化`);
+    if (inspection.code === "regeneration_locked_noop") return reject(inspection.code, inspection.reason);
+    if (!inspection.changed) return reject("expansion-unchanged", `${label}扩张没有变化`);
     return allow(
       `可更新${label} #${id} 的中心、参数或覆盖范围`,
       [{kind, id}],

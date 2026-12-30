@@ -40,6 +40,7 @@ export function createRenderRequestSourceBinding(source, {
   sourceRevisionDelta = 0,
   topologyRevisionDelta = 0,
   replacesSurface = false,
+  commitsSurfacePatch = false,
   surfaceOwner = null
 } = {}) {
   const normalized = normalizeRenderSourceBinding(source, "renderRequest.source");
@@ -47,12 +48,20 @@ export function createRenderRequestSourceBinding(source, {
   const requestedTopologyRevision = normalized.topologyRevision
     + nonNegativeInteger(topologyRevisionDelta, "renderRequest.topologyRevisionDelta");
   let topologyRevision = requestedTopologyRevision;
+  if (commitsSurfacePatch && (replacesSurface || !surfaceOwner || sourceRevisionDelta !== 1 || topologyRevisionDelta !== 1)) {
+    throw bindingError("renderRequest.commitsSurfacePatch", "地表颜色补丁须由当前资源提交一次配对修订");
+  }
   if (!replacesSurface && surfaceOwner) {
     const surface = normalizeRenderResourceBinding(surfaceOwner, "renderRequest.surfaceOwner");
     if (surface.mapIdentity !== normalized.mapIdentity) {
       throw bindingError("renderRequest.surfaceOwner.mapIdentity", "局部 render request 与当前 surface identity 不一致");
     }
-    topologyRevision = surface.topologyRevision;
+    // 事务颜色补丁沿用几何，但要与地图同步前进。纯展示或其它图层的请求仍沿用原拓扑。
+    if (commitsSurfacePatch) {
+      if (surface.sourceRevision !== normalized.sourceRevision || surface.topologyRevision !== normalized.topologyRevision) {
+        throw bindingError("renderRequest.surfaceOwner", "颜色补丁与当前地表修订不一致");
+      }
+    } else topologyRevision = surface.topologyRevision;
   }
   return normalizeRenderSourceBinding({
     mapIdentity: normalized.mapIdentity,

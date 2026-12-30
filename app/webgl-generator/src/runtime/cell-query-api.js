@@ -25,16 +25,8 @@ const QUERY_FIELDS = new Set([
   "packCellId",
   "consistency"
 ]);
-const FILTER_FIELDS = new Set([
-  "land",
-  "stateId",
-  "provinceId",
-  "cultureId",
-  "religionId",
-  "featureId",
-  "biomeId",
-  "consistency"
-]);
+const FILTER_COLUMNS = {stateId: "state", provinceId: "province", cultureId: "culture", religionId: "religion", featureId: "f", biomeId: "biome"};
+const FILTER_FIELDS = new Set(["land", ...Object.keys(FILTER_COLUMNS), "consistency"]);
 const DEFAULT_QUERY_FIELDS = Object.freeze(["id", "height", "featureId", "stateId", "provinceId"]);
 const DEFAULT_QUERY_LIMIT = 100;
 const MAX_QUERY_LIMIT = 1000;
@@ -176,19 +168,27 @@ export function queryCells(map, query = {}, revision = null) {
     fields
   }));
   const ids = cellIds(map, space);
-  const mapping = buildCellMapping(map);
-  const matched = [];
-
-  for (const id of ids) {
-    const row = buildQueryRow(map, {space, id}, mapping);
-    if (matchesFilter(row, filter)) matched.push(row);
-  }
+  // 普通分页只需统计匹配的编号。跨层归属和一致性检查只在筛选或投影明确依赖时构建。
+  const cells = cellsForSpace(map, space);
+  const includeDiagnostics = fields.includes("consistency");
+  const needsMapping = filter.consistency || includeDiagnostics
+    || fields.includes(space === "grid" ? "packCellId" : "gridCellId");
+  const mapping = needsMapping ? buildCellMapping(map) : null;
+  const conditions = Object.entries(FILTER_COLUMNS).filter(([key]) => filter[key] !== undefined)
+    .map(([key, column]) => [cells[column], filter[key]]);
+  const matched = Object.keys(filter).length ? ids.filter(id => {
+    for (const [values, value] of conditions) if (optionalInteger(values?.[id]) !== value) return false;
+    if (filter.land !== undefined && Boolean(featureForCell(map, space, optionalInteger(cells.f?.[id]))?.land) !== filter.land) return false;
+    if (!filter.consistency) return true;
+    const diagnostics = buildDiagnostics(map, {space, id}, mapping);
+    return filter.consistency.every(code => diagnostics.length ? diagnostics.some(item => item.code === code) : code === "ok");
+  }) : ids;
 
   const offset = decodeCursor(query.cursor, contextSignature, matched.length, signCursor);
   const page = matched.slice(offset, offset + limit);
   const nextOffset = offset + page.length;
   return {
-    items: page.map(row => projectRow(row, fields)),
+    items: page.map(id => projectRow(buildQueryRow(map, {space, id}, mapping, includeDiagnostics ? null : []), fields)),
     count: page.length,
     total: matched.length,
     limit,
@@ -345,7 +345,7 @@ function buildCellSnapshot(map, ref, options, mapping) {
 function buildQueryRow(map, ref, mapping, diagnostics = null) {
   const cells = cellsForSpace(map, ref.space);
   const center = cellCenter(map, ref);
-  const mapped = mappingForRef(mapping, ref);
+  const mapped = mapping && mappingForRef(mapping, ref);
   const featureId = optionalInteger(cells.f?.[ref.id]);
   const feature = featureForCell(map, ref.space, featureId);
   const cellDiagnostics = diagnostics || buildDiagnostics(map, ref, mapping);
@@ -369,8 +369,8 @@ function buildQueryRow(map, ref, mapping, diagnostics = null) {
     precipitation: optionalNumber(cells.prec?.[ref.id]),
     population: finiteNumber(cells.pop?.[ref.id]),
     burgId,
-    gridCellId: ref.space === "grid" ? ref.id : mapped.gridCell,
-    packCellId: ref.space === "pack" ? ref.id : mapped.primaryPackCell,
+    gridCellId: ref.space === "grid" ? ref.id : mapped?.gridCell,
+    packCellId: ref.space === "pack" ? ref.id : mapped?.primaryPackCell,
     consistency: cellDiagnostics.length ? cellDiagnostics.map(item => item.code) : ["ok"]
   };
 }
@@ -584,7 +584,7 @@ function normalizeFilter(filter = {}) {
     if (typeof filter.land !== "boolean") throw cellApiError("invalid_argument", "filter.land 必须是布尔值");
     normalized.land = filter.land;
   }
-  for (const key of ["stateId", "provinceId", "cultureId", "religionId", "featureId", "biomeId"]) {
+  for (const key of Object.keys(FILTER_COLUMNS)) {
     if (filter[key] === undefined) continue;
     normalized[key] = integerInRange(filter[key], 0, Number.MAX_SAFE_INTEGER, `filter.${key}`);
   }
@@ -658,15 +658,6 @@ function normalizeFields(fields) {
   const unknown = normalized.filter(field => !QUERY_FIELDS.has(field));
   if (unknown.length) throw cellApiError("invalid_argument", `未知 Cell 查询字段：${unknown.join("、")}`);
   return normalized;
-}
-
-function matchesFilter(row, filter) {
-  if (filter.land !== undefined && row.land !== filter.land) return false;
-  for (const key of ["stateId", "provinceId", "cultureId", "religionId", "featureId", "biomeId"]) {
-    if (filter[key] !== undefined && row[key] !== filter[key]) return false;
-  }
-  if (filter.consistency && !filter.consistency.every(code => row.consistency.includes(code))) return false;
-  return true;
 }
 
 function projectRow(row, fields) {
@@ -745,7 +736,9 @@ function cursorSigner(revision) {
 
 function cellIds(map, space) {
   const cells = cellsForSpace(map, space);
-  const source = iterableValues(cells.i).map(Number).filter(id => Number.isSafeInteger(id) && id >= 0);
+  const ids = iterableValues(cells.i);
+  if (ids.length && ids.every((id, index) => id === index)) return ids;
+  const source = ids.map(Number).filter(id => Number.isSafeInteger(id) && id >= 0);
   if (source.length) return [...new Set(source)].sort((a, b) => a - b);
   const count = inferCellCount(cells);
   return Array.from({length: count}, (_, id) => id);

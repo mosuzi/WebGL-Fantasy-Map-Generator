@@ -146,13 +146,18 @@ const {sites: inlandSites} = homelandLabelSites(outline, 30, 30, 0);
 assert.equal(homelandLabelSites(outline, 30, 30, 0).sites, inlandSites);
 assert.ok(inlandSites.length && inlandSites.every(site => homelandContainsBox(outline, site.x, site.y, site.x, site.y)));
 const ringLabel = {text: "燕王国", state: {name: "燕"}, resolvedStyle: {fontSize: 11}, x: 30, y: 30, rotation: 0};
-const onRing = sites => placeHomelandLabel({
-  item: ringLabel, screen: {x: 30, y: 30}, sx: 1, sy: 1, scale: 1, sites, obstacles: [], peers: [], padding: 0,
+const onRing = (sites, options = {}) => placeHomelandLabel({
+  item: ringLabel, screen: {x: 30, y: 30}, sx: 1, sy: 1, scale: 1, sites, obstacles: [], peers: [], padding: 0, ...options,
   fits: (box, margin, site) => homelandContainsBox(outline,
     site.x + box.left - margin, site.y + box.top - margin, site.x + box.right + margin, site.y + box.bottom + margin)
 });
 assert.equal(onRing([{x: 30, y: 30}]), null);
 assert.equal(onRing(inlandSites)?.glyphs.map(g => g.character).join(""), "燕王国");
+const east = onRing(inlandSites).box.right;
+const neighborAt = gap => ({left: east + gap, right: east + gap + 20, top: -1, bottom: 80});
+assert.equal(onRing(inlandSites, {padding: 9, peers: [neighborAt(5.7)]}).peerCollides, false, "有足够净空的微国要显示");
+assert.equal(onRing(inlandSites, {padding: 9, peers: [neighborAt(4)]}).peerCollides, true, "紧邻国名仍需避让");
+assert.equal(onRing(inlandSites, {padding: 9, obstacles: [neighborAt(5.7)]}).cityCollides, true, "不得改变城名的避让距离");
 const bayMap = structuredClone(ringMap);
 bayMap.pack.vertices.p = bayMap.pack.vertices.p.map(([x, y]) => [[0, 80, 105, 185][x / 20], y * 2]);
 const bay = homelandOutline(bayMap, new Set([0, 2, 3, 5, 6, 7, 8]));

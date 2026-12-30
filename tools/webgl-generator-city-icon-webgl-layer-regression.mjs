@@ -24,6 +24,7 @@ import {
   cityIconRoleScale,
   cityIconScaleVisibility,
   cityIconSizeFactor,
+  cityIconSpacingLimits,
   createCityIconWebglLayer,
   packCityIconInstances
 } from "../app/webgl-generator/src/renderer/city-icon-layer.js";
@@ -55,6 +56,38 @@ assert(Math.abs(cityIconOutlineCssLimit(22.1) - 11.7075) < 0.001, "名称宽度�
 assert.equal(cityIconOutlineCssLimit(8), 5.4, "极短名称没有使用最小可辨轮廓上限");
 assert.equal(cityIconOutlineCssLimit(80), 12.1, "长名称没有使用最大轮廓上限");
 assert(CITY_ICON_SCALE_FADE_WIDTH > 0, "缩放阈值必须有非零平滑带");
+{
+  const pair = [{x: 1078.42682, y: 431.25347, scale: "city"}, {x: 1078.41, y: 429.68, scale: "village"},
+    {x: 1140, y: 500, scale: "city"}].map((p, id) => ({...p, id, minScale: 1.2, maxSizeFactor: 1.3, roles: []}));
+  const original = structuredClone(pair);
+  const limits = cityIconSpacingLimits(pair, 4, 4.27, 4);
+  assert.deepEqual([...limits.keys()].map(x => x.id).sort(), [0, 1], "只限制近邻，保留孤立城镇尺寸");
+  const size = p => cityIconCssSize(4, p.scale, CITY_ICON_BASE_CSS_SIZE, limits.get(p), p.roles);
+  assert.ok((pair[0].y - pair[1].y) * 4 > size(pair[0]).height * 0.82 + size(pair[1]).height * 0.18);
+  assert.deepEqual(cityIconSpacingLimits([...pair].reverse(), 4, 4.27, 4), limits);
+  assert.equal(cityIconSpacingLimits(pair, 12, 12.8, 12).size, 0, "放大后两座城恢复原始尺寸");
+  assert.deepEqual(pair, original);
+  const uploads = [];
+  const renderer = {cityIconItems: pair, camera: {scale: 4}, map: {metadata: {graphWidth: 1440, graphHeight: 960}},
+    cityIconLayer: {updateInstanceStates: changes => uploads.push(changes)}};
+  const sync = () => PlaceholderMapRenderer.prototype.updateCityIconSpacing.call(renderer, {width: 1536, height: 960});
+  sync();
+  renderer.camera.offsetX = 0.8;
+  sync();
+  assert.equal(uploads.length, 1, "纯平移不重新上传");
+  assert.deepEqual(uploads[0].map(o => o.id), [0, 1]);
+  pair[0].y += 10;
+  PlaceholderMapRenderer.prototype.updateCityIconSpacing.call(renderer, {width: 1536, height: 960}, true);
+  assert.deepEqual(uploads[1], [{id: 0, maxSizeFactor: 1.3}, {id: 1, maxSizeFactor: 1.3}]);
+  pair[0].y -= 10;
+  renderer.camera.scale = 4.5;
+  sync();
+  assert.equal(uploads[2].length, 2);
+  renderer.camera.scale = 1;
+  sync();
+  assert.deepEqual(uploads[3], uploads[1]);
+}
+
 assert.equal(CITY_ICON_INSTANCE_FLOATS, 11, "实例属性分母必须覆盖名称宽度上限");
 assert.equal(CITY_ICON_INSTANCE_STRIDE_BYTES, 44, "实例 stride 必须与 11 个 float 一致");
 const packedInstance = packCityIconInstances([{id: 7, x: 10, y: 20, silhouette: "capital", scale: "city", roles: ["port"], maxSizeFactor: 0.625}], {nowMs: 90});
@@ -411,6 +444,14 @@ function testStandaloneStateContract() {
   assert.equal(gl.queryCounts.getParameter, 8, "独立默认恢复的 getParameter 分母漂移");
   assert.equal(gl.queryCounts.isEnabled, 2, "独立默认恢复的 isEnabled 分母漂移");
   assert.equal(gl.calls.filter(call => call.name === "drawArraysInstanced").length, 1, "独立默认 draw 未保持单次 instanced draw");
+
+  const settled = createLayerHarness(gl);
+  gl.resetCalls();
+  settled.draw(drawOptions({settled: true}));
+  settled.draw(drawOptions());
+  const transitions = gl.calls.filter(call => call.name === "uniform1f" && call.args[0] === settled.locations.transitionMs);
+  assert.deepEqual(transitions.map(call => call.args[1]), [0, 150], "导出终态影响了随后的图标动画");
+  assert.match(CITY_ICON_FRAGMENT_SHADER_SOURCE, /u_transitionMs > 0\.0 \? mix\(v_visibilityFrom, v_visibilityTarget, transitionProgress\) : v_visibilityTarget/);
 
   const optOut = createLayerHarness(gl);
   gl.resetCalls();

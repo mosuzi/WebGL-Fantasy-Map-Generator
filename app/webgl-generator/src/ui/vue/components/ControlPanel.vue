@@ -1556,15 +1556,24 @@ async function loadLocalLabelFonts() {
   localFontsLoading.value = true;
   try {
     const fonts = await window.queryLocalFonts();
+    // Chrome 拒绝访问时也可能返回空数组，不能把未授权的字体标成缺失。
+    const permission = !fonts.length && await navigator.permissions?.query({name: "local-fonts"}).catch(() => null);
+    if (permission?.state === "denied") {
+      localFontCatalog.value = [];
+      localFontsLoaded.value = false;
+      localFontsMessage.value = "未获得本机字体访问权限，可在浏览器允许后重试。";
+      return;
+    }
     localFontCatalog.value = createLocalFontFamilyOptions(fonts);
     localFontsLoaded.value = true;
     localFontsMessage.value = localFontCatalog.value.length
       ? `已读取 ${localFontCatalog.value.length} 个本机字体族。`
       : "浏览器没有返回可用的本机字体；仍可使用内置字体。";
   } catch (error) {
+    localFontCatalog.value = [];
     localFontsLoaded.value = false;
     localFontsMessage.value = error?.name === "NotAllowedError"
-      ? "未获得本机字体访问权限；仍可使用内置字体。"
+      ? "未获得本机字体访问权限，可在浏览器允许后重试。"
       : "读取本机字体失败；仍可使用内置字体。";
   } finally {
     localFontsLoading.value = false;

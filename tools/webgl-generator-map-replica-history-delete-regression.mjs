@@ -109,8 +109,17 @@ assertCode(() => normalizeMapReplicaPatch({
   patchId: "delete-unregistered",
   baseRevision: 3,
   targetRevision: 4,
-  writes: [{path: "__proto__.stale", mode: "delete"}]
+  writes: [{path: "unregistered.stale", mode: "delete"}]
 }), "map_replica_path_unregistered");
+for (const key of ["__proto__", "prototype", "constructor"]) {
+  assertCode(() => normalizeMapReplicaPatch({
+    mapIdentity: "history-delete-map",
+    patchId: "delete-invalid-path",
+    baseRevision: 3,
+    targetRevision: 4,
+    writes: [{path: `${key}.stale`, mode: "delete"}]
+  }), "map_replica_path_invalid");
+}
 
 console.log(JSON.stringify({
   ok: true,

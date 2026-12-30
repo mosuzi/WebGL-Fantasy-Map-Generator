@@ -19,7 +19,20 @@ const CULTURE_TYPE_SET = new Set(CULTURE_EXPANSION_TYPES);
 const RELIGION_SCOPE_SET = new Set(RELIGION_EXPANSION_SCOPES);
 const DOWNSTREAM_STALE = Object.freeze(["markers", "zones", "military", "economy", "diplomacy"]);
 
-export function inspectSocialExpansion(map, request = {}) {
+// 单对象编辑遇到目标锁会跳过。整批重建仍由领域命令先隐藏、后合回。
+export function inspectSocialExpansion(map, request = {}, {targeted = false} = {}) {
+  const input = validateSocialExpansionParameters(map, request, {targeted});
+  if (input.code !== "ok") return input;
+  const {request: normalized, next, centerChanged, parameterChanges} = input;
+  const {changedPackCells, changedGridCells, linkedReligionPackCells} = input.mode === SOCIAL_EXPANSION_MODE.REEXPAND
+    ? simulateReexpansion(map, normalized, next)
+    : {changedPackCells: 0, changedGridCells: 0, linkedReligionPackCells: 0};
+  const changed = centerChanged || parameterChanges.length > 0 || changedPackCells > 0 || changedGridCells > 0 || linkedReligionPackCells > 0;
+  return {...input, changedPackCells, changedGridCells, linkedReligionPackCells, changed};
+}
+
+// 确认时只校验输入。是否有变化由执行端依据当次地图完整预检。
+export function validateSocialExpansionParameters(map, request = {}, {targeted = false} = {}) {
   if (request?.mode !== undefined && request.mode !== SOCIAL_EXPANSION_MODE.SAVE && request.mode !== SOCIAL_EXPANSION_MODE.REEXPAND) {
     const normalized = normalizeRequest(request);
     return invalidInspection(normalized, "执行方式必须是 save 或 reexpand", "invalid-mode");
@@ -29,7 +42,9 @@ export function inspectSocialExpansion(map, request = {}) {
   const store = getPrimaryStore(map, config);
   const item = store?.[normalized.id];
   if (!item || item.removed || normalized.id <= 0) return invalidInspection(normalized, `${config.label}不存在或已删除`, "missing-object");
-  if (normalized.mode === SOCIAL_EXPANSION_MODE.REEXPAND && isSocialObjectLocked(map, normalized.kind, normalized.id)) {
+  const locked = isSocialObjectLocked(map, normalized.kind, normalized.id);
+  if (normalized.mode === SOCIAL_EXPANSION_MODE.REEXPAND && locked) {
+    if (targeted) return lockedTargetInspection(normalized, currentEditableValues(item, config));
     return lockedPostMergeInspection(normalized, item, config);
   }
 
@@ -44,18 +59,9 @@ export function inspectSocialExpansion(map, request = {}) {
     if (!centerResult.valid) return invalidInspection(normalized, centerResult.reason, centerResult.code);
   }
 
+  if (targeted && locked) return lockedTargetInspection(normalized, currentEditableValues(item, config));
   const parameterChanges = changedParameterNames(item, patchResult.patch, config);
   const centerChanged = !keepCultureCenter && currentCenter !== patchResult.patch.center;
-  let changedPackCells = 0;
-  let changedGridCells = 0;
-  let linkedReligionPackCells = 0;
-  if (normalized.mode === SOCIAL_EXPANSION_MODE.REEXPAND) {
-    const preview = simulateReexpansion(map, normalized, patchResult.patch);
-    changedPackCells = preview.changedPackCells;
-    changedGridCells = preview.changedGridCells;
-    linkedReligionPackCells = preview.linkedReligionPackCells;
-  }
-  const changed = centerChanged || parameterChanges.length > 0 || changedPackCells > 0 || changedGridCells > 0 || linkedReligionPackCells > 0;
   return {
     valid: true,
     code: "ok",
@@ -69,10 +75,6 @@ export function inspectSocialExpansion(map, request = {}) {
     next: {...patchResult.patch},
     parameterChanges,
     centerChanged,
-    changedPackCells,
-    changedGridCells,
-    linkedReligionPackCells,
-    changed,
     request: {...normalized}
   };
 }
@@ -106,7 +108,7 @@ export function createApplySocialExpansionCommand(request, {label = null} = {}) 
       derived: [config.cellsEffect, `${config.kind}-structure`, "cell-colors", "object-index", "object-panels", "derived-stale"]
     },
     apply(context) {
-      const inspection = inspectSocialExpansion(context.map, initialRequest);
+      const inspection = validateSocialExpansionParameters(context.map, initialRequest);
       if (!inspection.valid) throw new Error(inspection.reason);
       if (inspection.code === "regeneration_locked_noop") {
         result = {
@@ -389,18 +391,19 @@ function createExpansionShadow(map) {
     },
     cultures,
     religions,
-    burgs: clonePlain(map.pack?.burgs || []),
-    states: clonePlain(map.pack?.states || []),
-    provinces: clonePlain(map.pack?.provinces || [])
+    // 影响数只取决于两层地块归属。预演不计算城镇人口，也不回写行政对象。
+    burgs: [],
+    states: [],
+    provinces: []
   };
   const grid = {...map.grid, cells: {...map.grid.cells, culture: cloneArrayLike(map.grid.cells.culture), religion: cloneArrayLike(map.grid.cells.religion)}};
   return {
     ...map,
     grid,
     pack,
-    society: {...map.society, cultures, religions, metadata: clonePlain(map.society?.metadata || {})},
-    settlements: {...map.settlements, cities: clonePlain(map.settlements?.cities || [])},
-    politics: {...map.politics, states: clonePlain(map.politics?.states || []), provinces: clonePlain(map.politics?.provinces || [])}
+    society: {cultures, religions},
+    settlements: null,
+    politics: null
   };
 }
 
@@ -648,6 +651,28 @@ function restoreStale(map, snapshot) {
 
 function invalidInspection(request, reason, code) {
   return {valid: false, code, reason, kind: request.kind, id: request.id, mode: request.mode, includeReligions: request.includeReligions, requiresConfirm: request.mode === SOCIAL_EXPANSION_MODE.REEXPAND, changed: false, request: {...request}};
+}
+
+export function lockedTargetInspection(request, current = null) {
+  return {
+    valid: true,
+    code: "regeneration_locked_noop",
+    reason: "已锁定，请先解锁再修改中心或扩张设置。",
+    kind: request.kind,
+    id: request.id,
+    mode: request.mode,
+    includeReligions: request.includeReligions,
+    requiresConfirm: false,
+    current,
+    next: current && {...current},
+    parameterChanges: [],
+    centerChanged: false,
+    changedPackCells: 0,
+    changedGridCells: 0,
+    linkedReligionPackCells: 0,
+    changed: false,
+    request: {...request}
+  };
 }
 
 function lockedPostMergeInspection(request, item, config) {

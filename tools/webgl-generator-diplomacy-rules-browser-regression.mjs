@@ -34,6 +34,7 @@ try {
   const url = `http://${host}:${port}?healthClear=1`;
   await page.goto(url, {waitUntil: "domcontentloaded"});
   await waitForApiReady(page, timeoutMs);
+  const warLayers = await verifyWarLayers(page);
   const report = await page.evaluate(async () => {
     const api = window.webglGeneratorApi;
     const app = window.__webglGeneratorApp;
@@ -57,7 +58,7 @@ try {
       }
     });
 
-    const setupInspection = inspectReadOnly(findDeclareWarInspection, "peace-setup-declare-war");
+    const setupInspection = await inspectReadOnly(findDeclareWarInspection, "peace-setup-declare-war");
     const setupRequest = setupInspection.normalizedInput;
     unwrap(await api.edit.diplomacy.declareWar(setupRequest, executionOptions(setupInspection, true)), "peace setup declareWar");
     const warContext = pairContext(setupRequest.attackerStateId, setupRequest.defenderStateId);
@@ -142,22 +143,22 @@ try {
     }
 
     async function verifyTransaction({label, findInspection, execute, assertResult}) {
-      const inspection = inspectReadOnly(findInspection, label);
+      const inspection = await inspectReadOnly(findInspection, label);
       assertInspection(inspection, label);
-      const before = transactionSnapshot();
+      const before = await transactionSnapshot();
       const beforeContext = pairContextForInspection(inspection);
       const denied = await execute(inspection.normalizedInput, executionOptions(inspection, false));
       if (denied?.ok !== false || denied?.error?.code !== "confirmation_required") {
         throw new Error(`${label} 未稳定触发确认门禁：${JSON.stringify(denied)}`);
       }
-      assertTransactionSame(before, transactionSnapshot(), `${label}.confirmation-required`);
+      assertTransactionSame(before, await transactionSnapshot(), `${label}.confirmation-required`);
 
       const executed = unwrap(
         await execute(inspection.normalizedInput, executionOptions(inspection, true)),
         `${label}.execute`
       );
       if (executed.executed !== true) throw new Error(`${label} 没有执行：${JSON.stringify(executed)}`);
-      const after = transactionSnapshot();
+      const after = await transactionSnapshot();
       if (after.history.undo !== before.history.undo + 1 || after.history.redo !== 0) {
         throw new Error(`${label} 未形成单条历史`);
       }
@@ -168,7 +169,7 @@ try {
       const domainResult = assertResult(inspection, beforeContext);
 
       unwrap(api.history.undo(), `${label}.undo`);
-      const undone = transactionSnapshot();
+      const undone = await transactionSnapshot();
       if (undone.map !== before.map) {
         const difference = firstJsonDifference(
           JSON.parse(before.map),
@@ -191,10 +192,10 @@ try {
       };
     }
 
-    function inspectReadOnly(findInspection, label) {
-      const before = transactionSnapshot();
+    async function inspectReadOnly(findInspection, label) {
+      const before = await transactionSnapshot();
       const inspection = findInspection();
-      assertTransactionSame(before, transactionSnapshot(), `${label}.inspect`);
+      assertTransactionSame(before, await transactionSnapshot(), `${label}.inspect`);
       return inspection;
     }
 
@@ -324,7 +325,9 @@ try {
         || (attacker === rightId && defender === leftId);
     }
 
-    function transactionSnapshot() {
+    async function transactionSnapshot() {
+      // 每次检查都对完整地图序列化。让相邻检查分属不同任务，避免测试探针本身阻塞交互。
+      await scheduler.yield();
       return {
         map: JSON.stringify(app.map),
         history: app.editHistory.getStats(),
@@ -383,6 +386,7 @@ try {
       "edit.diplomacy.inspectOverlordChange -> changeOverlord(vassalize)"
     ],
     ...report,
+    warLayers,
     healthPerformanceSignals,
     applicationConsoleErrors,
     pageErrors
@@ -391,6 +395,110 @@ try {
   if (context) await Promise.race([context.close(), delay(5000)]);
   if (browser) await Promise.race([browser.close(), delay(5000)]);
   await new Promise(done => server.close(done));
+}
+
+async function verifyWarLayers(page) {
+  const layers = ["zones", "zoneEvents", "zoneLabels", "warFronts", "labels"];
+  for (const key of layers) {
+    assert.equal((await page.evaluate(k => window.webglGeneratorApi.layers.setVisible(k, true), key)).ok, true);
+  }
+  const read = async () => {
+    await waitForApiReady(page, timeoutMs);
+    return page.evaluate(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const {map: m, renderer: r, editHistory} = window.__webglGeneratorApp;
+      const h = editHistory.getStats(), counts = m.summary;
+      const sorted = ids => ids.sort((a, b) => a - b);
+      const lines = await crypto.subtle.digest("SHA-256", r.lineVertices);
+      return {
+        history: [h.undo, h.redo], relation: [m.pack.states[12].diplomacy[18], m.politics.states[18].diplomacy[12]],
+        fronts: m.military.fronts.length, frontFloats: r.lineVertices.length - r.politicalLineRange.end,
+        zones: sorted(m.pack.zones.filter(Boolean).map(z => z.i)),
+        labels: sorted(r.labelItems.filter(l => l.targetKind === "zone" && l.node.isConnected).map(l => l.targetId)),
+        summary: [counts.zones.zones, counts.military.fronts, counts.diplomacy.enemies, counts.diplomacy.chronicle],
+        lines: new Uint8Array(lines).join(","), gl: r.gl.getError()
+      };
+    });
+  };
+  await page.locator("#open-generation-panel").click();
+  await page.locator("#tab-management").click();
+  await page.locator("#open-diplomacy-panel").click();
+  const close = key => page.locator('[data-panel-id="' + key + '-panel"]:visible').getByRole("button", {name: "关闭面板"}).first().click();
+  if (await page.locator('[data-panel-id="generation-panel"]').first().isVisible()) await close("generation");
+  const pair = page.locator("#diplomacy-matrix-table tbody tr").nth(11).locator("td").nth(17);
+  assert.match(await pair.getAttribute("title"), /战争/);
+  await pair.click();
+  const theme = page.locator("#diplomacy-show-theme");
+  const firstPaint = await theme.evaluateHandle(button => {
+    const r = window.__webglGeneratorApp.renderer;
+    const spans = r.shoreSurfaceCellRanges;
+    const sample = {};
+    button.addEventListener("click", () => {
+      const start = performance.now();
+      requestAnimationFrame(() => {
+        sample.ms = performance.now() - start;
+        sample.subject = r.viewOptions.diplomacySubjectId;
+        sample.reused = spans.landCorrections.size > 0 && spans === r.shoreSurfaceCellRanges;
+      });
+    }, {capture: true, once: true});
+    return sample;
+  });
+  await theme.click();
+  const before = await read();
+  const paint = await firstPaint.jsonValue();
+  await firstPaint.dispose();
+  assert.equal(paint.subject, 12);
+  assert.equal(paint.reused, true, "首次外交着色应沿用已有海岸对应的格子范围");
+  assert.ok(paint.ms <= 200, "外交着色至首帧耗时 " + paint.ms + "ms");
+  assert.deepEqual(before.relation, ["Enemy", "Enemy"]);
+  assert.deepEqual(before.zones, [0, 1, 2, 3]);
+  assert.deepEqual(before.labels, before.zones);
+  assert.deepEqual(before.summary, [4, 2, 1, 1]);
+  assert.ok(before.frontFloats > 0 && before.fronts === 2);
+  await page.locator('.diplomacy-panel-details select[aria-label="编辑关系"]').selectOption("Neutral");
+  const peace = await read();
+  assert.deepEqual(peace.relation, ["Neutral", "Neutral"]);
+  assert.deepEqual(peace.history, [1, 0]);
+  assert.deepEqual(peace.zones, [1, 2, 3]);
+  assert.deepEqual(peace.labels, peace.zones);
+  assert.deepEqual(peace.summary, [3, 0, 0, 2]);
+  assert.deepEqual([peace.fronts, peace.frontFloats, peace.gl], [0, 0, 0]);
+  assert.notEqual(peace.lines, before.lines);
+  await close("diplomacy");
+  await page.keyboard.press("Control+z");
+  assert.deepEqual(await read(), {...before, history: [0, 1]});
+  await page.keyboard.press("Control+y");
+  assert.deepEqual(await read(), peace);
+  // 玩家路径先通过精确断言，再对照所有线条和标签完整重建的结果。
+  await page.evaluate(() => {
+    const r = window.__webglGeneratorApp.renderer;
+    r.refreshLineLayers();
+    r.refreshLabels();
+  });
+  assert.deepEqual(await read(), peace);
+  await page.keyboard.press("Control+z");
+  assert.deepEqual(await read(), {...before, history: [0, 1]});
+  const regenerate = () => page.evaluate(async () => (await window.webglGeneratorApi.generate.regenerate("diplomacy", {confirm: true})).ok);
+  assert.equal(await regenerate(), true);
+  const rebuilt = await read();
+  assert.deepEqual(rebuilt.zones, peace.zones);
+  assert.deepEqual(rebuilt.labels, rebuilt.zones);
+  assert.deepEqual([rebuilt.fronts, rebuilt.frontFloats, rebuilt.gl], [0, 0, 0]);
+  await page.keyboard.press("Control+z");
+  assert.deepEqual(await read(), {...before, history: [0, 1]});
+  await page.keyboard.press("Control+y");
+  assert.deepEqual(await read(), rebuilt);
+  await page.keyboard.press("Control+z");
+  await waitForApiReady(page, timeoutMs);
+  assert.equal(await page.evaluate(() => window.webglGeneratorApi.regenerationLocks.setMany([{kind: "zone", id: 0}, {kind: "zone", id: 1}], true).ok), true);
+  assert.equal(await regenerate(), true);
+  const locked = await read();
+  assert.deepEqual(locked.zones, before.zones);
+  assert.deepEqual(locked.labels, before.labels);
+  assert.deepEqual(locked.relation, rebuilt.relation);
+  assert.equal(locked.summary[0], 4);
+  assert.equal(locked.gl, 0);
+  return {paint, original: before.zones, peace: peace.zones, regenerated: rebuilt.zones, locked: locked.zones};
 }
 
 async function startStaticServer() {

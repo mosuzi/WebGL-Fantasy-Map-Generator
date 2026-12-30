@@ -330,6 +330,7 @@ try {
     }
   });
 
+  report.singleTarget = await checkExpansionControls(page);
   const healthPerformanceSignals = consoleErrors.filter(message => /^\[FMG health\] (main-thread-long-task|render-frame-gap|input-handler-stall)\b/.test(message));
   const applicationConsoleErrors = consoleErrors.filter(message => !healthPerformanceSignals.includes(message));
   assert.deepEqual(applicationConsoleErrors, []);
@@ -339,6 +340,65 @@ try {
   if (context) await Promise.race([context.close(), delay(5000)]);
   if (browser) await Promise.race([browser.close(), delay(5000)]);
   await new Promise(done => server.close(done));
+}
+
+async function checkExpansionControls(page) {
+  const button = (root, name) => root.getByRole("button", {name, exact: true});
+  const map = await page.evaluate(() => window.webglGeneratorApi.generate.newMap({
+    confirm: true, seed: "social-expansion-worker-browser", cellsTarget: 10000, heightmapTemplate: "continents"
+  }));
+  assert.equal(map.ok, true);
+  const checked = [];
+  for (const [kind, label, field] of [["culture", "文化", "扩张"], ["religion", "宗教", "扩张强度"]]) {
+    const id = await page.evaluate(kind => window.__webglGeneratorApp.map.society[kind + "s"]
+      .find(item => item?.i && !item.removed && item.cells && item.type !== "Folk").i, kind);
+    const toggle = async locked => {
+      const result = await page.evaluate(args => window.webglGeneratorApi.regenerationLocks.set(...args), [{kind, id}, locked]);
+      assert.equal(result.ok, true);
+    };
+    await toggle(true);
+    if (!await page.locator("#tab-management").isVisible()) await page.locator("#open-generation-panel").click();
+    await page.locator("#tab-management").click();
+    await page.locator("#open-" + kind + "-panel").click();
+    await button(page.locator('[data-panel-id="generation-panel"]:visible'), "关闭面板").click();
+    const panel = page.locator('[data-panel-id="' + kind + '-panel"]:visible');
+    await panel.locator('tr[data-row-key="n:' + id + '"] td').first().click();
+    const inline = button(panel, "编辑" + field);
+    assert.equal(await inline.isDisabled(), true);
+    await button(panel, "中心与扩张").click();
+    const editor = page.locator('[aria-label="' + label + '中心与扩张编辑"]:visible');
+    const amount = editor.locator(".el-input-number input").last();
+    await amount.fill("9.5");
+    await amount.press("Tab");
+    const inspect = button(editor, "查看影响范围");
+    const confirm = button(editor, "确认并重新扩张");
+    for (const mode of ["save", "reexpand"]) {
+      if (mode === "reexpand") await editor.getByText("重新扩张", {exact: true}).click();
+      await inspect.click();
+      assert.match(await editor.locator(".el-alert").last().innerText(), /已锁定.*解锁/);
+      assert.equal(await (mode === "save" ? button(editor, "仅保存") : confirm).isDisabled(), true);
+      const result = await page.evaluate(async ({kind, id, mode}) => {
+        const app = window.__webglGeneratorApp, edit = window.webglGeneratorApi.edit[kind + "s"];
+        const snapshot = () => JSON.stringify([app.map, app.mapRevision.getSnapshot(), app.editHistory.getStats()]);
+        const before = snapshot(), options = {mode, expansionism: 9.5};
+        const preview = edit.inspectExpansion(id, options);
+        const applied = await edit.applyExpansion(id, {...options, confirm: true});
+        return [preview.data.code, preview.data.changed, applied.data.executed, applied.data.reason, snapshot() === before];
+      }, {kind, id, mode});
+      assert.deepEqual(result, ["regeneration_locked_noop", false, false, "regeneration-locked-noop", true]);
+      checked.push({kind, id, mode});
+    }
+    await toggle(false);
+    assert.equal(await inline.isEnabled(), true);
+    assert.equal(await confirm.isDisabled(), true, "解除锁定后不能沿用旧预检");
+    await inspect.click();
+    assert.equal(await confirm.isEnabled(), true);
+    await toggle(true);
+    assert.equal(await confirm.isDisabled(), true, "锁定后不能沿用原来的确认按钮");
+    await button(page.getByRole("dialog", {name: "中心与扩张", exact: true}), "关闭二级编辑面板").click();
+    await button(panel, "关闭面板").click();
+  }
+  return checked;
 }
 
 async function startStaticServer() {

@@ -139,6 +139,7 @@ const inPlaceBinding = resourceBinding("old-map", 1, 1, "in-place:1", 0);
 
 await testStrictBindingContract();
 await testPartialRenderRequestTopology();
+await testSameMapCellAttributes();
 await testUncommittedCleanup();
 await testCommittedRollbackAndFinalize();
 await testCommitFaultRollback();
@@ -159,7 +160,39 @@ await testFullSurfaceRetainedCacheRebind();
 await testRetainedRefreshBindingPropagation();
 await testConservativeTopologyRetainedIntegration();
 
-console.log(JSON.stringify({ok: true, cases: 21, strictBinding: true, partialRenderTopology: true, latestIssued: true, abandonedReplacementPartialRebind: true, nestedOwnership: true, surfaceColorPatch: true, inPlaceSurfaceColorPatch: true, inPlaceCommitFault: true, rollbackYieldSuperseded: true, retainedResourceOwners: true, retainedOwnerCommitFault: true, fullSurfaceRetainedCacheRebind: true, retainedRefreshBinding: true, conservativeTopologyIntegration: true, tradeFlowPickOwner: true, asyncSurfacePublish: true, asyncSurfaceFaultInvalid: true, gridSurfaceRanges: true, pointDrawRanges: true}));
+console.log(JSON.stringify({ok: true, cases: 23, sameMapCellAttributes: true, strictBinding: true, partialRenderTopology: true, latestIssued: true, abandonedReplacementPartialRebind: true, nestedOwnership: true, surfaceColorPatch: true, inPlaceSurfaceColorPatch: true, inPlaceCommitFault: true, rollbackYieldSuperseded: true, retainedResourceOwners: true, retainedOwnerCommitFault: true, fullSurfaceRetainedCacheRebind: true, retainedRefreshBinding: true, conservativeTopologyIntegration: true, tradeFlowPickOwner: true, asyncSurfacePublish: true, asyncSurfaceFaultInvalid: true, gridSurfaceRanges: true, pointDrawRanges: true}));
+
+async function testSameMapCellAttributes() {
+  for (const replaceSurface of [false, true]) {
+    const gl = new FakeGl();
+    const r = createRenderer(gl);
+    const prevStore = r.cellAttributeStore;
+    const prevBinding = r.surfaceResourceBinding;
+    const prevTextures = liveTextures(gl);
+    r.map.grid.cells.pop[0] = 11.5;
+    const target = resourceBinding("old-map", 1, replaceSurface ? 1 : 0, "attribute:1", replaceSurface ? 1 : 0);
+    const prepare = () => replaceSurface
+      ? prepareFullSurfaceTransaction(r, target, r.map, {refreshCellAttributes: true})
+      : prepareRendererWorkerInstall(r, r.map, {binding: target, layers: {}}, {binding: target, refreshCellAttributes: true});
+    const rollback = await prepare();
+    assert.strictEqual(r.cellAttributeStore, prevStore, "准备阶段提前覆盖了当前纹理");
+    rollback.commit();
+    assert.equal(r.cellAttributeStore.snapshot.numeric[0], 11.5);
+    assert.strictEqual(r.surfaceResourceBinding.cellAttributeStore, r.cellAttributeStore);
+    assert.equal(rollback.rollback(), true);
+    assert.strictEqual(r.cellAttributeStore, prevStore);
+    assert.strictEqual(r.surfaceResourceBinding, prevBinding);
+    assert.equal(r.cellAttributeStore.snapshot.numeric[0], 0);
+    assert.deepEqual(liveTextures(gl), prevTextures, "撤销安装没有释放新纹理");
+    const committed = await prepare();
+    committed.commit();
+    committed.finalize();
+    assert.equal(r.cellAttributeStore.snapshot.numeric[0], 11.5);
+    assert.strictEqual(r.surfaceResourceBinding.cellAttributeStore, r.cellAttributeStore);
+    assert.equal(liveTextures(gl).length, prevTextures.length);
+    assert(prevTextures.every(texture => !gl.isTexture(texture)), "提交后旧纹理泄漏");
+  }
+}
 
 async function testStrictBindingContract() {
   const gl = new FakeGl();
@@ -209,6 +242,18 @@ async function testPartialRenderRequestTopology() {
     {source: 8, topology: 10},
     "完整 surface replacement 才允许推进 topology owner"
   );
+  const patch = {
+    sourceRevisionDelta: 1, topologyRevisionDelta: 1, replacesSurface: false, commitsSurfacePatch: true,
+    surfaceOwner: resourceBinding("partial-map", 7, 9, "surface:7", 4)
+  };
+  assert.deepEqual(createRenderRequestSourceBinding(source, patch), replacement, "事务颜色补丁须推进两项修订");
+  for (const invalid of [
+    {surfaceOwner: null}, {replacesSurface: true}, {topologyRevisionDelta: 0}, {sourceRevisionDelta: 0},
+    {surfaceOwner: resourceBinding("other-map", 7, 9, "surface:7", 4)},
+    {surfaceOwner: resourceBinding("partial-map", 6, 9, "surface:6", 4)},
+    {surfaceOwner: resourceBinding("partial-map", 7, 8, "surface:7", 4)}
+  ]) assert.throws(() => createRenderRequestSourceBinding(source, {...patch, ...invalid}),
+    error => error?.code === "render-resource-binding-invalid");
   assert.throws(
     () => createRenderRequestSourceBinding(source, {surfaceOwner: resourceBinding("other-map", 1, 1, "other:1", 1)}),
     error => error?.code === "render-resource-binding-invalid" && error?.path === "renderRequest.surfaceOwner.mapIdentity"

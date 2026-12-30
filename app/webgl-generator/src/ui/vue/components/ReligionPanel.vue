@@ -110,8 +110,8 @@
         />
         <div class="social-expansion-actions">
           <ElButton @click="inspectExpansion">查看影响范围</ElButton>
-          <ElButton v-if="expansionDraft.mode === 'save'" type="primary" :disabled="!state.expansionPreview?.valid" @click="applyExpansion(false)">仅保存</ElButton>
-          <ElButton v-else type="danger" :disabled="!state.expansionPreview?.valid" @click="applyExpansion(true)">确认并重新扩张</ElButton>
+          <ElButton v-if="expansionDraft.mode === 'save'" type="primary" :disabled="!canApplyExpansion" @click="applyExpansion(false)">仅保存</ElButton>
+          <ElButton v-else type="danger" :disabled="!canApplyExpansion" @click="applyExpansion(true)">确认并重新扩张</ElButton>
         </div>
       </div>
     </template>
@@ -197,6 +197,9 @@ const visibleRows = computed(() => sortRows(filterRows(metrics.value.rows, props
 const regenerationLocks = useRegenerationLockSelection({panelId: "religion-panel", kind: "religion", rows: visibleRows});
 const {selectedRowIds: selectedReligionIds} = useVisibleRowSelection(visibleRows);
 const selected = computed(() => findByObjectId(metrics.value.rows, props.state.selectedReligionId));
+const expansionLocked = computed(() => regenerationLocks.isRowLocked(selected.value));
+const canApplyExpansion = computed(() => !expansionLocked.value && props.state.expansionPreview?.valid
+  && props.state.expansionPreview.code !== "regeneration_locked_noop");
 const parentOptions = computed(() => buildParentOptions(metrics.value.rows, selected.value, "根宗教"));
 const filterEmptyAction = computed(() => String(props.state.filter || "").trim()
   ? {key: "clear-filter", label: "清空筛选", icon: RefreshLeft}
@@ -227,7 +230,7 @@ const isFolk = computed(() => selected.value?.type === "Folk");
 const expansionPreviewText = computed(() => {
   const preview = props.state.expansionPreview;
   if (!preview) return "";
-  if (!preview.valid) return preview.reason || "无法计算影响范围";
+  if (!preview.valid || preview.code === "regeneration_locked_noop") return preview.reason || "无法计算影响范围";
   return preview.mode === "reexpand"
     ? `预计更新 ${formatNumber(preview.changedPackCells || 0)} 个区域`
     : `仅保存中心与 ${formatNumber(preview.parameterChanges?.length || 0)} 个参数，不改变覆盖`;
@@ -254,13 +257,13 @@ const detailRows = computed(() => selected.value ? [
     editor: {type: "select", value: selected.value.parentId, options: parentOptions.value, apply: id => props.callbacks.onParentChange(selected.value.id, id)}},
   {label: "子级", value: formatNumber(selected.value.childCount)},
   {label: "继承路径", value: selected.value.treePath},
-  {label: "扩张范围", value: religionScopeLabel(selected.value.expansion), editor: {type: "select", value: selected.value.expansion, disabled: isFolk.value,
+  {label: "扩张范围", value: religionScopeLabel(selected.value.expansion), editor: {type: "select", value: selected.value.expansion, disabled: isFolk.value || expansionLocked.value,
     options: religionExpansionOptions.map(value => ({value, label: religionScopeLabel(value)})), apply: value => props.callbacks.onApplyExpansion?.({mode: "save", expansion: value})}},
   {label: "扩张强度", value: formatNumber(selected.value.expansionism), editor: {type: "number", value: selected.value.expansionism,
-    min: 0.1, max: 10, step: 0.1, disabled: isFolk.value, apply: value => props.callbacks.onApplyExpansion?.({mode: "save", expansionism: value})}},
+    min: 0.1, max: 10, step: 0.1, disabled: isFolk.value || expansionLocked.value, apply: value => props.callbacks.onApplyExpansion?.({mode: "save", expansionism: value})}},
   {label: "主神", value: selected.value.deity},
   {label: "所属文化", value: selected.value.cultureName},
-  {label: "中心 pack cell", value: selected.value.centerCell, debug: true, editor: {type: "number", value: selected.value.centerCell, min: 0, step: 1,
+  {label: "中心 pack cell", value: selected.value.centerCell, debug: true, editor: {type: "number", value: selected.value.centerCell, min: 0, step: 1, disabled: expansionLocked.value,
     apply: value => props.callbacks.onApplyExpansion?.({mode: "save", center: value})}},
   {label: "中心 grid cell", value: selected.value.gridCenterCell, debug: true},
   {label: "覆盖区域", value: formatNumber(selected.value.cells)},
@@ -288,7 +291,7 @@ watch(() => props.state.pickedExpansionCenter, center => {
   if (Number.isInteger(center)) expansionDraft.value.center = center;
 });
 
-watch(expansionDraft, () => props.callbacks.onExpansionDraftChange?.(), {deep: true});
+watch([expansionDraft, expansionLocked], () => props.callbacks.onExpansionDraftChange?.(), {deep: true});
 
 function resetExpansionDraft() {
   const row = selected.value;

@@ -1,3 +1,4 @@
+import {updateZoneMetadata} from "../generator/war-consistency.js";
 import {OBJECT_KIND} from "./object-kinds.js";
 import {objectAffected} from "./edit-command-effects.js";
 import {cloneObjectNote, deleteObjectNote, readObjectNote, restoreObjectNote} from "./object-notes.js";
@@ -20,8 +21,13 @@ const ZONE_COLLECTION_EFFECTS = Object.freeze({
   selection: "refresh",
   runtimeStats: true,
   pickPanel: true,
-  derived: Object.freeze(["line-layers", "labels", "object-panels", "object-index"])
+  pointsOnlyPicking: true,
+  derived: Object.freeze(["zone-texture", "labels", "zone-labels", "object-panels", "object-index"])
 });
+
+function zoneReplicaFields() {
+  return ["zones", "pack.zones", "summary"];
+}
 
 export const ZONE_CREATION_TYPE_OPTIONS = Object.freeze([...ZONE_TYPES].map(value => Object.freeze({value, label: zoneTypeLabel(value)})));
 
@@ -58,6 +64,7 @@ export function createAddZoneCommand(options = {}) {
   const command = {
     label: "新增地区",
     domain: OBJECT_KIND.ZONE,
+    getReplicaFields: zoneReplicaFields,
     effects: {...ZONE_COLLECTION_EFFECTS, affected: objectAffected(OBJECT_KIND.ZONE, "new")},
     apply(context) {
       const preview = inspectZoneCreation(context.map, options);
@@ -105,6 +112,7 @@ export function createDeleteZoneCommand(zoneId) {
   return {
     label: `删除地区 #${id}`,
     domain: OBJECT_KIND.ZONE,
+    getReplicaFields: () => [...zoneReplicaFields(), "notes", "regenerationLocks"],
     effects: {...ZONE_COLLECTION_EFFECTS, affected: objectAffected(OBJECT_KIND.ZONE, id)},
     apply(context) {
       if (!findZone(context.map, id)) throw new Error(`找不到地区 #${id}`);
@@ -130,6 +138,7 @@ export function createSetZoneStyleCommand(zoneId, patch = {}) {
   return {
     label: `调整地区样式 #${normalizedZoneId}`,
     domain: OBJECT_KIND.ZONE,
+    getReplicaFields: zoneReplicaFields,
     effects: {
       ...ZONE_STYLE_EFFECTS,
       affected: objectAffected(OBJECT_KIND.ZONE, normalizedZoneId)
@@ -161,6 +170,7 @@ export function createSetZoneContextCommand(zoneId, contextValue) {
   return {
     label: `调整地区语义 #${normalizedZoneId}`,
     domain: OBJECT_KIND.ZONE,
+    getReplicaFields: zoneReplicaFields,
     effects: {...ZONE_COLLECTION_EFFECTS, affected: objectAffected(OBJECT_KIND.ZONE, normalizedZoneId)},
     apply(context) {
       const zone = readZone(context.map, normalizedZoneId);
@@ -193,6 +203,7 @@ export function createSetZonePropertiesCommand(zoneId, patch = {}) {
   return {
     label: `调整地区属性 #${id}`,
     domain: OBJECT_KIND.ZONE,
+    getReplicaFields: zoneReplicaFields,
     effects: {...ZONE_COLLECTION_EFFECTS, affected: objectAffected(OBJECT_KIND.ZONE, id)},
     apply(context) {
       const zone = readZone(context.map, id);
@@ -203,11 +214,13 @@ export function createSetZonePropertiesCommand(zoneId, patch = {}) {
         && (zone.cells || []).some(cell => other?.cells?.includes(cell)));
       if (conflicts) throw new Error("地区覆盖类型调整后会与既有同层地区重叠");
       Object.assign(zone, clone(next));
+      if (next.type !== previous.type) refreshZoneMetadata(context.map);
     },
     revert(context) {
       const zone = readZone(context.map, id);
       for (const key of Object.keys(zone)) delete zone[key];
       Object.assign(zone, clone(previous));
+      if (next.type !== previous.type) refreshZoneMetadata(context.map);
     },
     isNoop(context) {
       const zone = findZone(context.map, id);
@@ -282,7 +295,7 @@ function writeZoneCollection(map, zones) {
   const normalized = zones.map(clone);
   map.zones ||= {zones: [], metadata: {}};
   map.zones.zones = normalized;
-  map.zones.metadata = refreshZoneMetadata(map.zones.metadata, normalized, map.pack?.cells);
+  refreshZoneMetadata(map);
   if (map.pack) map.pack.zones = normalized;
 }
 
@@ -303,16 +316,10 @@ function restoreZoneSnapshot(map, snapshot) {
   for (const note of snapshot.notes || []) restoreObjectNote(map, note);
 }
 
-function refreshZoneMetadata(previous, zones, cells) {
-  const types = {};
-  let cellCount = 0;
-  let invalidCells = 0;
-  for (const zone of zones) {
-    types[zone.type] = (types[zone.type] || 0) + 1;
-    cellCount += zone.cells?.length || 0;
-    for (const cell of zone.cells || []) if (!Number.isInteger(cell) || cell < 0 || cell >= (cells?.i?.length || 0)) invalidCells += 1;
-  }
-  return {...(previous || {}), zones: zones.length, types, cells: cellCount, hidden: zones.filter(zone => zone.hidden).length, invalidCells};
+function refreshZoneMetadata(map) {
+  if (!map.zones) return;
+  map.zones.metadata = {...map.zones.metadata};
+  updateZoneMetadata(map.zones.metadata, map.zones.zones, map.pack?.cells);
 }
 
 function expandZoneCells(cells, center, radiusValue) {

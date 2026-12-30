@@ -79,12 +79,12 @@ function colorForLandHeight(height, ramp) {
   return stops[stops.length - 1][1];
 }
 
-function colorForTemperature(temp) {
+export function colorForTemperature(temp) {
   const t = Math.max(0, Math.min(1, (temp + 18) / 54));
   return mix([0.2, 0.38, 0.72, 1], [0.82, 0.32, 0.2, 1], t);
 }
 
-function colorForPrecipitation(prec) {
+export function colorForPrecipitation(prec) {
   const t = Math.max(0, Math.min(1, prec / 100));
   return mix([0.72, 0.62, 0.36, 1], [0.16, 0.48, 0.68, 1], t);
 }
@@ -164,7 +164,7 @@ function hashString(value) {
   return hash || 1;
 }
 
-function hexToRgba(color) {
+export function hexToRgba(color) {
   if (typeof color !== "string") return null;
   const match = /^#?([0-9a-f]{6})$/i.exec(color.trim());
   if (!match) return null;

@@ -4,6 +4,8 @@ import {readFile} from "node:fs/promises";
 
 import {
   DEFAULT_UNIT_PREFERENCES,
+  createDistanceFormatter,
+  convertMapDistance,
   deleteCustomUnitDefinition,
   distanceUnitOptionsForPreferences,
   formatArea,
@@ -35,6 +37,16 @@ assert.equal(custom.distanceUnit, "custom:li");
 assert.equal(custom.areaUnit, "custom-area:li");
 assert.equal(custom.customUnits[0].areaMode, "derived");
 assert.equal(formatDistance(0.5, custom), "1 里");
+const copy = structuredClone(custom);
+const showDistance = createDistanceFormatter(copy);
+copy.mapScaleKmPerCm *= 2;
+copy.customUnits[0].symbol = "改";
+for (const d of [0, 0.05, 0.5, 500, 12500.25, 1742.821]) {
+  const expected = convertMapDistance(d, custom).value.toLocaleString("zh-CN", {maximumFractionDigits: 1});
+  assert.equal(showDistance(d), `${expected} 里`);
+}
+assert.equal(createDistanceFormatter({...custom, numberAbbreviation: "wan"})(12500), "2.5万 里");
+assert.equal(createDistanceFormatter({...custom, numberAbbreviation: "thousand"})(1250), "2.5千 里");
 assert.equal(formatArea(0.25, custom), "1 里²");
 assert.deepEqual(distanceUnitOptionsForPreferences(custom).at(-1), {value: "custom:li", label: "里（里）"});
 

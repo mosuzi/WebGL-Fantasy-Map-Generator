@@ -94,7 +94,11 @@ const peaceInspection = inspectMakePeace(warMap, {
 assert.equal(peaceInspection.allowed, true);
 const peaceBefore = snapshot(warMap);
 const peaceHistory = new EditHistory();
-peaceHistory.execute(createMakePeaceCommand(peaceInspection.normalizedInput), {map: warMap});
+const peaceCommand = peaceHistory.execute(createMakePeaceCommand(peaceInspection.normalizedInput), {map: warMap});
+assert.equal(peaceCommand.getResult().reconciliation.removedFronts, 1);
+assert.equal(peaceCommand.getResult().reconciliation.removedWarzones, 1);
+assert.equal(warMap.diplomacy.metadata.chronicle, warMap.diplomacy.chronicle.length);
+assert.deepEqual(warMap.politics.states[0].diplomacy, warMap.diplomacy.chronicle);
 assert.equal(warMap.pack.states[1].diplomacy[2], "Friendly");
 assert.equal(warMap.pack.states[1].campaigns.length, 0);
 assert.equal(warMap.military.campaigns.length, 0);

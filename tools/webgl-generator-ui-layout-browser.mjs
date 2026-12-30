@@ -8,6 +8,7 @@ import {waitForApiReady} from "./webgl-generator-api-browser-ready.mjs";
 import {inspectUiLayout} from "./ui-layout-inspector.mjs";
 import {assertPlayerListIdentifiers, inspectListDebugToggle} from "./ui-layout-list-identifiers.mjs";
 import {inspectListInteraction} from "./ui-layout-list-interaction.mjs";
+import {inspectCloudFileSelection, inspectHeightSelection, prepareCloudListFixture} from "./ui-layout-special-selections.mjs";
 import {layoutFingerprint, saveLayoutReceipt} from "./ui-layout-commit-gate.mjs";
 import {OBJECT_KIND} from "../app/webgl-generator/src/runtime/object-kinds.js";
 
@@ -92,6 +93,8 @@ async function inspectMenus(name) {
   }
 }
 async function inspectSelection(name) {
+  if (name === "height") return inspectHeightSelection(page, capture);
+  if (name === "cloudStorage") return inspectCloudFileSelection(page, capture);
   const row = page.locator('.floating-panel:not(.hidden) .object-table-row').first();
   if (await row.count()) {
     await row.locator('td:not(.object-table-selection-column):not(.object-table-lock-column)').first().click();
@@ -178,6 +181,7 @@ async function inspectPressure() {
 }
 try {
   await settings.goto("chrome://settings/appearance");
+  if ((!filter || filter.split(",").includes("cloudStorage")) && skip !== "cloudStorage") await prepareCloudListFixture(page, "http://127.0.0.1:5594");
   await page.goto("http://127.0.0.1:5594/");await waitForApiReady(page, 180000);
   const generated = await page.evaluate(() => window.webglGeneratorApi.generate.newMap({confirm: true, seed: "ui-layout-contract", cellsTarget: 3000}));assert.ok(generated.ok);
   const fixtures = await page.evaluate(async () => {
@@ -226,6 +230,9 @@ try {
   if (!filter && !skip) assert.ok(report.listDebugToggles.filter(item => item.restored).length >= 15, "必须验证至少 15 类正式列表的 ID 恢复");
   if (!survey && !filter && !skip) for (const layout of layouts) {
     const covered = new Set(report.cases.filter(c => c.layout === layout.name).map(c => c.state));
+    for (const state of ["height-涂选工具", "height-平滑范围选中", "cloudStorage-Dropbox-文件选中", "cloudStorage-Google Drive-文件选中"]) {
+      assert.ok(covered.has(state), `${layout.name}/${state} 未执行`);
+    }
     for (const name of panels.filter(n => n !== "objectDetails")) assert.ok(covered.has(`${name}-初始`), `${layout.name}/${name} 未执行`);
     for (const kind of ["state", "city", "label", "note", "measurement", "river", "lake"]) assert.ok(covered.has(`object-${kind}`), `${layout.name}/${kind} 未覆盖`);
     for (const state of ["object-city-编辑", "culture-重新生成命名", "搜索-结果", "搜索-空态", "组件压力-长中文", "组件压力-忙碌", "组件压力-错误"]) assert.ok(covered.has(state), `${layout.name}/${state} 未执行`);

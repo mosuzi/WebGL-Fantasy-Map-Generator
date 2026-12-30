@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 
 import {generatePlaceholderMap} from "../app/webgl-generator/src/generator/index.js";
+import {reconcileWarDerivedData} from "../app/webgl-generator/src/generator/war-consistency.js";
 import {EditHistory} from "../app/webgl-generator/src/runtime/edit-history.js";
 import {createRecordMilitaryBattleEventCommand} from "../app/webgl-generator/src/runtime/military-edit-commands.js";
 import {
@@ -22,6 +23,7 @@ const baseOptions = {seed: "state-topology-regression", cellsTarget: 3000, heigh
 const report = {ok: true, merge: {}, split: {}, compatibility: {}, performance: {}};
 
 await testMergeTransaction();
+testMergeDependentData();
 testEmptySurvivorMerge();
 await testSplitTransaction();
 testSplitBattleEventOwnerMapping();
@@ -181,6 +183,82 @@ async function testMergeTransaction() {
     history: history.getStats(),
     compressedBytes: compressed.compressedBytes
   };
+}
+
+function testMergeDependentData() {
+  const map = generatePlaceholderMap(baseOptions);
+  const input = findMergeInspection(map);
+  const inspection = inspectStateMerge(map, input);
+  const victim = map.politics.states[input.victimStateId], survivor = map.politics.states[input.survivorStateId];
+  const third = map.politics.states.find(s => s?.i && !s.removed && ![victim.i, survivor.i].includes(s.i));
+  const oldProvince = inspection.affectedOldProvinceIds[0];
+  const grid = map.grid.cells.state.findIndex(id => id === third.i);
+  const land = map.pack.cells.i.filter(id => map.pack.cells.h[id] >= 20);
+  const seat = id => land.find(cell => map.pack.cells.state[cell] === id);
+  assert.ok(grid >= 0 && oldProvince > 0);
+  map.grid.cells.province[grid] = oldProvince;
+  const war = {name: "待结束战役", attacker: victim.i, defender: survivor.i, start: 999};
+  survivor.diplomacy[victim.i] = victim.diplomacy[survivor.i] = "Enemy";
+  victim.campaigns = [clone(war)];
+  survivor.campaigns = [clone(war)];
+  const other = {name: "原有战役", attacker: survivor.i, defender: third.i, start: 998};
+  survivor.diplomacy[third.i] = third.diplomacy[survivor.i] = "Enemy";
+  map.military.campaigns = [clone(war), clone(other)];
+  map.military.fronts = [clone(war), clone(war), clone(other)];
+  const zones = [
+    {i: 0, type: "Warzone", cells: [seat(victim.i), seat(survivor.i)]},
+    {i: 2, type: "Warzone", cells: [seat(survivor.i), seat(third.i)], ...other}
+  ];
+  map.zones = {zones, metadata: {zones: 2}};
+  map.pack.zones = zones;
+  map.regenerationLocks = {entries: [{kind: "zone", id: 0}, {kind: "zone", id: 2}]};
+  const history = new EditHistory();
+  const hole = map.pack.burgs.length;
+  map.pack.burgs.length += 2;
+  map.pack.burgs[hole + 1] = undefined;
+  const before = topologyDigest(map);
+  assert.throws(() => history.execute(createMergeStatesCommand({...input, faultAt: "after-domains"}), {map}), /after-domains/);
+  assert.equal(Object.hasOwn(map.pack.burgs, hole), false);
+  assert.equal(Object.hasOwn(map.pack.burgs, hole + 1), true);
+  assert.deepEqual(topologyDigest(map), before);
+  assert.equal(history.getStats().undo, 0);
+  const command = createMergeStatesCommand(input);
+  history.execute(command, {map});
+  assert.equal(map.grid.cells.state[grid], third.i);
+  assert.equal(map.grid.cells.province[grid], 0);
+  assert.ok(command.effects.changedGridCells.includes(grid));
+  assert.ok(command.getReplicaRows()["grid.cells.province"].includes(grid));
+  assert.ok(command.getReplicaFields().includes("pack.zones"));
+  assert.ok(command.getReplicaFields().includes("military"));
+  assert.deepEqual(map.military.campaigns, [other]);
+  assert.deepEqual(map.military.fronts, [other]);
+  assert.equal(map.politics.states[survivor.i].campaigns[0].ended, true);
+  const adopted = structuredClone(map);
+  reconcileWarDerivedData(adopted);
+  assert.deepEqual(adopted.pack.states[survivor.i].campaigns, map.pack.states[survivor.i].campaigns);
+  assert.deepEqual(adopted.military.fronts, [other]);
+  assert.equal(map.zones.metadata.zones, 1);
+  assert.deepEqual(map.zones.zones, [zones[1]]);
+  assert.equal(map.pack.zones, map.zones.zones);
+  assert.deepEqual(map.regenerationLocks.entries, [{kind: "zone", id: 2}]);
+  const after = topologyDigest(map);
+  history.undo({map});
+  assert.deepEqual(topologyDigest(map), before);
+  assert.equal(map.pack.zones, zones);
+  assert.equal(Object.hasOwn(map.pack.burgs, hole), false);
+  assert.equal(Object.hasOwn(map.pack.burgs, hole + 1), true);
+  history.redo({map});
+  assert.deepEqual(topologyDigest(map), after);
+
+  const disconnected = generatePlaceholderMap(baseOptions);
+  const isolate = disconnected.pack.cells.i.find(cell => disconnected.pack.cells.h[cell] >= 20
+    && disconnected.pack.cells.state[cell] === third.i
+    && disconnected.pack.cells.c[cell].every(n => ![victim.i, survivor.i].includes(disconnected.pack.cells.state[n])));
+  assert.ok(Number.isInteger(isolate));
+  disconnected.pack.cells.state[isolate] = victim.i;
+  const unchanged = topologyDigest(disconnected);
+  assert.equal(inspectStateMerge(disconnected, input).code, "merged-state-disconnected");
+  assert.deepEqual(topologyDigest(disconnected), unchanged);
 }
 
 function testEmptySurvivorMerge() {
@@ -752,6 +830,8 @@ function assertStateTopologyConsistency(map, stateIds, provinceIds) {
     const burg = map.pack.burgs[city.burgId];
     assert.equal(Number(burg.state), Number(city.state));
     assert.equal(Number(burg.province), Number(city.province));
+    assert.equal(Boolean(burg.provincial), Boolean(city.provincial), "省会标志必须同时写回城市和城镇");
+    assert.equal(Boolean(city.provincial), map.politics.provinces[city.province]?.burg === city.burgId);
   }
 }
 
@@ -871,6 +951,10 @@ function topologyDigest(map) {
     packDiplomacy: map.pack.diplomacy,
     military: map.military,
     packMilitary: map.pack.military,
+    zones: map.zones,
+    packZones: map.pack.zones,
+    locks: map.regenerationLocks,
+    summary: map.summary,
     notes: map.notes,
     stale: map.metadata.derivedStale,
     politicsMetadata: map.politics.metadata,

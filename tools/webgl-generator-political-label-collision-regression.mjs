@@ -10,6 +10,7 @@ import {
   resolvePoliticalLabelPlacement,
   restorePoliticalLabelPlacementSnapshot
 } from "../app/webgl-generator/src/renderer/political-label-layout.js";
+import {placeProvinceLabels} from "../app/webgl-generator/src/renderer/province-label-layout.js";
 import {gridCellForLabel, locateGridPoint} from "../app/webgl-generator/src/geometry/grid-point.js";
 import {estimateLabelTextBox, resolveLabelStyle} from "../app/webgl-generator/src/runtime/label-style-registry.js";
 
@@ -149,6 +150,72 @@ for (let x = 0; x <= 100; x += 0.5) {
 }
 grid.cells.c = [];
 assert.equal(gridCellForLabel(grid, 55, 30), 1, "缺少邻接时必须回退到多边形定位");
+// 旧图的极点按 Pack 记录，可能与实际显示的 Grid 省份不同，也可能没有对应的陆格。
+{
+  const map = {metadata: grid.metadata, grid: {...grid, cells: {...grid.cells,
+    province: new Uint16Array([11, 13, 12]), h: new Uint8Array([35, 8, 47])}}};
+  const make = (targetId, x) => ({targetKind: "province", targetId, text: "清河", x, y: 30, minScale: 0.8,
+    resolvedStyle: {...provinceStyle, fontSize: 12}, layout: {locked: false}});
+  const left = make(11, 35), right = make(12, 57), packOnly = make(16, 30);
+  const items = [left, right, packOnly, {...make(17, 17), layout: {locked: true}}, {...make(18, 44), manualPath: {}}];
+  const original = structuredClone({map, items});
+  const options = {map, items, project: (x, y) => ({x, y}), rect: {width: 100, height: 60}, scale: 1,
+    viewport: {left: 0, top: 0, right: 100, bottom: 60}, obstacles: [], states: [], padding: 5};
+  const place = () => placeProvinceLabels(options);
+  const check = (placed, label) => {
+    const {anchor, glyphs} = placed.get(label);
+    const cell = locateGridPoint(grid, anchor.x, anchor.y).cell;
+    assert.ok(map.grid.cells.h[cell] >= 20, "极点在水上仍须优先放在陆格");
+    if (label !== packOnly) assert.equal(map.grid.cells.province[cell], label.targetId, "有陆格的省名中心不能移入邻省");
+    assert.equal(glyphs.map(g => g.character).join(""), label.text);
+    assert.ok(glyphs.some(g => map.grid.cells.h[locateGridPoint(grid, anchor.x + g.x, anchor.y + g.y).cell] >= 20));
+  };
+  const before = place();
+  assert.equal(before.size, 3, "手动路径和锁定标签不参加自动移位");
+  for (const item of [left, right, packOnly]) check(before, item);
+  assert.deepEqual(before, place(), "重复排版应得到相同字位");
+  assert.deepEqual({map, items}, original, "渲染预留空间不得修改地图或标签模型");
+  const stable = {...options, items: [left, right, packOnly], cacheKey: {}};
+  const cached = placeProvinceLabels(stable);
+  assert.equal(placeProvinceLabels(stable), cached);
+  stable.states.push({left: 0, top: 0, right: 33, bottom: 56});
+  assert.notEqual(placeProvinceLabels(stable), cached);
+  stable.states.pop();
+  const restored = placeProvinceLabels(stable);
+  assert.deepEqual(restored, cached);
+  const owners = map.grid.cells.province;
+  owners.set([12, 13, 11]);
+  check(placeProvinceLabels(stable), left);
+  check(placeProvinceLabels(stable), right);
+  const after = place();
+  check(after, left);
+  check(after, right);
+  owners.set(original.map.grid.cells.province);
+  assert.deepEqual(place(), before, "原地改动归属再撤销后不能复用过期的省名落点");
+  const crowded = placeProvinceLabels({...options, obstacles: [{left: -1, top: -1, right: 101, bottom: 61}]});
+  assert.equal(crowded.get(left).cityCollides, true);
+  assert.equal(crowded.get(right).collides, true);
+  check(crowded, right);
+
+  const terrain = structuredClone(map);
+  terrain.layers = {ocean: [0, 0, 1, 1]};
+  terrain.grid.cells.province.fill(11);
+  const hills = terrain.grid.cells.h;
+  hills.set([95, 50, 50]);
+  const name = make(11, 12);
+  name.resolvedStyle.color = "#734750";
+  const heights = {...options, items: [name], map: terrain, cacheKey: {}, heightOptions: {}};
+  const placeName = () => placeProvinceLabels(heights).get(name).anchor;
+  const onPlain = placeName();
+  assert.ok(onPlain.x > 25, "高度底图上省名与山地近同色时应优先选择本省可读位置");
+  hills[0] = 50;
+  assert.equal(placeName().x, 12, "仅高度改变也需重新评估底色");
+  hills[0] = 95;
+  assert.deepEqual(placeName(), onPlain, "撤销高度编辑后应回到原位");
+  assert.equal(placeProvinceLabels({...heights, heightOptions: null}).get(name).anchor.x, 12, "不套用高度底图以外的颜色");
+  name.resolvedStyle.color = "#ffffff";
+  assert.equal(placeName().x, 12, "省名自定义颜色需要参与重新择位");
+}
 const impossibleObstacle = {left: -1000, right: 1000, top: -1000, bottom: 1000};
 const fallback = resolvePoliticalLabelPlacement({item: provinceItem, screen, obstacles: [impossibleObstacle], viewport, padding: 6});
 assert.equal(fallback.collides, true, "无解样本必须返回最佳碰撞候选供省份降级显示");

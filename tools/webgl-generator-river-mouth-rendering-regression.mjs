@@ -94,7 +94,7 @@ for (const index of [null, buildObjectPickingIndex(isthmus), rebindObjectPicking
 const rendererSource = await readFile(new URL("../app/webgl-generator/src/renderer/placeholder-renderer.js", import.meta.url), "utf8");
 const drawSource = sourceBetween(rendererSource, "draw({updateDynamicBuffers", "pickClientPoint(clientX");
 assert.ok(drawSource.indexOf("drawSurfaceDepthBatch") < drawSource.indexOf("drawLandMaskedTriangles"), "最终 surface depth 必须先于河流遮罩绘制");
-assert.match(drawSource, /lineLayers = this\} = \{\}\)/, "屏幕默认使用当前河流和道路");
+assert.match(drawSource, /lineLayers = this, forExport = false\} = \{\}\)/, "屏幕默认使用当前河流和道路，保持普通绘制模式");
 assert.match(drawSource, /drawLandMaskedTriangles\(gl, \{first: 0, count: lineLayers\.riverVertexCount\}\)/, "正式河流 draw 必须走陆地遮罩 helper");
 assert.match(drawSource, /drawSelectionMeshBatches\(gl, this\.selectionDrawRanges\)/, "选择层必须按河流 / 普通 ranges 绘制");
 

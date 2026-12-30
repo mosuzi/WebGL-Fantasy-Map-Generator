@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import {strict as assert} from "node:assert";
 import {performance} from "node:perf_hooks";
+import {createRenderResourceBinding} from "../app/webgl-generator/src/renderer/render-resource-binding.js";
 import {createGenerationSummary, generatePlaceholderMap} from "../app/webgl-generator/src/generator/index.js";
 import {createDomainPatch, createDomainPatchCommand} from "../app/webgl-generator/src/runtime/domain-patch.js";
 import {EditHistory} from "../app/webgl-generator/src/runtime/edit-history.js";
@@ -444,12 +445,14 @@ function createMap(seed, cellsTarget) {
 }
 
 function createBinding(mapIdentity, operationId) {
-  return {mapIdentity, mapRevision: 6, generationToken: 4, lockFingerprint: `${mapIdentity}-locks`, operationId, operationName: "population.compute"};
+  return {mapIdentity, mapRevision: 6, topologyRevision: 2, generationToken: 4, lockFingerprint: `${mapIdentity}-locks`, operationId, operationName: "population.compute"};
 }
 
 function populationRenderRequest(binding) {
   return {
-    binding: {mapIdentity: binding.mapIdentity, mapRevision: binding.mapRevision, topologyRevision: 2},
+    binding: createRenderResourceBinding({
+      mapIdentity: binding.mapIdentity, sourceRevision: binding.mapRevision + 1, topologyRevision: binding.topologyRevision
+    }, {renderPreparationId: `population:${binding.mapIdentity}:${binding.operationId}`, renderGeneration: binding.operationId}),
     layers: ["picking"],
     pickingComponents: ["cities"],
     camera: {scale: 1, offsetX: 0, offsetY: 0},

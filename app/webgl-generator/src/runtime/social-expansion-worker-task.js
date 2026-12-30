@@ -3,7 +3,8 @@ import {executeRenderPreparationTask} from "../renderer/render-preparation.js";
 import {
   createApplyCultureExpansionCommand,
   createApplyReligionExpansionCommand,
-  inspectSocialExpansion
+  inspectSocialExpansion,
+  lockedTargetInspection
 } from "./social-expansion-edit-commands.js";
 import {collectWorkerTransferables} from "./worker-snapshot.js";
 import {captureRegenerationConstraintBundle} from "./regeneration-constraint-bundle.js";
@@ -234,28 +235,6 @@ function emptyResult(binding, plan, inspection, reason) {
     patch: createDomainPatch("social-expansion", [], {}),
     preparedRender: null,
     refresh: {derived: [], picking: "none"}
-  };
-}
-
-function lockedTargetInspection(request) {
-  return {
-    valid: true,
-    code: "regeneration_locked_noop",
-    reason: "目标对象已锁定，本次扩张忽略该对象",
-    kind: request.kind,
-    id: request.id,
-    mode: request.mode,
-    includeReligions: request.includeReligions,
-    requiresConfirm: false,
-    current: null,
-    next: null,
-    parameterChanges: [],
-    centerChanged: false,
-    changedPackCells: 0,
-    changedGridCells: 0,
-    linkedReligionPackCells: 0,
-    changed: false,
-    request: {...request}
   };
 }
 

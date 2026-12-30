@@ -110,7 +110,13 @@ const consoleSource = readFileSync(new URL("../app/webgl-generator/src/runtime/c
 const rendererSource = readFileSync(new URL("../app/webgl-generator/src/renderer/placeholder-renderer.js", import.meta.url), "utf8");
 assert.match(appSource, /MARKET_ASSIGN[\s\S]*applyPendingMarketAssignment[\s\S]*createApplyMarketAssignmentCommand/, "市场 UI 未共用市场归属命令");
 assert.match(panelSource, /市场归属预览[\s\S]*应用并更新[\s\S]*取消预览/, "经济面板缺少预览、应用或取消入口");
-assert.match(panelSource, /function exportCsv[\s\S]*function exportJson[\s\S]*function exportRows\(\)[\s\S]*buildEconomyMetrics/, "经济 CSV/JSON 导出未读取当前重算结果");
+const tradeQuerySource = readFileSync(new URL("../app/webgl-generator/src/ui/economy-trade-query.js", import.meta.url), "utf8");
+assert.match(panelSource, /function exportCsv\(rows = exportRows\(\),[\s\S]*function exportJson\(rows = exportRows\(\),/, "两种导出必须共用当前结果集");
+assert.match(panelSource, /buildEconomyMetrics\(props\.state\.map,[\s\S]*filteredGoodRows = computed\(\(\) => sortRows\(filterRows\(metrics\.value\.goods[\s\S]*filteredMarketRows = computed\(\(\) => sortRows\(filterRows\(metrics\.value\.markets/);
+const exportsSource = panelSource.slice(panelSource.indexOf("function exportRows()"), panelSource.indexOf("function exportColumns()"));
+assert.match(exportsSource, /filteredMarketRows\.value[\s\S]*buildDealRows\(props\.state\.map,[\s\S]*dealRowLimit: Infinity[\s\S]*dealQuery: tradeQuery[\s\S]*dealText: props\.state\.filter[\s\S]*filteredGoodRows\.value/, "导出应包含本次筛选的全部行");
+assert.match(panelSource, /function buildDealRows\(map,[\s\S]*const pack = map\?\.pack[\s\S]*queryTradeDeals\(pack,[\s\S]*limit: dealRowLimit/);
+assert.match(tradeQuerySource, /function queryTradeDeals\(pack[\s\S]*for \(const deal of \(pack\.deals \|\| \[\]\)\)/, "交易应取自当前地图重算结果");
 assert.match(rendererSource, /function topTradeFlowDeals\(map\)[\s\S]*map\?\.pack\?\.deals/, "静态贸易流数据未读取重算后的 pack.deals");
 assert.match(consoleSource, /economy\.inspectAssignment[\s\S]*economy\.assignCells[\s\S]*economy\.rebuild/, "控制台 API 缺少市场预检、应用或经济重算");
 assert.match(appSource, /task: ECONOMY_WORKER_TASK[\s\S]*includeBindingInPayload: true[\s\S]*renderLayers/, "经济正式入口未接 Worker prepared 事务");

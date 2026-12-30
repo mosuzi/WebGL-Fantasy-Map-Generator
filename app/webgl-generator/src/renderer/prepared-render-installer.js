@@ -78,7 +78,7 @@ export async function prepareRendererWorkerInstall(renderer, map, prepared, opti
   try {
     validatePreparedLayerShapes(layers);
     let profileStartedAt = now();
-    if (renderer.map !== map) {
+    if (renderer.map !== map || options.refreshCellAttributes) {
       gate.assertCurrent();
       if (layers.cellAttributes && layers.cellAttributes.cellCount !== map.grid.cells.i.length) throw renderInstallError("render-grid-shape", "地图属性纹理与网格数量不符");
       cellAttributeStore = createCellAttributeStore(renderer.gl, layers.cellAttributes || map, renderer.viewOptions);
@@ -366,6 +366,10 @@ function createPreparedInstallTransaction(renderer, map, prepared, decoded, buff
       }
       assign("map", map);
       assignCellAttributeStore(cellAttributeStore);
+      if (cellAttributeStore && !replacingMap && !layers.surface && !retainedSurfaceRebind && renderer.surfaceResourceBinding) {
+        // 非当前着色的归属列也会变化。沿用地表时同步替换其纹理引用，失败时由同一事务恢复。
+        assign("surfaceResourceBinding", Object.freeze({...renderer.surfaceResourceBinding, cellAttributeStore}));
+      }
       if (decoded.cellVisual) assign("cellVisualMesh", decoded.cellVisual);
       else if (replacingMap) assign("cellVisualMesh", emptyCellVisualMesh());
       if (decoded.shore) assign("shoreVisualPaths", decoded.shore);

@@ -89,7 +89,9 @@ function pruneStateCampaigns(states, protectedPairs = new Set()) {
   for (const state of states || []) {
     if (!state || !Array.isArray(state.campaigns)) continue;
     const previous = state.campaigns;
-    state.campaigns = previous.filter(campaign => protectedPairs.has(statePairKey(campaign?.attacker, campaign?.defender))
+    // 合并国家会在双方战史上保留已结束的战役。载入时只清理活动战争的失效引用。
+    state.campaigns = previous.filter(campaign => (campaign?.ended === true && campaign.endReason === "state-merged")
+      || protectedPairs.has(statePairKey(campaign?.attacker, campaign?.defender))
       || isActiveEnemyPair(states, campaign?.attacker, campaign?.defender));
     removed += previous.length - state.campaigns.length;
   }

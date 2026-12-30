@@ -73,13 +73,18 @@ export function rollbackCellAttributePatch(gl, patch) {
   return writeCellAttributePatch(gl, patch, patch.before, false);
 }
 
-export function refreshCellAttributePalette(gl, store, map, mode, viewOptions = {}) {
+export function refreshCellAttributePalette(gl, store, map, mode, viewOptions = {}, installExpanded = null) {
   const current = assertStore(store);
   if (!CELL_ATTRIBUTE_PALETTE_MODES.includes(mode)) throw new RangeError(`不支持的 cell attribute palette：${mode}`);
   if (String(map?.metadata?.mapIdentity || map?.metadata?.id || "") !== current.snapshot.mapIdentity) throw new Error("cell attribute palette 地图 identity 已变化");
   const previous = current.snapshot.palettes[mode];
-  const next = buildPalette(map, mode, current.snapshot.cellCount, viewOptions);
-  if (next.length !== previous.length) throw new RangeError("cell attribute palette 尺寸已变化，必须重建 store");
+  // 新建国家等操作会扩容。撤销后保留纹理容量，空出的编号写回默认颜色。
+  const next = buildPalette(map, mode, current.snapshot.cellCount, viewOptions, previous.length / 4);
+  if (next.length !== previous.length) {
+    if (!installExpanded) throw new RangeError("cell attribute palette 尺寸已变化，必须重建 store");
+    installExpanded(replacePaletteTexture(gl, current, mode, next));
+    return true;
+  }
   gl.bindTexture(gl.TEXTURE_2D, current.textures.palettes[mode]);
   try {
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, next.length / 4, 1, gl.RGBA, gl.UNSIGNED_BYTE, next);
@@ -114,6 +119,10 @@ export function ensureCellAttributePaletteEntry(gl, store, map, mode, id, gridCe
   const next = new Uint8Array(offset + 4);
   next.set(previous);
   next.set(bytes, offset);
+  return replacePaletteTexture(gl, current, mode, next);
+}
+
+function replacePaletteTexture(gl, current, mode, next) {
   const texture = uploadTexture(gl, next, {width: next.length / 4, height: 1, texelCount: next.length / 4}, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
   return Object.freeze({
     snapshot: Object.freeze({...current.snapshot, palettes: Object.freeze({...current.snapshot.palettes, [mode]: next})}),
@@ -272,13 +281,13 @@ function writeCellAttributes(map, cell, identities, terrain, numeric, offset) {
   ], offset);
 }
 
-function buildPalette(map, mode, cellCount, viewOptions = {}) {
+function buildPalette(map, mode, cellCount, viewOptions = {}, capacity = 0) {
   const field = ({
     states: "state", provinces: "province", biomes: "biome", cultures: "culture", religions: "religion",
     regions: "region", governments: "state", diplomacy: "state"
   })[mode];
   const ids = map.grid.cells[field] || [];
-  let maxId = 0;
+  let maxId = Math.max(0, capacity - 2);
   const representative = new Map();
   for (let cell = 0; cell < cellCount; cell++) {
     const id = Number(ids[cell]);

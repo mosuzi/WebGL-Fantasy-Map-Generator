@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import {generatePlaceholderMap} from "../app/webgl-generator/src/generator/index.js";
 import {createRenderContext} from "../app/webgl-generator/src/renderer/render-context.js";
-import {buildShoreSurfaceVertexLayers, buildShoreVisualPaths, recolorShoreSurfaceVertexLayers} from "../app/webgl-generator/src/renderer/shore-layer.js";
+import {buildShoreSurfaceVertexLayers, buildShoreVisualPaths, recolorShoreSurfaceVertexLayers, recolorShoreSurfaceVertexLayersSync} from "../app/webgl-generator/src/renderer/shore-layer.js";
 import {resolveVisualTheme} from "../app/webgl-generator/src/renderer/themes.js";
 
 const map = generatePlaceholderMap({seed: "shore-theme-recolor-complex", cellsTarget: 10000, heightmapTemplate: "continents"});
@@ -27,4 +27,16 @@ for (const key of ["landCorrections", "waterCorrections", "landCovers", "waterCo
 }
 assert.ok(Object.values(counts).some(value => value > 0), "复合场景没有海岸修正面");
 assert.ok(yields > 0, "重着色没有按预算让出主线程");
+const copy = structuredClone(source);
+for (const mode of ["diplomacy", "provinces", "cultures"]) {
+  const opts = {...options, diplomacySubjectId: 3};
+  const direct = recolorShoreSurfaceVertexLayersSync(source, map, mode, opts);
+  const full = buildShoreSurfaceVertexLayers(context, mode, opts, paths);
+  assert.deepEqual(direct, full, mode + " 的直接着色应与完整构建逐项相同");
+}
+assert.deepEqual(source, copy, "换色不应改写原底图");
+const missing = {...source, cellRanges: {...source.cellRanges, landCorrections: new Map()}};
+assert.ok(source.landCorrections.length);
+assert.equal(recolorShoreSurfaceVertexLayersSync(missing, map, "diplomacy", options), null);
+assert.equal(await recolorShoreSurfaceVertexLayers(missing, map, "diplomacy", options), null);
 console.log(JSON.stringify({ok: true, gridCells: map.grid.cells.i.length, counts, yields}));

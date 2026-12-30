@@ -123,14 +123,17 @@ export function customUnitDefinitionForDistanceUnit(distanceUnit, preferences = 
 }
 
 export function mapUnitsToKm(value, preferences = {}) {
-  const units = normalizeUnitPreferences(preferences);
+  return distanceKm(value, normalizeUnitPreferences(preferences));
+}
+
+function distanceKm(value, units) {
   return numberOrZero(value) * units.mapScaleKmPerCm / CSS_PX_PER_CM;
 }
 
 export function convertMapDistance(value, preferences = {}) {
   const units = normalizeUnitPreferences(preferences);
-  const kilometers = mapUnitsToKm(value, units);
-  const definition = resolveDistanceUnit(units.distanceUnit, units.customUnits) || DISTANCE_UNITS.get(DEFAULT_UNIT_PREFERENCES.distanceUnit);
+  const kilometers = distanceKm(value, units);
+  const definition = distanceDefinition(units);
   return {
     value: kilometers / definition.kmPerUnit,
     kilometers,
@@ -144,10 +147,22 @@ export function mapUnitsToSquareKm(value, preferences = {}) {
   return numberOrZero(value) * kmPerUnit * kmPerUnit;
 }
 
-export function formatDistance(value, preferences = {}) {
+function distanceDefinition(units) {
+  return resolveDistanceUnit(units.distanceUnit, units.customUnits) || DISTANCE_UNITS.get(DEFAULT_UNIT_PREFERENCES.distanceUnit);
+}
+
+// 批量导出固定使用点击时的比例和自定义单位，避免每笔交易重复解析单位表。
+export function createDistanceFormatter(preferences = {}) {
   const units = normalizeUnitPreferences(preferences);
-  const converted = convertMapDistance(value, units);
-  return `${formatNumber(converted.value, units, {maximumFractionDigits: 1})} ${converted.unit.symbol}`;
+  const definition = distanceDefinition(units);
+  return value => {
+    const distance = distanceKm(value, units) / definition.kmPerUnit;
+    return `${formatNumeric(distance, units, 1, null)} ${definition.symbol}`;
+  };
+}
+
+export function formatDistance(value, preferences = {}) {
+  return createDistanceFormatter(preferences)(value);
 }
 
 export function formatArea(value, preferences = {}) {
@@ -251,13 +266,23 @@ export function formatListCount(matched, total) {
   return matched === total ? denominator : `${formatPlainNumber(matched)} / ${denominator}`;
 }
 
+const decimalFormats = new Map();
+function formatDecimal(value, maximumFractionDigits) {
+  if (!Number.isInteger(maximumFractionDigits)) return value.toLocaleString("zh-CN", {maximumFractionDigits});
+  if (!decimalFormats.has(maximumFractionDigits)) {
+    decimalFormats.set(maximumFractionDigits, new Intl.NumberFormat("zh-CN", {maximumFractionDigits}));
+  }
+  return decimalFormats.get(maximumFractionDigits).format(value);
+}
+
 export function formatNumber(value, preferences = {}, {maximumFractionDigits = 1, minimumCompactValue = null} = {}) {
-  const units = normalizeUnitPreferences(preferences);
-  const numeric = Number(value);
+  return formatNumeric(Number(value), normalizeUnitPreferences(preferences), maximumFractionDigits, minimumCompactValue);
+}
+
+function formatNumeric(numeric, units, maximumFractionDigits, minimumCompactValue) {
   if (!Number.isFinite(numeric)) return "0";
-  const compact = compactNumber(numeric, units.numberAbbreviation, {maximumFractionDigits, minimumCompactValue});
-  if (compact) return compact;
-  return numeric.toLocaleString("zh-CN", {maximumFractionDigits});
+  return compactNumber(numeric, units.numberAbbreviation, {maximumFractionDigits, minimumCompactValue})
+    || formatDecimal(numeric, maximumFractionDigits);
 }
 
 export function formatHeight(value, preferences = {}, {heightExponent = 2, abs = false} = {}) {
@@ -296,7 +321,7 @@ function compactNumber(value, mode, {maximumFractionDigits = 1, minimumCompactVa
   if (Math.abs(value) < threshold) return "";
   const scaled = value / config.divisor;
   const digits = Math.abs(scaled) >= 100 ? 0 : maximumFractionDigits;
-  return `${scaled.toLocaleString("zh-CN", {maximumFractionDigits: digits})}${config.suffix}`;
+  return `${formatDecimal(scaled, digits)}${config.suffix}`;
 }
 
 function distanceUnitOption(value, label, symbol, kmPerUnit, areaValue, areaLabel, areaSymbol) {

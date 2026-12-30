@@ -123,6 +123,7 @@ export function createStatePanel(documentRef, manager, callbacks = {}) {
     onProvinceSuffixChange: (stateId, formName, overwriteCustom) => callbacks.onProvinceSuffixChange?.(stateId, formName, overwriteCustom),
     onCapitalChange: (stateId, burgId) => callbacks.onCapitalChange?.(stateId, burgId),
     onNoteChange: (stateId, body) => callbacks.onNoteChange?.(stateId, body),
+    onBeginTopology: () => callbacks.onBeginTopology?.(),
     onInspectMerge: options => callbacks.onInspectMerge?.(options),
     onMerge: options => callbacks.onMerge?.(options),
     onInspectSplit: options => callbacks.onInspectSplit?.(options),

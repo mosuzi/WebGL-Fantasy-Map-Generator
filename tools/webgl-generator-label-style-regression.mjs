@@ -236,7 +236,7 @@ const [rendererSource, controlPanelSource, mapIoSource, stylesSource, switchFiel
   readFile(new URL("../app/webgl-generator/src/runtime/app.js", import.meta.url), "utf8"),
   readFile(new URL("../app/webgl-generator/src/runtime/console-api.js", import.meta.url), "utf8")
 ]);
-assert.match(rendererSource, /getLabelStates\(map\), \.\.\.getLabelProvinces\(map\), \.\.\.getLabelCities/, "标签固定层序不是国家→省份→城市");
+assert.ok(rendererSource.includes("[...getLabelStates(map, null, statePlacements), ...getLabelProvinces(map), ...getLabelCities(map, this.labelOptions), ...getLabelZones(map), ...getCustomLabels(map)]"), "全图须复用已准备的国名，标签固定层序为国家→省份→城市→地区→手工");
 assert.match(rendererSource, /isWorldPoint\(province\.pole\)[\s\S]*province\.center/, "省份标签没有 pole→center 回退");
 assert.match(rendererSource, /provinceLabel[\s\S]*boxesOverlapAny\(occupiedStates/, "省份标签没有避让国家名称");
 assert.match(controlPanelSource, /data-control-panel="styles"[\s\S]*reset-all-label-styles/, "样式页或全部重置入口缺失");

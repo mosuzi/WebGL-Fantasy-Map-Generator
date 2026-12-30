@@ -101,7 +101,9 @@ try {
   await page.waitForFunction(expected => {
     const status = document.getElementById("file-operation-status")?.textContent?.trim() || "";
     const summary = window.webglGeneratorApi?.info?.mapSummary?.();
-    return status.startsWith("已导入地图数据：")
+    const last = window.__webglGeneratorApp?.runtimeOperation.getSnapshot().last;
+    return status === "已导入地图数据。"
+      && last?.name === "data.importMap" && last.status === "success"
       && summary?.ok
       && summary.data.seed === expected.seed
       && summary.data.checksum === expected.checksum
@@ -171,12 +173,14 @@ try {
     if (JSON.stringify(app.map.rivers) === riverValueBefore) throw new Error("河流重算后河流内容没有变化");
     if (routeDomainSnapshot() !== routeDomainBefore) throw new Error("河流重算改变了道路值域");
     if (portDomainSnapshot() !== portDomainBefore) throw new Error("河流重算改变了港口或城镇身份");
-    assertRouteIdentity(identityBefore);
+    const routeBufferAfter = assertRouteIdentity(identityBefore);
     assertLockIdentity(lockBefore);
     if (probe.counts.routeSync || probe.counts.routeAsync || probe.counts.objectIndex) {
       throw new Error(`河流重算触发了道路或全量 picking 刷新：${JSON.stringify(probe.counts)}`);
     }
-    if (probe.counts.riverPartial !== 1) throw new Error(`河流局部 picking 刷新次数错误：${probe.counts.riverPartial}`);
+    if (probe.counts.riverPartial !== 1 || probe.counts.routeInstall !== 1 || probe.counts.riverSync) {
+      throw new Error(`河流局部拾取和贴河道路显示应各安装一次：${JSON.stringify(probe.counts)}`);
+    }
 
     const afterSummary = unwrap(api.info.mapSummary(), "河流重算后摘要");
     if (afterSummary.routes !== expected.routes) throw new Error("河流重算改变了道路数量");
@@ -185,6 +189,7 @@ try {
       after: {rivers: activeRivers().length, salt: riverSaltAfter},
       routeSalt: routeSaltAfter,
       routeBuffer: identityBefore.bufferFingerprint,
+      routeBufferAfter,
       rendererCalls: {...probe.counts},
       routeIdentity: true,
       lockIdentity: true,
@@ -196,13 +201,28 @@ try {
     }
 
     function installRendererProbe() {
-      const counts = {routeSync: 0, routeAsync: 0, objectIndex: 0, riverPartial: 0, draw: 0};
+      const counts = {routeSync: 0, routeAsync: 0, objectIndex: 0, riverSync: 0, riverPartial: 0, routeInstall: 0, draw: 0};
+      // 正式重算通过预备层安装局部索引，记录提交点，另核对旧同步入口不重复执行。
+      const restoreFields = [
+        watchInstall(app.renderer.objectPickingIndex, "riverSegmentCount", "riverPartial"),
+        watchInstall(app.renderer, "routeBuffer", "routeInstall")
+      ];
+      function watchInstall(target, field, key) {
+        const descriptor = Object.getOwnPropertyDescriptor(target, field);
+        let current = target[field];
+        Object.defineProperty(target, field, {
+          configurable: true, enumerable: descriptor.enumerable,
+          get: () => current,
+          set(value) { counts[key]++; current = value; }
+        });
+        return () => Object.defineProperty(target, field, {...descriptor, value: current});
+      }
       const originals = new Map();
       for (const [name, key] of [
         ["updateRouteBuffer", "routeSync"],
         ["updateRouteBufferAsync", "routeAsync"],
         ["refreshObjectPickingIndex", "objectIndex"],
-        ["refreshRiverPickingIndex", "riverPartial"],
+        ["refreshRiverPickingIndex", "riverSync"],
         ["draw", "draw"]
       ]) {
         const original = app.renderer[name];
@@ -216,6 +236,7 @@ try {
       return {
         counts,
         restore() {
+          for (const restore of restoreFields) restore();
           for (const [name, original] of originals) app.renderer[name] = original;
         }
       };
@@ -252,9 +273,8 @@ try {
       if (map.settlements.routes !== before.settlementRoutes
         || map.pack.routes !== before.packRoutes
         || map.pack.cells.routes !== before.packCellRoutes
-        || app.renderer.objectPickingIndex !== before.pickingIndex
-        || app.renderer.routeBuffer !== before.routeBuffer) {
-        throw new Error("河流重算替换了道路容器、picking index 或 GPU buffer 引用");
+        || app.renderer.objectPickingIndex !== before.pickingIndex) {
+        throw new Error("河流重算替换了道路容器或 picking index 引用");
       }
       assertReferenceArray(map.settlements.routes, before.settlementRouteObjects, "道路对象");
       assertReferenceArray(map.pack.routes, before.packRouteObjects, "pack 道路对象");
@@ -273,9 +293,36 @@ try {
         }
         assertReferenceArray(bucket.routeSegments, expectedBucket.segments, "道路 picking segment");
       }
-      if (JSON.stringify(routeBufferFingerprint()) !== JSON.stringify(before.bufferFingerprint)) {
-        throw new Error("河流重算改变了道路 GPU buffer 字节或 ranges");
+      const renderer = app.renderer;
+      const rivers = new Set(activeRivers());
+      const indexed = new Map();
+      for (const bucket of renderer.objectPickingIndex.buckets.values()) {
+        for (const segment of bucket.riverSegments) {
+          if (!rivers.has(segment.river)) throw new Error("局部拾取仍指向旧河道");
+          let byIndex = indexed.get(segment.river);
+          if (!byIndex) indexed.set(segment.river, byIndex = new Map());
+          const saved = byIndex.get(segment.index);
+          if (saved && (saved.a !== segment.a || saved.b !== segment.b)) throw new Error("同一河段跨分区拾取端点不一致");
+          byIndex.set(segment.index, segment);
+        }
       }
+      const total = [...indexed.values()].reduce((count, segments) => count + segments.size, 0);
+      if (!total || total !== renderer.objectPickingIndex.riverSegmentCount) throw new Error("河段拾取数量不符");
+      // 第 509 项后仅显示几何随河心变化，原始道路、拓扑及拾取段仍须保持引用。
+      const buffer = renderer.routeBuffer;
+      if (buffer === before.routeBuffer || !renderer.gl.isBuffer(buffer) || renderer.gl.isBuffer(before.routeBuffer)) {
+        throw new Error("贴河道路显示未完成原子替换或未回收旧缓冲");
+      }
+      const actual = routeBufferFingerprint(true);
+      renderer.updateRouteBuffer();
+      const expected = routeBufferFingerprint(true);
+      const {bytes, ...fingerprint} = actual;
+      const {bytes: fresh, ...rebuilt} = expected;
+      if (!bytes.length || !fingerprint.vertexCount || JSON.stringify(fingerprint) !== JSON.stringify(rebuilt)
+        || bytes.some((byte, i) => byte !== fresh[i])) {
+        throw new Error("河流重算后的道路 GPU 字节、相机或绘制范围与新河道独立重绘不一致");
+      }
+      return fingerprint;
     }
 
     function assertReferenceArray(actual, expected, label) {
@@ -337,7 +384,7 @@ try {
       return [values?.length || 0, checksum];
     }
 
-    function routeBufferFingerprint() {
+    function routeBufferFingerprint(includeBytes = false) {
       const renderer = app.renderer;
       const gl = renderer.gl;
       const previous = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
@@ -349,6 +396,7 @@ try {
       let checksum = 2166136261;
       for (const byte of bytes) checksum = Math.imul(checksum ^ byte, 16777619) >>> 0;
       return {
+        bytes: includeBytes ? bytes : undefined,
         byteLength,
         checksum,
         vertexCount: renderer.routeVertexCount,
@@ -778,14 +826,26 @@ console.log(JSON.stringify(output, null, 2));
 if (failure) process.exitCode = 1;
 
 async function startStaticServer() {
+  const require = createRequire(import.meta.url);
+  const earcut = require.resolve("earcut");
+  const clipping = join(dirname(require.resolve("polygon-clipping")), "polygon-clipping.umd.min.js");
   const serverInstance = createServer((request, response) => {
     if (!request.url || !["GET", "HEAD"].includes(request.method || "")) return send(response, 405, "Method not allowed");
     const pathname = decodeURIComponent(new URL(request.url, `http://${host}:${port}`).pathname);
+    // 道路验收独立加载原始几何代码，使用与生产构建同版本的本地模块。
+    if (pathname === "/__task325_vendor__/earcut.js" || pathname === "/__task325_vendor__/polygon-clipping.js") {
+      response.writeHead(200, {"content-type": "text/javascript; charset=utf-8"});
+      if (pathname.endsWith("earcut.js")) return createReadStream(earcut).pipe(response);
+      return response.end(readFileSync(clipping, "utf8") + "\nexport default globalThis.polygonClipping;\n");
+    }
     let target;
     let base;
     if (pathname === "/") {
       base = distDir;
       target = join(distDir, "index.html");
+    } else if (pathname === "/prototype/boundary-topology-lab/src/shore-render-spike-filter.js") {
+      base = join(rootDir, "prototype", "boundary-topology-lab", "src");
+      target = join(base, "shore-render-spike-filter.js");
     } else if (pathname.startsWith("/__task325_source__/")) {
       base = appSourceDir;
       target = resolve(appSourceDir, pathname.slice("/__task325_source__/".length));
@@ -797,6 +857,11 @@ async function startStaticServer() {
     if (!isWithin(base, target) || !existsSync(target) || statSync(target).isDirectory()) return send(response, 404, "Not found");
     response.writeHead(200, {"content-type": contentType(target), "cache-control": "no-store, max-age=0"});
     if (request.method === "HEAD") return response.end();
+    if (base === appSourceDir) {
+      return response.end(readFileSync(target, "utf8")
+        .replaceAll('from "earcut"', 'from "/__task325_vendor__/earcut.js"')
+        .replaceAll('from "polygon-clipping"', 'from "/__task325_vendor__/polygon-clipping.js"'));
+    }
     createReadStream(target).pipe(response);
   });
   await new Promise((done, fail) => {

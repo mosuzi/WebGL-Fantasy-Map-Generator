@@ -30,7 +30,7 @@
     <template #adjustment>
       <div class="population-adjustment-editor" aria-label="区域人口增减">
         <ElForm label-position="top" size="small">
-          <ElFormItem label="人口增减量">
+          <ElFormItem :label="`人口增减量（×${formatPopulationValue(1)}）`">
             <ElInputNumber
               :model-value="state.adjustmentDelta"
               :min="-1000000"
@@ -42,8 +42,8 @@
           </ElFormItem>
         </ElForm>
         <div class="population-adjustment-actions">
-          <UiButton variant="secondary" @click="callbacks.onInspectAdjustment">查看影响范围</UiButton>
-          <UiButton v-if="state.adjustmentInspection?.valid" variant="primary" @click="callbacks.onApplyAdjustment">应用单次调整</UiButton>
+          <UiButton variant="secondary" :disabled="state.applying" @click="callbacks.onInspectAdjustment">查看影响范围</UiButton>
+          <UiButton v-if="state.adjustmentInspection?.valid" variant="primary" :disabled="state.applying" @click="callbacks.onApplyAdjustment">应用单次调整</UiButton>
         </div>
         <UiStateBanner
           v-if="adjustmentFeedback"
@@ -65,7 +65,7 @@
               <ElOption v-for="row in transferTargets" :key="row.id" :label="row.name" :value="row.id" />
             </ElSelect>
           </ElFormItem>
-          <ElFormItem label="转移人口">
+          <ElFormItem :label="`转移人口（×${formatPopulationValue(1)}）`">
             <ElInputNumber
               :model-value="state.transferAmount"
               :min="1"
@@ -77,8 +77,8 @@
           </ElFormItem>
         </ElForm>
         <div class="population-adjustment-actions">
-          <UiButton variant="secondary" @click="callbacks.onInspectTransfer">查看转移影响</UiButton>
-          <UiButton v-if="state.transferInspection?.valid" variant="primary" @click="callbacks.onApplyTransfer">确认转移</UiButton>
+          <UiButton variant="secondary" :disabled="state.applying" @click="callbacks.onInspectTransfer">查看转移影响</UiButton>
+          <UiButton v-if="state.transferInspection?.valid" variant="primary" :disabled="state.applying" @click="callbacks.onApplyTransfer">确认转移</UiButton>
         </div>
         <UiStateBanner
           v-if="transferFeedback"
@@ -175,10 +175,11 @@ const adjustmentFeedback = computed(() => {
   if (!result) return null;
   if (result.error) return {kind: "error", title: "调整失败", message: result.error.message || "人口调整事务没有提交"};
   if (!result.executed) return {kind: "empty", title: "人口没有变化", message: "本次调整未形成有效变更。"};
+  const changes = result.result ?? result;
   return {
-    kind: "selected",
+    kind: "success",
     title: "人口调整已提交",
-    message: `已更新 ${formatNumber(result.result?.packCells || 0)} 个人口区域和 ${formatNumber(result.result?.cities || 0)} 个城市。`
+    message: `已更新 ${formatNumber(changes.packCells)} 个人口区域和 ${formatNumber(changes.cities)} 个城市。`
   };
 });
 const transferFeedback = computed(() => {
@@ -197,9 +198,9 @@ const transferFeedback = computed(() => {
   if (result.error) return {kind: "error", title: "转移失败", message: result.error.message || "人口转移事务没有提交"};
   if (!result.executed) return {kind: "empty", title: "人口没有变化", message: "本次转移未形成有效变更。"};
   return {
-    kind: "selected",
+    kind: "success",
     title: "人口转移已提交",
-    message: `已守恒转移 ${formatPopulationValue(result.result?.amount || 0)}。`
+    message: `已转移 ${formatPopulationValue((result.result ?? result).amount)}。`
   };
 });
 

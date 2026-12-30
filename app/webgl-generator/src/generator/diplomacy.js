@@ -103,7 +103,7 @@ function restoreLockedDiplomacyMatrix(states, locked) {
   }
 }
 
-export function setDiplomacyRelation(pack, subjectId, objectId, relation, {record = true, reason = "manual"} = {}) {
+export function setDiplomacyRelation(pack, subjectId, objectId, relation, {record = true, reason = "manual", deferWarReconciliation = false} = {}) {
   const states = pack?.states || [];
   const subject = states[Number(subjectId)];
   const object = states[Number(objectId)];
@@ -122,7 +122,8 @@ export function setDiplomacyRelation(pack, subjectId, objectId, relation, {recor
     states[0].diplomacy.push(createRelationHistoryEntry(subject, object, oldRelation, normalized, reason));
   }
   if (normalized === "Enemy") ensureWarCampaign(subject, object, createManualWarCause(subject, object, reason));
-  else reconcileWarDerivedData(pack);
+  // 事务在所有关系写完后统一核对整张地图，避免提前清理共享数组而丢失实际删除集合。
+  else if (!deferWarReconciliation) reconcileWarDerivedData(pack);
 
   refreshDiplomacySummaries(states);
   if (pack?.diplomacy) {

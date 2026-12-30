@@ -215,6 +215,55 @@ try {
 assert(obsoleteError?.code === "operation_obsolete", "异步 history 在首个 yield 后没有拒绝 revision 漂移");
 assertAffected(guardedCalls, ["invalidate"], "revision 漂移后的刷新停止边界");
 
+const drawn = [];
+let builds = 0;
+const batchState = {
+  map: {},
+  renderer: {
+    draw({updateOverlay = true} = {}) { drawn.push(updateOverlay ? "draw" : "draw-only"); },
+    refreshObjectPickingIndex() { drawn.push("picking"); },
+    refreshLabels(binding, {deferLayout}) {
+      const revision = ++builds;
+      drawn.push("build-" + revision);
+      const layout = () => drawn.push("layout-" + revision);
+      if (deferLayout) return layout;
+      layout();
+    }
+  },
+  selectionStore: {refresh() { drawn.push("selection"); }}
+};
+const batch = createEditRefreshScheduler({state: batchState, documentRef: {defaultView: {}}});
+const labels = {derived: ["labels", "object-index"]};
+const plain = {derived: ["river-mesh"]};
+batch.run(labels);
+assertAffected(drawn.splice(0), ["picking", "draw", "build-1", "layout-1", "selection"], "首笔同步显示");
+batch.run(labels);
+batch.run(labels);
+assertAffected(drawn.splice(0), ["picking", "build-2", "selection", "picking", "build-3", "selection"], "逐笔更新标签与拾取");
+batch.flushDraw();
+assertAffected(drawn.splice(0), ["layout-3", "draw-only"], "同步读取前的末次排版");
+await Promise.resolve();
+assertAffected(drawn, [], "显式读取后不重复排版");
+batch.run(plain);
+batch.run(plain);
+batch.run(plain);
+await Promise.resolve();
+assertAffected(drawn.splice(0), ["draw", "selection", "selection", "selection", "draw"], "连续编辑的末帧");
+batch.run(plain);
+batch.run(labels);
+batchState.map = {};
+await Promise.resolve();
+assertAffected(drawn.splice(0), ["draw", "selection", "picking", "build-4", "selection"], "换图后丢弃旧图末帧");
+batchState.workerAtomicCommitGuard = {};
+batch.run(plain);
+batch.run(plain);
+assertAffected(drawn.splice(0), ["draw", "selection", "draw", "selection"], "事务内不得跳过同步绘制");
+batchState.workerAtomicCommitGuard = null;
+batchState.panels = {development: {enabled: true, collapsed: false}};
+batch.run(plain);
+batch.run(plain);
+assertAffected(drawn.splice(0), ["draw", "selection", "draw", "selection"], "可见的诊断保持逐笔同步");
+
 const settled = [];
 const syncResult = settleHistoryActionResult({executed: true}, value => {
   settled.push("sync-success");

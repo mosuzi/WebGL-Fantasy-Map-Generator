@@ -251,7 +251,7 @@ import UiSelectField from "./base/UiSelectField.vue";
 import UiSliderField from "./base/UiSliderField.vue";
 import UiStateBanner from "./base/UiStateBanner.vue";
 import UiSwitchField from "./base/UiSwitchField.vue";
-import {formatListCount, formatDistance, formatNumber as formatDisplayNumber} from "../../display-units.js";
+import {createDistanceFormatter, formatListCount, formatDistance, formatNumber as formatDisplayNumber} from "../../display-units.js";
 import {findByObjectId} from "../../object-id.js";
 import {compareRowsByKey} from "../../sort-utils.js";
 import {useDebugMode} from "../composables/use-debug-mode.js";
@@ -873,15 +873,54 @@ function buildEconomyMetrics(map, {includeDiagnostics = false, dealRowLimit = In
   });
 
   const invalidDealSamples = [];
-  const dealQueryResult = queryTradeDeals(pack, {cities: map?.settlements?.cities, query: dealQuery, text: dealText, limit: dealRowLimit, selectedDealId, sortKey: dealSortKey, sortDir: dealSortDir});
-  const dealRows = dealQueryResult.entries.map(({deal, seller, buyer, good}) => {
-    const fallbackDistance = partyDistance(seller, buyer);
-    const distance = Number.isFinite(deal.distance) ? Number(deal.distance) : fallbackDistance;
+  const {rows: dealRows, total: dealQueryCount} = buildDealRows(map, {
+    dealRowLimit, selectedDealId, dealSortKey, dealSortDir, dealQuery, dealText
+  }, includeDiagnostics ? invalidDealSamples : null);
+
+  const diagnostics = includeDiagnostics
+    ? buildEconomyDiagnostics({
+      goods: goodRows,
+      markets: marketRows,
+      deals: dealRows,
+      aliveBurgs,
+      marketsById,
+      marketCoverage,
+      invalidDealSamples
+    })
+    : emptyDiagnostics();
+
+  return {
+    goods: goodRows,
+    markets: marketRows,
+    deals: dealRows,
+    dealQueryCount,
+    summary: {
+      goods: goods.length,
+      markets: markets.length,
+      deals: deals.length,
+      resourceMarkers: pack.markers?.filter(marker => marker?.category === "resource").length || map?.markers?.metadata?.resourceMarkers || 0,
+      stock: round(sumRows(marketRows, "stock")),
+      demand: round(sumRows(marketRows, "demand")),
+      shortage: round(sumRows(marketRows, "shortage")),
+      surplus: round(sumRows(marketRows, "surplus")),
+      priceSignals: round(sumRows(marketRows, "priceSignals")),
+      tradeValue: round(totalTradeValue)
+    },
+    diagnostics
+  };
+}
+
+function buildDealRows(map, {dealRowLimit, selectedDealId, dealQuery, dealText, dealSortKey, dealSortDir}, invalidDealSamples = null) {
+  const pack = map?.pack || {};
+  const showDistance = createDistanceFormatter(unitPreferences.value);
+  const {entries, total} = queryTradeDeals(pack, {cities: map?.settlements?.cities, query: dealQuery, text: dealText, limit: dealRowLimit, selectedDealId, sortKey: dealSortKey, sortDir: dealSortDir});
+  const rows = entries.map(({deal, seller, buyer, good}) => {
+    const distance = Number.isFinite(deal.distance) ? Number(deal.distance) : partyDistance(seller, buyer);
     const value = dealValue(deal);
-    if (includeDiagnostics && (!good || !seller.valid || !buyer.valid) && invalidDealSamples.length < 5) {
+    if (invalidDealSamples && (!good || !seller.valid || !buyer.valid) && invalidDealSamples.length < 5) {
       invalidDealSamples.push(`交易 #${deal.i}: ${good ? "" : "缺商品"}${seller.valid ? "" : " 缺卖方"}${buyer.valid ? "" : " 缺买方"}`.trim());
     }
-    return withSearchText({
+    return {
       id: deal.i,
       goodId: deal.good,
       goodValid: Boolean(good),
@@ -922,42 +961,11 @@ function buildEconomyMetrics(map, {includeDiagnostics = false, dealRowLimit = In
       distance,
       distanceCost: Number(deal.distanceCost || 0),
       distanceMultiplier: Number(deal.distanceMultiplier || 1),
-      distanceLabel: Number.isFinite(distance) ? formatDistance(distance, unitPreferences.value) : "未知",
+      distanceLabel: Number.isFinite(distance) ? showDistance(distance) : "未知",
       locateObject: cityLocateObject(seller.cityId) || cityLocateObject(buyer.cityId)
-    });
+    };
   });
-
-  const diagnostics = includeDiagnostics
-    ? buildEconomyDiagnostics({
-      goods: goodRows,
-      markets: marketRows,
-      deals: dealRows,
-      aliveBurgs,
-      marketsById,
-      marketCoverage,
-      invalidDealSamples
-    })
-    : emptyDiagnostics();
-
-  return {
-    goods: goodRows,
-    markets: marketRows,
-    deals: dealRows,
-    dealQueryCount: dealQueryResult.total,
-    summary: {
-      goods: goods.length,
-      markets: markets.length,
-      deals: deals.length,
-      resourceMarkers: pack.markers?.filter(marker => marker?.category === "resource").length || map?.markers?.metadata?.resourceMarkers || 0,
-      stock: round(sumRows(marketRows, "stock")),
-      demand: round(sumRows(marketRows, "demand")),
-      shortage: round(sumRows(marketRows, "shortage")),
-      surplus: round(sumRows(marketRows, "surplus")),
-      priceSignals: round(sumRows(marketRows, "priceSignals")),
-      tradeValue: round(totalTradeValue)
-    },
-    diagnostics
-  };
+  return {rows, total};
 }
 
 function emptyDiagnostics() {
@@ -1006,15 +1014,17 @@ function buildEconomyDiagnostics({goods, markets, deals, aliveBurgs, marketsById
 
 function exportCsv(rows = exportRows(), {selectedOnly = false} = {}) {
   if (!rows.length) return;
-  const header = exportColumns().map(column => column.label);
-  const body = rows.map(row => exportColumns().map(column => exportValue(row, column.key)));
-  const text = [header, ...body].map(values => values.map(csvEscape).join(",")).join("\r\n");
+  const columns = exportColumns();
+  const header = columns.map(column => csvEscape(column.label)).join(",");
+  const body = rows.map(row => columns.map(column => csvEscape(exportValue(row, column.key))).join(","));
+  const text = [header, ...body].join("\r\n");
   const suffix = selectedOnly ? "-selected" : "";
   downloadText(`fmg-economy-${props.state.tab}-${safeFilePart(props.state.map?.metadata?.seed)}${suffix}.csv`, text, "text/csv;charset=utf-8");
 }
 
-function exportJson(rows = exportRows(), {selectedOnly = false} = {}) {
+async function exportJson(rows = exportRows(), {selectedOnly = false} = {}) {
   if (!rows.length) return;
+  const columns = exportColumns();
   const payload = {
     type: "fmg-economy-summary",
     exportMode: selectedOnly ? `selected-${props.state.tab}` : `current-${props.state.tab}-filter`,
@@ -1028,34 +1038,35 @@ function exportJson(rows = exportRows(), {selectedOnly = false} = {}) {
     sortDir: props.state.sortDir,
     summary: metrics.value.summary,
     count: rows.length,
-    rows: rows.map(row => exportColumns().reduce((record, column) => {
+    rows: rows.map(row => columns.reduce((record, column) => {
       record[column.key] = exportValue(row, column.key);
       return record;
     }, {}))
   };
   const suffix = selectedOnly ? "-selected" : "";
-  downloadText(`fmg-economy-${props.state.tab}-${safeFilePart(props.state.map?.metadata?.seed)}${suffix}.json`, JSON.stringify(payload, null, 2), "application/json;charset=utf-8");
+  // 行、汇总和单位均已固定，长表的字符串化和下载可让到下一次调度。
+  if (rows.length > 2048 && globalThis.scheduler?.yield) await globalThis.scheduler.yield();
+  downloadText(`fmg-economy-${payload.tab}-${safeFilePart(payload.seed)}${suffix}.json`, JSON.stringify(payload, null, 2), "application/json;charset=utf-8");
 }
 
 function handleEconomyExport(key) {
   if (key === "csv") exportCsv();
-  if (key === "json") exportJson();
+  if (key === "json") return exportJson();
   if (key === "selected-csv") exportCsv(selectedEconomyRows.value, {selectedOnly: true});
-  if (key === "selected-json") exportJson(selectedEconomyRows.value, {selectedOnly: true});
+  if (key === "selected-json") return exportJson(selectedEconomyRows.value, {selectedOnly: true});
 }
 
 function exportRows() {
   if (props.state.tab === "markets") return filteredMarketRows.value;
   if (props.state.tab === "deals") {
-    const fullMetrics = buildEconomyMetrics(props.state.map, {
-      includeDiagnostics: false,
+    const {rows} = buildDealRows(props.state.map, {
       dealRowLimit: Infinity,
       dealQuery: tradeQuery,
       dealText: props.state.filter,
       dealSortKey: props.state.sortKey,
       dealSortDir: props.state.sortDir
     });
-    return sortRows(fullMetrics.deals, props.state.sortKey, props.state.sortDir);
+    return sortRows(rows, props.state.sortKey, props.state.sortDir);
   }
   return filteredGoodRows.value;
 }

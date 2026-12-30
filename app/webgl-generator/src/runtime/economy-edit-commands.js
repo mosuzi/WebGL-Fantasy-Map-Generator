@@ -50,6 +50,7 @@ export function createSetGoodDisplayCommand(goodId, patch, {label = "编辑商�
     label: `${label} #${id}`,
     domain: "economy",
     effects: {...ECONOMY_DISPLAY_EFFECTS, affected: systemAffected("economy-display", [{kind: "good", id}])},
+    getReplicaRows: map => economyDisplayRows(map, "goods", id),
     apply(context) {
       const good = findEconomyObject(context.map?.pack?.goods, id, "商品");
       if (!before) {
@@ -80,6 +81,7 @@ export function createSetMarketDisplayCommand(marketId, patch, {label = "编辑�
     label: `${label} #${id}`,
     domain: "economy",
     effects: {...ECONOMY_DISPLAY_EFFECTS, affected: systemAffected("economy-display", [{kind: "market", id}])},
+    getReplicaRows: map => economyDisplayRows(map, "markets", id),
     apply(context) {
       const market = findEconomyObject(context.map?.pack?.markets, id, "市场");
       if (!before) {
@@ -286,6 +288,18 @@ function normalizeMarketAssignmentChanges(changes) {
     byCell.set(packCell, {packCell, before: existing?.before ?? before, after});
   }
   return [...byCell.values()].filter(change => change.before !== change.after).sort((a, b) => a.packCell - b.packCell);
+}
+
+function economyDisplayRows(map, key, id) {
+  // 重算从 pack 读取，再生成 economy。旧档两张表可能不共享对象或下标。
+  const rows = {};
+  for (const section of ["pack", "economy"]) {
+    const collection = map[section]?.[key];
+    if (!Array.isArray(collection)) continue;
+    const item = findEconomyObject(collection, id, key, false);
+    if (item) rows[`${section}.${key}`] = [collection.indexOf(item)];
+  }
+  return rows;
 }
 
 function writeEconomyDisplay(map, collectionKey, id, display) {

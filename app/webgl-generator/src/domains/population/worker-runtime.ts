@@ -118,7 +118,7 @@ export function validatePopulationWorkerPatch(value: unknown): readonly string[]
     }
     return path.join(".");
   });
-  if (!sameStringSet(writeSet, operationPaths) || new Set(writeSet).size !== writeSet.length) {
+  if (!sameStringSet(writeSet, operationPaths)) {
     throw protocolError("population-worker-patch-write-set-mismatch", "人口 Worker patch writeSet 与 operations 不一致或重复");
   }
   const sorted = [...writeSet].sort();
@@ -184,7 +184,10 @@ function stringArray(value: unknown, path: string): string[] {
 }
 
 function sameStringSet(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && new Set(left).size === left.length && left.every(value => right.includes(value));
+  if (left.length !== right.length) return false;
+  // 每个写入路径必须恰好出现一次。逐项删除同时拒绝重复、遗漏和替换。
+  const remaining = new Set(right);
+  return remaining.size === right.length && left.every(path => remaining.delete(path));
 }
 
 function protocolError(code: string, message: string): Error & {code: string} {

@@ -60,7 +60,8 @@ assert.match(rendererSource, /item\.targetKind === LABEL_TARGET_KIND\.CITY[\s\S]
 assert.match(stylesSource, /\.map-label-content\s*\{[\s\S]*translate\(-50%, -100%\)/, "城镇标签内容不再以上边文字盒锚定");
 assert.match(cityLayerSource, /anchorBacking = vec2\(0\.0, sizeBacking\.y \* 0\.32\)/, "WebGL 城镇图标顶部锚点与净空模型不一致");
 assert.match(mapIoSource, /copyWebglCanvasTo2d\(context, canvas, renderer, exportFrame\.sourceRect, options\.overlays\?\.cityIcons !== false, lineLayers\)/, "PNG 没有把城镇显隐传给 WebGL 合成");
-assert.match(mapIoSource, /if \(!lineLayers\) renderer\.draw\(\{drawCityIcons: includeCityIcons\}\);\s*else renderer\.draw\(\{drawCityIcons: includeCityIcons, lineLayers\}\)/, "普通与多分辨率 PNG 必须同时遵守图标显隐");
+assert.match(mapIoSource, /renderer\.draw\(\{drawCityIcons: includeCityIcons, lineLayers: lineLayers \|\| undefined, forExport: true\}\);/, "普通与多分辨率 PNG 必须同时遵守图标显隐并使用动画终值");
+assert.match(mapIoSource, /if \(!lineLayers && !includeCityIcons\) renderer\.draw\(\{updateDynamicBuffers: false, updateOverlay: false, drawDirtyDynamicBuffers: false, drawCityIcons: true\}\)/, "分层导出关闭图标后必须恢复原视图");
 assert.doesNotMatch(mapIoSource, /selectors\.push\("\.city-map-icon\.visible"\)/, "PNG 仍在二次叠加旧 DOM 城镇图标");
 assert.match(mapIoSource, /overlays\?\.labels[\s\S]*selectors\.push\(\.\.\.PNG_SEMANTIC_LABEL_SELECTORS\)/, "PNG 没有复用语义标签生产契约");
 

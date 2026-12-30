@@ -6,6 +6,7 @@ import {
   collectCellAttributeTextures,
   createCellAttributeStore,
   deleteCellAttributeStore,
+  ensureCellAttributePaletteEntry,
   prepareCellAttributePatch,
   refreshCellAttributePalette,
   restoreCellAttributeStore,
@@ -144,6 +145,20 @@ const diplomacyBefore = snapshot.palettes.diplomacy.slice();
 assert.equal(refreshCellAttributePalette(gl, store, map, "diplomacy", {diplomacySubjectId: 2}), true);
 assert.notDeepEqual(snapshot.palettes.diplomacy, diplomacyBefore, "外交主体变化必须刷新小型 palette");
 assert.throws(() => refreshCellAttributePalette(gl, store, {...map, metadata: {mapIdentity: "other"}}, "diplomacy"), /identity/);
+
+// 创建最高编号国家会扩充纹理，撤销创建后切换外交主体仍能在原纹理上刷新。
+const extendedGl = new FakeGl({maxTextureSize: 8});
+const extended = createCellAttributeStore(extendedGl, buildCellAttributeSnapshot(map));
+const allocated = ensureCellAttributePaletteEntry(extendedGl, extended, map, "diplomacy", 3, 1, {diplomacySubjectId: 1});
+assert.equal(allocated.snapshot.palettes.diplomacy.length, 20);
+assert.equal(refreshCellAttributePalette(extendedGl, allocated, map, "diplomacy", {diplomacySubjectId: 2}), true);
+const bytes = allocated.snapshot.palettes.diplomacy;
+assert.deepEqual(bytes.subarray(0, 16), snapshot.palettes.diplomacy);
+assert.deepEqual([...bytes.subarray(16)], [128, 128, 128, 255]);
+assert.deepEqual(allocated.textures.palettes.diplomacy.values, bytes);
+const overflow = createMap();
+overflow.grid.cells.state[1] = 4;
+assert.throws(() => refreshCellAttributePalette(extendedGl, allocated, overflow, "diplomacy"), /尺寸/);
 
 const restoredGl = new FakeGl({maxTextureSize: 8});
 const restored = restoreCellAttributeStore(restoredGl, snapshot);

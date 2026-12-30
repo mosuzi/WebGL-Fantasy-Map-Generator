@@ -184,6 +184,25 @@ try {
       };
     }));
   }
+  // DOM 字框即使被父级裁掉也会随矩阵移动。松手以前核对实际参与绘制的部分。
+  const enteringInk = await page.evaluate(async () => {
+    const renderer = window.__webglGeneratorApp.renderer;
+    const viewport = renderer.canvas.getBoundingClientRect();
+    const glyphs = renderer.labelItems.filter(item => item.buffered && ["state", "province"].includes(item.targetKind))
+      .flatMap(item => item.glyphNodes).filter(glyph => {
+        const b = glyph.getBoundingClientRect();
+        return b.left > viewport.left + 1 && b.right < viewport.right - 1
+          && b.top > viewport.top + 1 && b.bottom < viewport.bottom - 1;
+      });
+    if (!glyphs.length) return [];
+    return new Promise(resolve => {
+      const observer = new IntersectionObserver(entries => {
+        observer.disconnect();
+        resolve(entries.map(e => ({character: e.target.textContent, ratio: e.intersectionRatio})));
+      });
+      glyphs.forEach(glyph => observer.observe(glyph));
+    });
+  });
   await page.mouse.up({button: "middle"});
   const firstCommit = await page.evaluate(() => window.__overlayPanCommit);
   await page.waitForTimeout(280);
@@ -227,6 +246,7 @@ try {
     ok: false,
     pan: {direction: before.direction, distance: before.distance, previewFrames: previewFrames.length},
     enteringPolitical,
+    enteringInk,
     exitingKinds: Object.fromEntries([...new Set(exiting.map(item => item.kind))].map(kind => [kind, exiting.filter(item => item.kind === kind).length])),
     performance: {previewP95, overlayMs, cdpMetricCount: afterMetrics.metrics.length - beforeMetrics.metrics.length},
     previewEvents,
@@ -290,6 +310,8 @@ try {
     pageErrors
   };
   evidence.setResult(finalReport, compactReport);
+  assert.ok(enteringInk.length > 0, "拖动期间必须实际移入至少一个预热字形");
+  assert.ok(enteringInk.every(g => g.ratio >= 0.99), "进入画布的文字不应被先前的视口裁剪");
   assert(before.forcedExitPrepared, "确定性离场样本在平移前未进入 visible/buffered 集");
   assert(enteringPolitical.length > 0, "平移没有产生政治标签缓冲移入样本");
   for (const item of enteringPolitical) {

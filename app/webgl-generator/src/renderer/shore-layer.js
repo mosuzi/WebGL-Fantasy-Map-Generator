@@ -412,6 +412,21 @@ function* spliceShoreSurfacePaths(oldPaths, previous, added, local, ordered) {
 }
 
 export async function recolorShoreSurfaceVertexLayers(bundle, map, colorMode, viewOptions, {yieldToMain, budgetMs = 6} = {}) {
+  const work = recolorShoreSteps(bundle, map, colorMode, viewOptions, budgetMs);
+  for (;;) {
+    const step = work.next();
+    if (step.done) return step.value;
+    await yieldToMain?.();
+  }
+}
+
+// 直接进入画笔、外交着色时需要同步切完底图，沿用相同的范围检查和颜色计算。
+export function recolorShoreSurfaceVertexLayersSync(bundle, map, colorMode, viewOptions) {
+  const result = recolorShoreSteps(bundle, map, colorMode, viewOptions, Infinity).next();
+  return result.done ? result.value : null;
+}
+
+function* recolorShoreSteps(bundle, map, colorMode, viewOptions, budgetMs) {
   const entries = [
     ["landCorrections", "land"], ["waterCorrections", "water"],
     ["landCovers", "land"], ["waterCovers", "water"]
@@ -447,8 +462,8 @@ export async function recolorShoreSurfaceVertexLayers(bundle, map, colorMode, vi
           target[index + 3] = color[1];
           target[index + 4] = color[2];
           target[index + 5] = color[3];
-          if (++processedVertices % 1024 === 0 && performance.now() - sliceStartedAt >= budgetMs) {
-            await yieldToMain?.();
+          if (budgetMs !== Infinity && ++processedVertices % 1024 === 0 && performance.now() - sliceStartedAt >= budgetMs) {
+            yield;
             sliceStartedAt = performance.now();
           }
         }

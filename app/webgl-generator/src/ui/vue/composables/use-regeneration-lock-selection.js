@@ -121,6 +121,7 @@ export function useRegenerationLockSelection({
     lockableRowIds,
     lockSelectionIds,
     lockedRowIds,
+    isRowLocked: row => Boolean(row && snapshot.value.lockedKeys.has(safeReferenceKey(referenceForRow(row)))),
     mapSelectionActive,
     selectedCount,
     selectedRows,

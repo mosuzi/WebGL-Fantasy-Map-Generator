@@ -33,6 +33,16 @@ try {
   await waitForCase(page, "isolated-thin-fragment");
   await assertComparisonGeometry(page);
 
+  await selectCase(page, "parent-cycle");
+  const cycle = await page.evaluate(() => window.riverNetworkLab.getEvidence());
+  assert.equal(cycle.evidenceOk, true);
+  assert.equal(cycle.stages.dag.status, "rejected");
+  assert.equal(cycle.relations.length, 2);
+  for (const relation of cycle.relations) {
+    assert.equal(relation.reason, "confluence-shared-cell-missing");
+    assert.equal(relation.tolerance, null);
+  }
+  assert.match(await page.locator(".relation-list").innerText(), /缺少共享水文格/);
   await selectCase(page, "tributary-over-parent");
   const changed = await page.evaluate(() => {
     const signature = selector => [...document.querySelectorAll(`${selector} polyline.river-line`)].map(line => ({points: line.getAttribute("points"), width: line.getAttribute("stroke-width")}));

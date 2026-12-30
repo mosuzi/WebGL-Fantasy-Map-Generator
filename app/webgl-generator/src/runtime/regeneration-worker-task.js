@@ -507,7 +507,7 @@ function regenerationRefresh(kind) {
     states: {derived: ["cell-colors", "political-boundaries", "point-layers", "labels", "route-mesh", "object-panels", "object-index"], picking: "all"},
     provinces: {derived: ["cell-colors", "political-boundaries", "point-layers", "labels", "route-mesh", "object-panels", "object-index"], picking: "all"},
     markers: {derived: ["point-layers", "object-panels", "object-index"], picking: "all"},
-    diplomacy: {derived: ["cell-colors", "line-layers", "object-panels", "object-index"], picking: "all"},
+    diplomacy: {derived: ["cell-colors", "line-layers", "labels", "object-panels", "object-index"], picking: "all"},
     religions: {derived: ["cell-colors", "object-panels", "object-index"], picking: "all"},
     military: {derived: ["point-layers", "line-layers", "labels", "object-panels", "object-index"], picking: "all"},
     zones: {derived: ["cell-colors", "line-layers", "labels", "object-panels", "object-index"], picking: "all"},

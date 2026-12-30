@@ -54,7 +54,7 @@ import {normalizeStateBorderBlendStyle} from "../renderer/state-border-blend-sty
 import {PanelManager} from "../ui/panel-manager.js";
 import {captureControlPanelLaunchGeometry} from "../ui/control-panel-launch-geometry.js";
 import {createBrushCursorPreview} from "../ui/brush-cursor-preview.js";
-import {bindRuntimePanel, readControlPreferences, readOptionsFromPanel, setActiveModeButton, setEditingInteractionLock, setGenerationLoading, setSeedInput, syncLayerGroupControls, updateControlPreferences, updateLayerPreference, updatePickPanel, updateRegenerationSection, updateRuntimeDisplayPreferenceStats, updateRuntimePanel, VIEW_MODE_SELECTOR} from "../ui/panel.js";
+import {bindRuntimePanel, DERIVED_STALE_LABELS, readControlPreferences, readOptionsFromPanel, setActiveModeButton, setEditingInteractionLock, setGenerationLoading, setSeedInput, syncLayerGroupControls, updateControlPreferences, updateLayerPreference, updatePickPanel, updateRegenerationSection, updateRuntimeDisplayPreferenceStats, updateRuntimePanel, VIEW_MODE_SELECTOR} from "../ui/panel.js";
 import {DEFAULT_MAX_CITY_LABELS} from "./display-defaults.js";
 import {createDisplayWorkerLedger, scheduleDisplayWorkerFrames} from "./display-worker-ledger.js";
 import {formatArea as formatDisplayArea, formatDistance as formatDisplayDistance, normalizeUnitPreferences} from "../ui/display-units.js";
@@ -104,6 +104,7 @@ import {getPublicMapTemplate, listPublicMapTemplates, prepareMapTemplateGenerati
 import {createGrayscaleHeightmapFromImage, createPaletteHeightmapFromImage, normalizeHeightmapImportPayload} from "./heightmap-import.js";
 import {downloadBlob, downloadText, mapFileBaseName, normalizeGeoJsonExportRange, parseGeoJsonMeasurements, parseMapDocumentPayloadAsync} from "./map-file-io.js";
 import {prepareMapFileIoWorkerPayload} from "./map-file-io-worker-client.js";
+import {prepareMapJsonGeometry, stageMapJsonGeometry} from "./map-json-geometry.js";
 import {MAP_FILE_IO_WORKER_OPERATIONS, MAP_FILE_IO_WORKER_TASK_TYPE} from "./map-file-io-worker-task.js";
 import {generatedHandoffDigest, materializeMapAdoptionHandoff} from "./map-adoption-handoff.js";
 import {gunzipWebfmgV3Bytes, isWebfmgV3Bytes} from "./webfmg-v3-container.js";
@@ -121,7 +122,7 @@ import {createAddCityAtCellCommand, createDeleteCityCommand, createRenameCitiesF
 import {createMoveCityCommand, importCityMovePreflight, inspectCityMoveFast} from "./city-relocation.js";
 import {bindCityRelocationDrag, resolveCityRelocationPointerCityId} from "./city-relocation-drag.js";
 import {createAddCultureCommand, createApplyCultureAssignmentCommand, createDeleteCultureCommand, createSetCultureColorCommand, createSetCultureParentCommand} from "./culture-edit-commands.js";
-import {createApplySocialExpansionCommand, createSaveCultureParametersCommand, inspectSocialExpansion} from "./social-expansion-edit-commands.js";
+import {createApplySocialExpansionCommand, createSaveCultureParametersCommand, inspectSocialExpansion, validateSocialExpansionParameters} from "./social-expansion-edit-commands.js";
 import {applyBiomeAssignmentPreview, BIOME_ASSIGNMENT_PREVIEW_EFFECTS, buildBiomeAssignmentChanges, createApplyBiomeAssignmentCommand, getBiomeBrushChanges, inspectBiomeAssignment, inspectClimateWarnings} from "./biome-edit-commands.js";
 import {applySuitabilityPreview, buildSuitabilityChanges, buildSuitabilityStrokeChanges, createApplySuitabilityCommand, getSuitabilityBrushChanges, inspectSuitabilityEdit, restoreSuitabilityPreview, SUITABILITY_PREVIEW_EFFECTS} from "./suitability-edit-commands.js";
 import {invalidateSuitabilityStats, touchSuitabilityStats} from "./suitability-stat-index.js";
@@ -810,7 +811,6 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
   state.panels.generation = generationPanel;
   await generationPanel.ready;
   state.panels.development = createDevelopmentPanel(documentRef, panelManager, () => {
-    if (!state.provinceBrushDiagnosticsPending) return;
     state.provinceBrushDiagnosticsPending = false;
     updateRuntimePanel(documentRef, state);
   });
@@ -1543,6 +1543,7 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
       const object = {kind: OBJECT_KIND.STATE, id: stateId};
       runtimeActions.edit.notes.set(object, body, {name: stateItem?.fullName || stateItem?.name || `国家 #${stateId}`});
     },
+    onBeginTopology: () => state.renderer?.warmPoliticalBrushWorker?.(),
     onInspectMerge: options => runtimeActions.edit.states.inspectMerge(options),
     onMerge: options => runtimeActions.edit.states.merge({...options, confirm: true}),
     onInspectSplit: options => runtimeActions.edit.states.inspectSplit(options),
@@ -1983,27 +1984,16 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
       updateStatePanel(state);
     },
     onRelationChange: (subjectId, objectId, relation, reason) => {
-      const command = createSetDiplomacyRelationCommand(subjectId, objectId, relation, {reason});
-      const result = executeEditCommand(state, documentRef, command, {context: {map: state.map}});
-      if (result.executed) {
-        refreshGenerationSummary(state.map);
-      }
+      const command = createSetDiplomacyRelationCommand(subjectId, objectId, relation, {reason, refreshSummary: refreshGenerationSummary});
+      executeEditCommand(state, documentRef, command, {context: {map: state.map}});
       updateEditingInteractionLock(state, documentRef);
     },
     onRegenerate: () => invokeRuntimeRegenerationFromUi(state, documentRef, () => runtimeActions.generate.regenerate("diplomacy", {confirm: true})),
     onShowTheme: stateId => {
       setDiplomacyThemeSubject(state, documentRef, stateId);
     },
-    onUndo: () => {
-      return executeHistoryCommand(state, documentRef, "undo", {
-        afterRefresh: () => refreshGenerationSummary(state.map)
-      });
-    },
-    onRedo: () => {
-      return executeHistoryCommand(state, documentRef, "redo", {
-        afterRefresh: () => refreshGenerationSummary(state.map)
-      });
-    }
+    onUndo: () => executeHistoryCommand(state, documentRef, "undo"),
+    onRedo: () => executeHistoryCommand(state, documentRef, "redo")
   });
   state.panels.diplomacy = diplomacyPanel;
   economyPanel = createEconomyPanel(documentRef, panelManager, {
@@ -2048,8 +2038,6 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
       const command = createSetMilitaryStatusCommand(target, status);
       const result = executeEditCommand(state, documentRef, command, {context: {map: state.map}});
       if (result.executed) {
-        markDerivedFresh(state.map, ["military"]);
-        refreshGenerationSummary(state.map);
         appendGenerationLog(state.map, `update military status: regiment=${target.id}, status=${status}`);
       }
       updateRuntimePanel(documentRef, state);
@@ -2059,8 +2047,6 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
       const command = createSetMilitaryStatusBatchCommand(targets, status);
       const result = executeEditCommand(state, documentRef, command, {context: {map: state.map}});
       if (result.executed) {
-        markDerivedFresh(state.map, ["military"]);
-        refreshGenerationSummary(state.map);
         appendGenerationLog(state.map, `batch update military status: count=${targets.length}, status=${status}`);
       }
       updateRuntimePanel(documentRef, state);
@@ -2070,8 +2056,6 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
       const command = createMoveMilitaryStationCommand(target, destination);
       const result = executeEditCommand(state, documentRef, command, {context: {map: state.map}});
       if (result.executed) {
-        markDerivedFresh(state.map, ["military"]);
-        refreshGenerationSummary(state.map);
         appendGenerationLog(state.map, `move military station: regiment=${target.id}, cell=${destination.cell}`);
       }
       updateRuntimePanel(documentRef, state);
@@ -2081,8 +2065,6 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
       const command = createSetMilitaryBaseCommand(target);
       const result = executeEditCommand(state, documentRef, command, {context: {map: state.map}});
       if (result.executed) {
-        markDerivedFresh(state.map, ["military"]);
-        refreshGenerationSummary(state.map);
         appendGenerationLog(state.map, `set military base: regiment=${target.id}`);
       }
       updateRuntimePanel(documentRef, state);
@@ -2092,8 +2074,6 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
       const command = createRecordMilitaryBattleEventCommand(target, event);
       const result = executeEditCommand(state, documentRef, command, {context: {map: state.map}});
       if (result.executed) {
-        markDerivedFresh(state.map, ["military"]);
-        refreshGenerationSummary(state.map);
         appendGenerationLog(state.map, `record military battle event: regiment=${target.id}, type=${event.type}, outcome=${event.outcome}, apply=${event.applyResult ? "yes" : "no"}`);
       }
       updateRuntimePanel(documentRef, state);
@@ -2107,8 +2087,6 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
       });
       const result = executeEditCommand(state, documentRef, command, {context: {map: state.map}});
       if (result.executed) {
-        markDerivedFresh(state.map, ["military"]);
-        refreshGenerationSummary(state.map);
         appendGenerationLog(state.map, `clear military battle events: regiment=${target.id}, scope=${eventIds?.length ? "filtered" : "selected"}`);
       }
       updateRuntimePanel(documentRef, state);
@@ -2118,8 +2096,6 @@ export async function createGeneratorApp(documentRef, {healthMonitor = getWebglG
       const command = createRenameMilitaryRegimentCommand(target, name);
       const result = executeEditCommand(state, documentRef, command, {context: {map: state.map}});
       if (result.executed) {
-        markDerivedFresh(state.map, ["military"]);
-        refreshGenerationSummary(state.map);
         appendGenerationLog(state.map, `rename military regiment: regiment=${target.id}, name=${name}`);
       }
       updateRuntimePanel(documentRef, state);
@@ -3223,8 +3199,10 @@ function queueCommandMapReplicaPatch(state, mutation, before, after, {includeCom
   const capture = async () => {
     const preparedFields = mutation.command?.getPreparedReplicaFieldWrites?.(mutation.action);
     if (preparedFields) return preparedFields;
-    if ((mutation.command?.getReplicaRows || mutation.command?.getReplicaFields || mutation.command?.getReplicaSplices) && (mutation.command.effects?.changedGridCells?.length || 0) <= 4096) {
-      return captureCommandMapReplicaWrites({map: sourceMap, command: mutation.command});
+    const command = mutation.command;
+    if (!command?.effects?.captureReplicaInPackets && (command?.getReplicaRows || command?.getReplicaFields || command?.getReplicaSplices)
+      && (command.effects?.changedGridCells?.length || 0) <= 4096) {
+      return captureCommandMapReplicaWrites({map: sourceMap, command});
     }
     return new Promise(resolve => globalThis.setTimeout(resolve, 0)).then(() => captureCommandMapReplicaWritesAsync({
       map: sourceMap,
@@ -5446,6 +5424,12 @@ async function loadMapIntoRuntime(state, documentRef, map, {
       });
     }
   }
+  // 只接入当前实图的预编码列，导入和恢复等没有提前交接的入口在这里分段准备。
+  if (map !== state.map) {
+    operation?.throwIfCancelled?.();
+    await prepareMapJsonGeometry(map, documentRef.defaultView?.scheduler, operation?.signal);
+    operation?.throwIfCancelled?.();
+  }
   if (preparedInstall) {
     operation?.throwIfCancelled?.();
     if (!isCurrent()) {
@@ -6033,7 +6017,13 @@ async function generateMapOffMainThread(state, documentRef, options, generateId,
       onGeneratedHandoff: handoff => {
         if (earlyDocument) throw new Error("新地图资料重复返回");
         validateGeneratedHandoff(handoff);
-        earlyDocument = Promise.all([generatedHandoffDigest(handoff, () => yieldMapHandoffDecode(documentRef)), decodeHandoff(handoff)]);
+        earlyDocument = Promise.all([generatedHandoffDigest(handoff, () => yieldMapHandoffDecode(documentRef)), decodeHandoff(handoff)])
+          .then(async ([digest, document]) => {
+            if (generateId === state.pendingGenerateId) {
+              await stageMapJsonGeometry(document.map, documentRef.defaultView?.scheduler, operation?.signal);
+            }
+            return [digest, document];
+          });
         earlyDocument.catch(() => {});
       },
       onProgress: (stage, detail = {}) => {
@@ -7705,8 +7695,6 @@ async function importMilitaryBattleEvents(state, documentRef, file) {
     const execution = executeEditCommand(state, documentRef, command, {context: {map: state.map}});
     const result = execution.result || command.getResult();
     if (execution.executed) {
-      markDerivedFresh(state.map, ["military"]);
-      refreshGenerationSummary(state.map);
       appendGenerationLog(state.map, `import military battle events: imported=${result.imported}, skipped=${result.skipped}`);
     }
     updateRuntimePanel(documentRef, state);
@@ -8950,6 +8938,7 @@ function applyClimateOptions(state, documentRef, options, changed = true, applyO
   markDerivedStale(state.map, CLIMATE_DERIVED_STALE_SYSTEMS);
 
   refreshAfterEdit(state, {
+    climateAttributes: true,
     render: "draw",
     selection: "none",
     runtimeStats: true,
@@ -9605,6 +9594,31 @@ function executeNotesDomainCommand(state, commandId, command, execute, source = 
   return state.notesDomain.executeCommand({commandId, command, source, execute});
 }
 
+// 原生成摘要包含被淘汰的河道等历史信息，按已校验的地图重算无法还原。随命令释放快照。
+function attachManagementSummary(command) {
+  const apply = command.apply.bind(command);
+  const revert = command.revert.bind(command);
+  let before;
+  command.apply = context => {
+    before = structuredClone(context.map.summary);
+    const result = apply(context);
+    try {
+      refreshGenerationSummary(context.map);
+    } catch (error) {
+      revert(context);
+      context.map.summary = before;
+      throw error;
+    }
+    return result;
+  };
+  command.revert = context => {
+    const result = revert(context);
+    context.map.summary = before;
+    return result;
+  };
+  return command;
+}
+
 function executeEditCommand(state, documentRef, command, options = {}) {
   const context = options.context || {map: state.map};
   if (!command) return {executed: false, command: null, result: null, error: null};
@@ -9620,6 +9634,10 @@ function executeEditCommand(state, documentRef, command, options = {}) {
       return {executed: false, command, result: null, error: null};
     }
     const panelProjection = options.refreshPanels === false ? null : {full: false};
+    if (command.domain === OBJECT_KIND.MILITARY || command.effects?.derived?.includes("state-government")
+      || (command.domain === OBJECT_KIND.ZONE && command.effects?.derived?.includes("zone-labels"))) {
+      attachManagementSummary(command);
+    }
     const executedCommand = measureHeightBrushCommitStage(options.performanceTrace, "historyExecute", () =>
       state.editHistory.execute(command, {...context, panelProjection}));
     const result = readEditCommandResult(executedCommand);
@@ -9842,7 +9860,6 @@ async function executeRegenerationHistoryCommand(state, documentRef, action, ope
 
 function settleMilitaryPanelHistoryResult(result, state, documentRef) {
   const complete = settled => {
-    if (settled?.executed) refreshGenerationSummary(state.map);
     updateRuntimePanel(documentRef, state);
     return settled;
   };
@@ -10011,10 +10028,8 @@ async function executeEconomyWorkerHistory(state, documentRef, action, command, 
     rollbackCommand: ({map}) => {
       if (action === "undo") command.apply({map});
       else command.revert({map});
-      refreshGenerationSummary(map);
     },
     afterUiRefresh: () => {
-      refreshGenerationSummary(state.map);
       updateEconomyPanel(state);
       updateRuntimePanel(documentRef, state);
       setFileOperationStatus(documentRef, `已${verb}${metadata.label}。`);
@@ -10057,10 +10072,8 @@ async function executePopulationWorkerHistory(state, documentRef, action, comman
     rollbackCommand: ({map}) => {
       if (action === "undo") command.apply({map});
       else command.revert({map});
-      refreshGenerationSummary(map);
     },
     afterUiRefresh: () => {
-      refreshGenerationSummary(state.map);
       updatePopulationPanel(state);
       updateRuntimePanel(documentRef, state);
       setFileOperationStatus(documentRef, `已${verb}${metadata.label}。`);
@@ -10104,10 +10117,8 @@ async function executeMilitaryPolicyWorkerHistory(state, documentRef, action, co
     rollbackCommand: ({map}) => {
       if (action === "undo") command.apply({map});
       else command.revert({map});
-      refreshGenerationSummary(map);
     },
     afterUiRefresh: () => {
-      refreshGenerationSummary(state.map);
       updateMilitaryPanel(state);
       updateRuntimePanel(documentRef, state);
       updateEditingInteractionLock(state, documentRef);
@@ -11586,6 +11597,7 @@ export function executeStateTopologyViaApi(state, documentRef, operation, option
   if (!options || typeof options !== "object" || Array.isArray(options)) throw new Error("国家拓扑参数必须是对象");
   if (options.confirm !== true) throw new Error(`${operation === "merge" ? "合并" : "拆分"}国家需要显式传入 {confirm: true}`);
   const {confirm, ...commandOptions} = options;
+  commandOptions.refreshSummary = refreshGenerationSummary;
   const command = operation === "merge" ? createMergeStatesCommand(commandOptions) : createSplitStateCommand(commandOptions);
   const beforeUi = captureStateTopologyUiHistory(state);
   const result = executeEditCommand(state, documentRef, command, {
@@ -11701,7 +11713,9 @@ function decorateStateTopologyInspection(map, inspection) {
   const stateIdSet = new Set(stateIds);
   const affectedProvinceIds = new Set(inspection.affectedOldProvinceIds || []);
   const military = stateIds.reduce((sum, id) => sum + (map.politics?.states?.[id]?.military?.length || 0), 0);
-  const wars = stateIds.reduce((sum, id) => sum + (map.politics?.states?.[id]?.campaigns || []).filter(item => item && !item.ended && !item.end).length, 0);
+  const wars = new Set(stateIds.flatMap(id => (map.politics?.states?.[id]?.campaigns || [])
+    .filter(item => item && !item.ended && !item.end)
+    .map(item => JSON.stringify([item.attacker, item.defender, item.start, item.name])))).size;
   const markets = (map.pack?.markets || map.economy?.markets || []).filter(item => item && stateIdSet.has(Number(item.state))).length;
   const routes = (map.settlements?.routes || []).filter(route => {
     if (!route) return false;
@@ -11733,7 +11747,7 @@ function decorateStateTopologyInspection(map, inspection) {
     {label: "旧省 / 新省", value: `${preview.oldProvinceCount} / ${preview.newProvinceCount}`},
     {label: "军团 / 活动战争", value: `${preview.military} / ${preview.wars}`},
     {label: "市场 / 路线 / 备注", value: `${preview.markets} / ${preview.routes} / ${preview.notes}`},
-    {label: "标记待派生", value: preview.staleSystems.join("、")}
+    {label: "需要更新", value: preview.staleSystems.map(key => DERIVED_STALE_LABELS[key]).join("、")}
   ];
   return {...inspection, preview};
 }
@@ -11906,7 +11920,6 @@ function setStateGovernmentViaApi(state, documentRef, stateId, governmentKey, op
     status: `已更新国家 #${id} 政体。`,
     throwOnError: false
   });
-  if (result.executed) refreshGenerationSummary(state.map);
   updateRuntimePanel(documentRef, state);
   updateEditingInteractionLock(state, documentRef);
   return editApiResult(state, result);
@@ -11944,7 +11957,6 @@ function setStatesGovernmentBatchViaApi(state, documentRef, stateIds, government
     status: `已批量更新 ${ids.length} 个国家的政体。`,
     throwOnError: false
   });
-  if (result.executed) refreshGenerationSummary(state.map);
   updateRuntimePanel(documentRef, state);
   updateEditingInteractionLock(state, documentRef);
   return editApiResult(state, result);
@@ -12314,12 +12326,7 @@ async function applyPopulationMutationViaWorker(state, documentRef, {request, op
       effects,
       result
     }), {request, label: userLabel, renderLayers}),
-    rollbackCommand: ({command, map}) => {
-      command.revert({map});
-      refreshGenerationSummary(map);
-    },
     afterUiRefresh: () => {
-      refreshGenerationSummary(state.map);
       (runtimeUi.updatePopulationPanel || updatePopulationPanel)(state);
       (runtimeUi.updateRuntimePanel || updateRuntimePanel)(documentRef, state);
       (runtimeUi.updateEditingInteractionLock || updateEditingInteractionLock)(state, documentRef);
@@ -12338,7 +12345,7 @@ function attachPopulationWorkerHistory(command, metadata) {
       renderLayers: Object.freeze([...metadata.renderLayers])
     })
   });
-  return command;
+  return attachManagementSummary(command);
 }
 
 async function rebuildHeightDerivedViaAction(state, documentRef, scope, options = {}, operation = null) {
@@ -12598,12 +12605,7 @@ async function applyEconomyMutationViaWorker(state, documentRef, {request, comma
       effects,
       result
     }), {request, label: userLabel, renderLayers}),
-    rollbackCommand: ({command: committedCommand, map}) => {
-      committedCommand.revert({map});
-      refreshGenerationSummary(map);
-    },
     afterUiRefresh: () => {
-      refreshGenerationSummary(state.map);
       updateEconomyPanel(state);
       updateRuntimePanel(documentRef, state);
       setFileOperationStatus(documentRef, request.kind === "rebuild"
@@ -12623,7 +12625,7 @@ function attachEconomyWorkerHistory(command, metadata) {
       renderLayers: Object.freeze([...metadata.renderLayers])
     })
   });
-  return command;
+  return attachManagementSummary(command);
 }
 
 function setGoodDisplayViaApi(state, documentRef, goodId, patch = {}) {
@@ -12663,14 +12665,13 @@ function setDiplomacyRelationViaApi(state, documentRef, subjectId, objectId, rel
     diplomacyRelationRuleInput(subject, object, relation, options),
     options
   );
-  const command = createSetDiplomacyRelationCommand(subject, object, relation, {reason: options.reason});
+  const command = createSetDiplomacyRelationCommand(subject, object, relation, {reason: options.reason, refreshSummary: refreshGenerationSummary});
   const result = executeEditCommand(state, documentRef, command, {
     context: {map: state.map},
     noopStatus: "国家不存在、关系无效或关系未变化。",
     status: `已更新国家 #${subject} 与 #${object} 的外交关系。`,
     throwOnError: false
   });
-  if (result.executed) refreshGenerationSummary(state.map);
   updateRuntimePanel(documentRef, state);
   updateEditingInteractionLock(state, documentRef);
   return editApiResult(state, result);
@@ -12727,13 +12728,8 @@ async function applyMilitaryPolicyMutationViaWorker(state, documentRef, {request
       effects,
       result
     }), {request, label: userLabel, renderLayers}),
-    rollbackCommand: ({command: committedCommand, map}) => {
-      committedCommand.revert({map});
-      refreshGenerationSummary(map);
-    },
     afterUiRefresh: ({result}) => {
-      markDerivedFresh(state.map, ["military"]);
-      refreshGenerationSummary(state.map);
+      // 只调整目标国家的部署，不能清除其它国家仍需重算的标记。
       appendGenerationLog(state.map, `update military ratios: state=${request.stateId}, regiments=${state.map.military?.metadata?.regiments || 0}`);
       updateMilitaryPanel(state);
       updateRuntimePanel(documentRef, state);
@@ -12752,7 +12748,7 @@ function attachMilitaryPolicyWorkerHistory(command, metadata) {
       renderLayers: Object.freeze([...metadata.renderLayers])
     })
   });
-  return command;
+  return attachManagementSummary(command);
 }
 
 function setMilitaryStatusViaApi(state, documentRef, target, status, options = {}) {
@@ -12849,8 +12845,6 @@ function executeMilitaryCommandViaApi(state, documentRef, command, logMessage) {
     throwOnError: false
   });
   if (result.executed) {
-    markDerivedFresh(state.map, ["military"]);
-    refreshGenerationSummary(state.map);
     appendGenerationLog(state.map, logMessage);
   }
   updateRuntimePanel(documentRef, state);
@@ -13067,7 +13061,7 @@ export function inspectSocialExpansionViaApi(state, kind, objectId, options = {}
   const label = kind === "culture" ? "文化" : "宗教";
   const id = normalizeApiInteger(objectId, `${label} ID`);
   if (!options || typeof options !== "object" || Array.isArray(options)) throw new Error(`${label}扩张预检参数必须是对象`);
-  return inspectSocialExpansion(state.map, {...options, kind, id});
+  return inspectSocialExpansion(state.map, {...options, kind, id}, {targeted: true});
 }
 
 export function applySocialExpansionViaApi(state, documentRef, kind, objectId, options = {}, runtimeUi = {}, operationContext = null) {
@@ -13085,9 +13079,12 @@ export function applySocialExpansionViaApi(state, documentRef, kind, objectId, o
     options: stripRuleControlMetadata(options)
   }, options);
   if (semanticOptions.mode === "reexpand" && options.confirm !== true) throw new Error(`${label}重新扩张需要显式传入 {confirm: true}`);
-  const inspection = inspectSocialExpansion(state.map, {...semanticOptions, kind, id});
-  if (!inspection.valid) throw new Error(inspection.reason);
   const request = {...semanticOptions, kind, id};
+  const inspection = validateSocialExpansionParameters(state.map, request, {targeted: true});
+  if (!inspection.valid) throw new Error(inspection.reason);
+  if (!operationContext && inspection.code === "regeneration_locked_noop") {
+    return editApiResult(state, {executed: false, result: {executed: false, reason: "regeneration-locked-noop"}});
+  }
   const localSave = kind === "culture" && inspection.mode === "save" && !inspection.centerChanged;
   const command = localSave
     ? createSaveCultureParametersCommand(state.map, inspection)
@@ -14180,6 +14177,12 @@ async function regenerateMapAttributeViaWorker(state, documentRef, kind, options
   }
 }
 
+// 这些操作会在保留地图对象的情况下替换格子数据或调色板来源。
+const CELL_ATTRIBUTE_MUTATIONS = new Set([
+  "population", "states", "provinces", "religions", "rivers", "features", "diplomacy",
+  "culture-expansion", "religion-expansion", "climate-downstream", "ocean-current-world", "grid-topology"
+]);
+
 async function executeWorkerMapMutation(state, documentRef, mutation, operation = null) {
   assertMapAvailable(state);
   const task = String(mutation?.task || "");
@@ -14405,6 +14408,9 @@ async function executeWorkerMapMutation(state, documentRef, mutation, operation 
         binding: renderRequest.binding,
         signal: operation?.signal,
         preserveRoutePicking: Boolean(mutation.preserveRoutePicking),
+        // 局部高度更新按格提交，完整重建及其历史则可能替换整列归属和气候数据。
+        refreshCellAttributes: CELL_ATTRIBUTE_MUTATIONS.has(targetKind)
+          || (targetKind === "height-derived" && Boolean(output.preparedRender.layers?.surface)),
         retainUnchangedIcons: targetKind === "city-relocation",
         rebuildPickingFromMap: Boolean(mutation.rebuildPickingFromMap),
         inPlaceSurfaceColorPatch,
@@ -14973,6 +14979,9 @@ function createWorkerRegenerationRenderRequest(state, targetKind, binding, layer
   const regenerationSurfacePatchScope = targetKind === "provinces"
     && requestedLayers.includes("surface")
     && String(renderer?.colorMode || "height") === "provinces"
+    && renderer.surfaceResourceOwner?.sourceRevision === binding.mapRevision
+    && renderer.surfaceResourceOwner?.topologyRevision === binding.topologyRevision
+    && renderer.surfaceResourceOwner?.renderGeneration === renderer.nextRenderGeneration
     && renderer?.canPrepareSurfaceColorPatch?.("all")
     ? "all"
     : null;
@@ -14984,6 +14993,7 @@ function createWorkerRegenerationRenderRequest(state, targetKind, binding, layer
     sourceRevisionDelta,
     topologyRevisionDelta,
     replacesSurface: replaceResources,
+    commitsSurfacePatch: Boolean(surfacePatchScope && sourceRevisionDelta),
     surfaceOwner: renderer?.surfaceResourceOwner || null
   });
   const renderBinding = renderer?.issueRenderResourceBinding?.(targetBinding, {replaceResources})
@@ -19038,7 +19048,7 @@ function bindStateEditing(canvas, state, documentRef) {
       if (!isPrimaryPointerDown(event)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      const pick = state.renderer.pickClientPoint(event.clientX, event.clientY);
+      const pick = state.renderer.pickClientPoint(event.clientX, event.clientY, {cellOnly: true});
       if (!Number.isInteger(pick?.gridCell) || pick.gridCell < 0) return;
       const command = createAddStateAtCellCommand(pick.gridCell);
       const trace = createHeightBrushCommitTrace({kind: "state-add", gridCell: pick.gridCell});
@@ -19206,7 +19216,7 @@ function bindProvinceEditing(canvas, state, documentRef) {
       if (!isPrimaryPointerDown(event)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      const pick = state.renderer.pickClientPoint(event.clientX, event.clientY);
+      const pick = state.renderer.pickClientPoint(event.clientX, event.clientY, {cellOnly: true});
       if (!Number.isInteger(pick?.gridCell) || pick.gridCell < 0) return;
       const command = createAddProvinceAtCellCommand(pick.gridCell);
       const execution = executeEditCommand(state, canvas.ownerDocument || document, command, {
@@ -19531,7 +19541,7 @@ function bindCityEditing(canvas, state, documentRef) {
     if (!isPrimaryPointerDown(event)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    const pick = state.renderer.pickClientPoint(event.clientX, event.clientY);
+    const pick = state.renderer.pickClientPoint(event.clientX, event.clientY, {cellOnly: true});
     if (!Number.isInteger(pick?.gridCell) || pick.gridCell < 0) return;
     const command = createAddCityAtCellCommand(pick.gridCell);
     const execution = executeEditCommand(state, documentRef, command, {
@@ -20919,6 +20929,7 @@ function updateNotesPanel(state) {
 
 function updateAllObjectPanels(state) {
   updateStatePanel(state);
+  updateGovernmentPanel(state);
   updateProvincePanel(state);
   updateCityPanel(state);
   updateClimatePanel(state);

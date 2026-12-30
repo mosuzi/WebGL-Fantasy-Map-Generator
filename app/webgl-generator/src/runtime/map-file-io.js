@@ -3,7 +3,6 @@ import {currentGeometryJson} from "./map-json-geometry.js";
 import {readObjectNote} from "./object-notes.js";
 import {markerPresentationCount, markerPresentationRecords} from "../domains/markers/presentation.js";
 import {normalizeVisualThemeDocument} from "../renderer/themes.js";
-import {ancientMetricStops} from "../renderer/ancient-colors.js";
 import {normalizeLabelStyleStore, validateLabelStyleStore} from "./label-style-registry.js";
 import {LABEL_LAYOUT_VERSION, migrateLabelLayoutStore, normalizeLabelLayoutStore, validateLabelLayoutStore} from "./label-layout-registry.js";
 import {PNG_FIXED_TEXT_ELEMENT_IDS, PNG_MILITARY_TEXT_SELECTOR, PNG_SEMANTIC_LABEL_SELECTORS} from "./canvas-text-contract.js";
@@ -2691,7 +2690,7 @@ async function composeMapExportCanvas(documentRef, canvas, options = {}) {
       if (updateScale) updateScale();
       if (lineLayers) renderer.dynamicBuffersDirty.selection = true;
       else renderer.markViewportBuffersDirty?.();
-      renderer.draw({updateDynamicBuffers: true, updateOverlay: true});
+      renderer.draw({updateDynamicBuffers: true, updateOverlay: true, forExport: true});
     }
   }
 }
@@ -2712,7 +2711,7 @@ async function preparePngOverlayImages(renderer, camera, overlays) {
   };
   try {
     Object.assign(renderer.camera, camera);
-    renderer.updateLabels();
+    renderer.updateLabels({forExport: true});
     if (markers) for (const svg of overlay.querySelectorAll(".marker-map-icon.visible svg")) {
       add(svg, svgElementDataUrl(svg));
     }
@@ -2721,7 +2720,7 @@ async function preparePngOverlayImages(renderer, camera, overlays) {
     }
   } finally {
     Object.assign(renderer.camera, previous);
-    renderer.updateLabels();
+    renderer.updateLabels({forExport: true});
   }
   await Promise.all(requests.values());
   return images;
@@ -2868,8 +2867,7 @@ function copyWebglCanvasTo2d(context, canvas, renderer, sourceRect = null, inclu
   if (!gl?.readPixels) return false;
   try {
     if (gl.isContextLost?.()) throw new Error("画布暂时不可用，请稍后重新导出图片。");
-    if (!lineLayers) renderer.draw({drawCityIcons: includeCityIcons});
-    else renderer.draw({drawCityIcons: includeCityIcons, lineLayers});
+    renderer.draw({drawCityIcons: includeCityIcons, lineLayers: lineLayers || undefined, forExport: true});
     if (renderer.lastDraw?.glError) throw new Error("地图绘制失败，请重新导出图片。");
     const width = gl.drawingBufferWidth || canvas.width;
     const height = gl.drawingBufferHeight || canvas.height;
@@ -3077,26 +3075,10 @@ function drawStyledPanel(context, box, style, scale) {
 function drawLegendBarElement(context, element, canvasRect, scale) {
   const box = elementBox(element, canvasRect, scale);
   if (!box || !boxIntersectsCanvas(box, context.canvas)) return;
-  const gradient = context.createLinearGradient(box.x, box.y, box.x + box.width, box.y);
-  const ancient = element.closest(".map-stage")?.dataset.visualTheme === "ancient";
-  if (ancient) {
-    const stops = ancientMetricStops(element.classList.contains("precipitation") ? "precipitation" : "temperature");
-    const css = color => `rgb(${color.slice(0, 3).map(channel => Math.round(channel * 255)).join(" ")})`;
-    gradient.addColorStop(0, css(stops[0]));
-    gradient.addColorStop(1, css(stops[1]));
-  } else if (element.classList.contains("precipitation")) {
-    gradient.addColorStop(0, "#d8c179");
-    gradient.addColorStop(0.52, "#75a663");
-    gradient.addColorStop(1, "#1f7c8f");
-  } else {
-    gradient.addColorStop(0, "#b9d8f0");
-    gradient.addColorStop(0.46, "#f4f1cf");
-    gradient.addColorStop(1, "#d27a56");
-  }
   context.save();
-  context.fillStyle = gradient;
   roundedRectPath(context, box.x, box.y, box.width, box.height, cssPixelValue(element.ownerDocument.defaultView.getComputedStyle(element).borderRadius, scale.x));
-  context.fill();
+  context.clip();
+  context.drawImage(element, box.x, box.y, box.width, box.height);
   context.restore();
 }
 
@@ -3364,16 +3346,17 @@ function cssOpacity(style) {
 }
 
 function exportOverlayOpacity(element, style) {
-  const current = cssOpacity(style);
-  if (current > 0 || !element.classList.contains("visible")) return current;
-  if (element.classList.contains("state-label")) {
-    const labelOpacity = Number(style.getPropertyValue("--state-label-opacity"));
-    return Number.isFinite(labelOpacity) ? Math.max(0, Math.min(1, labelOpacity)) : 1;
-  }
+  if (!element.classList.contains("visible")) return cssOpacity(style);
+  // 截取已解析的样式终值，避免导出到当前帧的淡入进度。零透明度是有效设置。
   if (element.classList.contains("marker-map-icon--resource") && element.classList.contains("city-overlap")) {
     return element.classList.contains("selected") ? 0.72 : 0.42;
   }
-  return 1;
+  if (element.classList.contains("marker-map-icon") || element.classList.contains("military-map-icon")) return 1;
+  const opacity = Number(style.getPropertyValue("--label-opacity") || 1);
+  const factor = element.classList.contains("state-label") ? Number(style.getPropertyValue("--state-label-opacity") || 1)
+    : element.classList.contains("province-label") && element.classList.contains("collision-fallback")
+      ? Number(style.getPropertyValue("--province-label-collision-opacity") || 0.76) : 1;
+  return Number.isFinite(opacity * factor) ? Math.max(0, Math.min(1, opacity * factor)) : cssOpacity(style);
 }
 
 function isPaintedColor(color) {

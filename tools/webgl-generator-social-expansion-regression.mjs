@@ -10,6 +10,7 @@ import {
   createApplyReligionExpansionCommand,
   inspectCultureExpansion,
   inspectReligionExpansion,
+  validateSocialExpansionParameters,
   normalizeSocialExpansionMap
 } from "../app/webgl-generator/src/runtime/social-expansion-edit-commands.js";
 
@@ -68,11 +69,33 @@ assert(cultureHistory.getStats().undo === 1, "文化重扩没有形成单条历�
 
 const deterministicA = structuredClone(base);
 const deterministicB = structuredClone(base);
+const linkedOptions = {mode: "reexpand", expansionism: 9.5, includeReligions: true};
+const protectedMap = structuredClone(base);
+const previewBefore = structuredClone(socialSnapshot(protectedMap));
+// 预演只能操作独立的地块归属，城镇与行政镜像既不能改写也不必序列化。
+for (const objects of [protectedMap.pack.burgs, protectedMap.settlements.cities, protectedMap.pack.states,
+  protectedMap.pack.provinces, protectedMap.politics.states, protectedMap.politics.provinces]) {
+  for (const item of objects) if (item) Object.freeze(item);
+  if (!Object.hasOwn(objects, "toJSON")) Object.defineProperty(objects, "toJSON", {value() { throw new Error("扩张预演复制了无关对象"); }});
+}
+const linkedPreview = inspectCultureExpansion(protectedMap, culture.i, linkedOptions);
+assert(linkedPreview.valid && linkedPreview.changed && linkedPreview.requiresConfirm, "联动预演没有报告实际影响");
+assertDeepEqual(socialSnapshot(protectedMap), previewBefore, "联动预演改写地图");
+const params = validateSocialExpansionParameters(base, {...linkedOptions, kind: "culture", id: culture.i});
+assert(!Object.hasOwn(params, "changedPackCells") && !Object.hasOwn(params, "changed"), "确认时重复计算影响或伪造空结果");
+assertDeepEqual(params.next, linkedPreview.next, "确认与预检参数不一致");
 createApplyCultureExpansionCommand(culture.i, {mode: "reexpand", expansionism: 9.5, includeReligions: true, confirm: true}).apply({map: deterministicA});
 createApplyCultureExpansionCommand(culture.i, {mode: "reexpand", expansionism: 9.5, includeReligions: true, confirm: true}).apply({map: deterministicB});
 assertDeepEqual([...deterministicA.pack.cells.culture], [...deterministicB.pack.cells.culture], "文化重扩不确定");
 assertDeepEqual([...deterministicA.pack.cells.religion], [...deterministicB.pack.cells.religion], "联动宗教重扩不确定");
 assert(deterministicA.society.metadata.religionsStale === false, "显式联动后宗教仍标记为待派生");
+for (const [key, layer, field] of [
+  ["changedPackCells", "pack", "culture"], ["changedGridCells", "grid", "culture"], ["linkedReligionPackCells", "pack", "religion"]
+]) {
+  const actual = deterministicA[layer].cells[field];
+  const count = base[layer].cells[field].filter((owner, index) => owner !== actual[index]).length;
+  assert(count > 0 && count === linkedPreview[key], `联动预检 ${key} 与实改逐格比较不符`);
+}
 
 const folk = activeItems(base.society.religions).find(item => item.type === "Folk");
 const nonFolk = activeItems(base.society.religions).find(item => item.type !== "Folk");

@@ -4,6 +4,10 @@ import {readFileSync} from "node:fs";
 import {resolve} from "node:path";
 
 import {generatePlaceholderMap} from "../app/webgl-generator/src/generator/index.js";
+import {stableHash} from "../app/webgl-generator/src/generator/random.js";
+import {createCommandMapReplicaPatch} from "../app/webgl-generator/src/runtime/map-replica-command-patch.js";
+import {applyMapReplicaPatch} from "../app/webgl-generator/src/runtime/map-replica-journal.js";
+import {computeCanonicalMapReplicaChecksum} from "../app/webgl-generator/src/runtime/map-replica-checksum.js";
 import {NEW_STATE_COLOR_PALETTE, STATE_COLOR_PALETTE, chooseNewStateColor} from "../app/webgl-generator/src/generator/politics.js";
 import {EditHistory} from "../app/webgl-generator/src/runtime/edit-history.js";
 import {createMapDocument, createMapFeatureGeoJson, parseMapDocument, stringifyMapDocument} from "../app/webgl-generator/src/runtime/map-file-io.js";
@@ -12,6 +16,8 @@ import {captureLockedRegenerationObjects} from "../app/webgl-generator/src/runti
 import {applyStateBrushPreview, createAddStateAtCellCommand, createApplyStateBrushCommand, createDeleteStateCommand, createStateBrushPreparation, inspectStateCreation} from "../app/webgl-generator/src/runtime/state-edit-commands.js";
 
 const map = generatePlaceholderMap({seed: "state-lifecycle-regression", cellsTarget: 3000, heightmapTemplate: "continents"});
+await verifyStateCreationAndMirror(map);
+verifyNeutralAnchor(map);
 verifyPreparedStateBrush(map);
 assert.ok(NEW_STATE_COLOR_PALETTE.length >= 120, "新建国家的后备调色盘应足够容纳连续建国");
 const syntheticNeighbors = NEW_STATE_COLOR_PALETTE.map((color, index) => ({id: index + 1, i: index + 1, color}));
@@ -450,6 +456,92 @@ function verifyPreparedStateBrush(source) {
   }
 }
 
+async function verifyStateCreationAndMirror(source) {
+  const sample = structuredClone(source);
+  const {grid, pack} = sample;
+  // 真实种子中两个编号空间的第 10 块分别为水域和陆地。
+  assert.equal(grid.cells.pack[1830], 1056);
+  assert.equal(pack.cells.g[1056], 1830);
+  assert.equal(pack.features[pack.cells.f[1056]].land, true);
+  assert.equal(sample.features.features[pack.cells.f[1056]].land, false);
+  assert.equal(inspectStateCreation(sample, 1830).packCell, 1056);
+  sample.pack.politicsMetadata = structuredClone(sample.politics.metadata);
+  sample.pack.routes = structuredClone(sample.pack.routes).reverse();
+  const replica = structuredClone(sample);
+  let checksum = await computeCanonicalMapReplicaChecksum(sample);
+  let revision = 0;
+  for (const command of [createAddStateAtCellCommand(1830), createDeleteStateCommand(1)]) {
+    const before = snapshotStateCollections(sample);
+    let after;
+    for (const action of ["apply", "revert", "apply"]) {
+      command[action]({map: sample});
+      const patch = await createCommandMapReplicaPatch({
+        map: sample, command, mapIdentity: "state-collection", baseRevision: revision,
+        targetRevision: ++revision, baseChecksum: checksum
+      });
+      applyMapReplicaPatch(replica, patch);
+      checksum = patch.targetChecksum;
+      for (const section of ["grid", "pack", "politics", "settlements", "summary", "metadata"]) {
+        assert.deepEqual(replica[section], sample[section], "国家操作后计算副本的 " + section + " 必须一致");
+      }
+      if (action === "revert") {
+        assert.deepEqual(snapshotStateCollections(sample), before);
+        continue;
+      }
+      const {checksum: sum, ...payload} = sample.summary;
+      assert.equal(sum, stableHash(JSON.stringify(payload)));
+      assert.equal(sample.metadata.checksum, sum);
+      assert.equal(sample.summary.politics.stateCount, sample.politics.states.filter(s => s?.i && !s.removed).length);
+      assert.equal(sample.summary.politics.provinceCount, sample.politics.provinces.filter(p => p?.i && !p.removed).length);
+      assert.equal(sample.pack.politicsMetadata.states, sample.summary.politics.stateCount);
+      assert.equal(sample.summary.settlements.cityCount, sample.settlements.cities.filter(c => c && !c.removed).length);
+      if (sample.politics.states[1]) {
+        const {cityId, burgId} = command.getResult();
+        const city = sample.settlements.cities[cityId];
+        assert.deepEqual([city.cell, city.packCell, pack.burgs[burgId].cell], [1830, 1056, 1056]);
+        assert.ok(city.provincial && pack.burgs[burgId].provincial);
+      } else {
+        const rows = patch.writes.filter(w => w.path.endsWith(".routes"));
+        assert.deepEqual(rows.map(row => row.path).sort(), ["pack.routes", "settlements.routes"]);
+        assert.ok(rows.every(row => row.mode === "ranges"), "道路角色只写入关联行");
+      }
+      if (after) assert.deepEqual(snapshotStateCollections(sample), after);
+      else after = snapshotStateCollections(sample);
+    }
+  }
+}
+
+function verifyNeutralAnchor(source) {
+  const map = structuredClone(source);
+  const {grid, pack} = map;
+  // 模拟刚抬升、尚无可用陆地 Pack 的零人口中立格，直接索引还指向别国。
+  assert.equal(grid.cells.state[643], 0);
+  assert.ok(grid.cells.h[643] < 20);
+  grid.cells.h[643] = 22;
+  grid.cells.pop[643] = 0;
+  grid.cells.f[643] = grid.cells.f[642];
+  const foreign = pack.cells.i.find(i => pack.cells.h[i] >= 20 && pack.cells.state[i] > 0);
+  const owner = pack.cells.state[foreign];
+  grid.cells.pack[643] = foreign;
+  const before = snapshotStateCollections(map);
+  assert.equal(inspectStateCreation(map, 643).packCell, 71);
+  const command = createAddStateAtCellCommand(643);
+  command.apply({map});
+  const {stateId, provinceId, cityId} = command.getResult();
+  const restored = parseMapDocument(stringifyMapDocument(createMapDocument(map, map.options))).map;
+  const capital = restored.settlements.cities[cityId];
+  assert.deepEqual([capital.cell, capital.packCell, restored.pack.cells.g[capital.packCell]], [642, 71, 642]);
+  assert.equal(restored.politics.states[stateId].gridCenter, 642);
+  assert.equal(restored.politics.provinces[provinceId].gridCenter, 642);
+  assert.equal(restored.grid.cells.state[643], stateId);
+  assert.equal(restored.pack.cells.state[foreign], owner);
+  command.revert({map});
+  assert.deepEqual(snapshotStateCollections(map), before);
+  const failure = createAddStateAtCellCommand(643, {faultInjector() { throw new Error("拒绝提交"); }});
+  assert.throws(() => failure.apply({map}), /拒绝提交/);
+  assert.deepEqual(snapshotStateCollections(map), before);
+}
+
 function snapshotStateCollections(targetMap) {
   return clone({
     states: targetMap.politics.states,
@@ -465,6 +557,12 @@ function snapshotStateCollections(targetMap) {
     burgs: targetMap.pack.burgs,
     cities: targetMap.settlements.cities,
     settlementMetadata: targetMap.settlements.metadata,
+    politicsMetadata: targetMap.politics.metadata,
+    packMetadata: targetMap.pack.politicsMetadata,
+    summary: targetMap.summary,
+    checksum: targetMap.metadata.checksum,
+    routes: targetMap.settlements.routes,
+    packRoutes: targetMap.pack.routes,
     stale: targetMap.metadata.derivedStale
   });
 }

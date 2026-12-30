@@ -225,7 +225,7 @@ function assertPopulationStats(map) {
     for (const store of [...new Set([targetStore(map, scope), map.pack?.[`${scope}s`]].filter(Array.isArray))]) {
       for (const item of store) {
         const id = Number(item?.i ?? item?.id);
-        if (!item || item.removed || id <= 0) continue;
+        if (!item || item.removed || id < 0) continue;
         const rural = targetPackCells(map, {scope, id}).reduce((sum, cell) => sum + (Number(map.pack.cells.pop[cell]) || 0), 0);
         const urban = targetCities(map, {scope, id}).reduce((sum, city) => sum + (Number(city.population) || 0), 0);
         assertClose(Number(item.rural) || 0, rural, 0.011, `${scope} #${id} 乡村汇总不一致`);

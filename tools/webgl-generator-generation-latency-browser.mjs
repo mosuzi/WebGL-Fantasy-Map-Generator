@@ -7,6 +7,35 @@ import {waitForApiReady} from "./webgl-generator-api-browser-ready.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const {chromium} = createRequire(new URL("../source/Fantasy-Map-Generator/package.json", import.meta.url))("playwright");
 const server = await preview({configFile: false, root, build: {outDir: "dist/webgl-generator"}, preview: {host: "127.0.0.1", port: 0}, logLevel: "error"});
+// 从页面任务调用同步接口，避免把调试协议搬运几十 MB 文本的时间计入应用。
+async function verifyJsonExport(page, entry, seed, stage) {
+  const sample = await page.evaluate(() => new Promise((resolve, reject) => {
+    const {port1, port2} = new MessageChannel();
+    port1.onmessage = () => {
+      try {
+        const start = performance.now();
+        const result = window.webglGeneratorApi.data.exportMap({includeText: true});
+        const ms = performance.now() - start;
+        if (!result.ok) throw new Error(result.error?.message || "同步 JSON 导出失败");
+        const {text, bytes, metadata} = result.data;
+        resolve({ms, bytes, seed: metadata.seed, length: text.length, gl: window.__webglGeneratorApp.renderer.gl.getError()});
+      } catch (error) {
+        reject(error);
+      } finally {
+        port1.close();
+        port2.close();
+      }
+    };
+    port2.postMessage(null);
+  }));
+  console.log(JSON.stringify({entry, stage, ...sample}));
+  assert.equal(sample.gl, 0);
+  assert.equal(sample.seed, seed);
+  assert.equal(sample.bytes, sample.length);
+  assert.ok(sample.length > 10000000, "未返回完整大地图 JSON");
+  assert.ok(sample.ms <= 200, `${entry} ${stage}同步导出阻塞 ${sample.ms}ms`);
+}
+
 const cases = process.argv.slice(2);
 try {
   for (const entry of cases.length ? cases : ["stage-2-1", "regen-465-fresh", "regen-465-states@states"]) {
@@ -58,6 +87,9 @@ try {
       assert.deepEqual([report.cells, report.width, report.height, report.template], [99846, 1440, 960, "continents"]);
       assert.ok(Number.isInteger(report.picked) && report.picked >= 0 && report.picked < report.cells);
       assert.equal(report.gl, 0);
+      const summary = await page.evaluate(() => window.__webglGeneratorApp.map.summary);
+      assert.equal(summary.checksum, await page.evaluate(() => window.__webglGeneratorApp.map.metadata.checksum));
+      await verifyJsonExport(page, entry, seed, "生成后");
       const restored = await page.evaluate(async () => {
         const app = window.__webglGeneratorApp, api = window.webglGeneratorApi;
         const saved = await app.runtimeActions.data.exportCompressedAll({download: false, includeBlob: true, includeBase64: false});
@@ -67,6 +99,8 @@ try {
         return {checksum: app.map.summary.checksum, cells: app.map.grid.cells.i.length, viewChanged: changed.ok};
       });
       assert.deepEqual(restored, {checksum: report.checksum, cells: report.cells, viewChanged: true});
+      assert.deepEqual(await page.evaluate(() => window.__webglGeneratorApp.map.summary), summary);
+      await verifyJsonExport(page, entry, seed, "回读后");
       assert.deepEqual(errors, []);
       assert.ok(report.wallMs < 7000, `${entry} 点击到可操作 ${report.wallMs}ms`);
       assert.ok(report.longMs.every(ms => ms <= 200), `${entry} 主线程长任务 ${report.longMs}`);

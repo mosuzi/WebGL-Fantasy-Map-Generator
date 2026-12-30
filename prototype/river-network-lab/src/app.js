@@ -90,7 +90,7 @@ async function render() {
     stages: {dag: stageSummary(dag), confluence: stageSummary(confluence), hydrology: stageSummary(hydrology)},
     baselineRivers: current.snapshot.rivers.length,
     candidateRivers: candidateRivers.length,
-    relations: confluence.relations.map(relation => ({childId: relation.childId, parentId: relation.parentId, status: relation.status, reason: relation.reason, attachmentSource: relation.attachmentSource, attachmentMode: relation.attachmentMode, distance: relation.distance, hydrologyDistance: relation.hydrologyDistance, tolerance: relation.tolerance.total, curvature: relation.curve?.curvature || 0, safety: relation.safety?.gates || null})),
+    relations: confluence.relations.map(relation => ({childId: relation.childId, parentId: relation.parentId, status: relation.status, reason: relation.reason, attachmentSource: relation.attachmentSource, attachmentMode: relation.attachmentMode, distance: relation.distance, hydrologyDistance: relation.hydrologyDistance, tolerance: relation.tolerance?.total ?? null, curvature: relation.curve?.curvature || 0, safety: relation.safety?.gates || null})),
     comparison: {
       ...comparison.evidence,
       draw: {
@@ -210,7 +210,12 @@ function algorithmMarkup(candidate) {
 
 function confluenceMarkup(candidate) {
   const detail = candidate.accepted ? `接受 ${candidate.metrics.acceptedRelations} 条 · 三次曲线 ${candidate.metrics.cubicRelations} 条` : `候选 ${candidate.status}：${candidate.rejection.reason}`;
-  const relations = (candidate.relations || []).filter(relation => relation.status !== "protected").slice(0, 8).map(relation => `<li><code>#${relation.childId} → #${relation.parentId}</code><span>${relation.status} · ${relation.attachmentSource} · gap ${relation.hydrologyDistance}/${relation.tolerance.total}</span></li>`).join("");
+  const relations = (candidate.relations || []).filter(relation => relation.status !== "protected").slice(0, 8).map(relation => {
+    const detail = relation.tolerance
+      ? `${relation.attachmentSource} · gap ${relation.hydrologyDistance}/${relation.tolerance.total}`
+      : relation.reason === "confluence-shared-cell-missing" ? "缺少共享水文格" : "缺少汇流几何";
+    return `<li><code>#${relation.childId} → #${relation.parentId}</code><span>${relation.status} · ${detail}</span></li>`;
+  }).join("");
   return `${candidateMarkup("304-G 水文汇流曲线", candidate, detail, `关系 ${candidate.metrics.relations} · 拒绝 ${candidate.metrics.rejectedRelations} · 采样 ${candidate.metrics.sampledPoints} · 河口漂移 ${candidate.metrics.protectedMouthDrift}`)}<ol class="relation-list">${relations}</ol>`;
 }
 

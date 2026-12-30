@@ -78,7 +78,7 @@ assert.equal(prototype.resumeWorkerRenderInstall.call(deferredEdgeRenderer, {dra
 assert.deepEqual([
   deferredEdgeRenderer.viewOptions.mapEdgeFade, deferredEdgeSurfaceRefreshes, deferredEdgeLineRefreshes, deferredEdgeDraws
 ], [true, 0, 0, 1], "延迟合并的地图边缘渐隐也不得重建 surface 或 line");
-assert.deepEqual(deferredEdgeDrawOptions, {updateDynamicBuffers: false, updateOverlay: false, drawDirtyDynamicBuffers: false}, "延迟边缘渐隐不得顺带刷新动态层或 overlay");
+assert.deepEqual(deferredEdgeDrawOptions, {updateDynamicBuffers: false, updateOverlay: false, drawDirtyDynamicBuffers: false, checkGlError: true}, "延迟边缘渐隐不得顺带刷新动态层或 overlay");
 
 const calls = [], themeRenderer = {map: {layers: {background: [0, 0, 0, 1]}}, stage: {style: {backgroundColor: "", setProperty() {}, removeProperty() {}}},
   visualTheme: {id: "default"}, viewOptions: {smoothCellBorders: false}, layerVisibility: {routes: false}, dynamicBuffersDirty: {routes: false},

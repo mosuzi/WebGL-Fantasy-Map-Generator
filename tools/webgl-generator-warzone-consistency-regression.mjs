@@ -8,7 +8,13 @@ import {createSetDiplomacyRelationCommand} from "../app/webgl-generator/src/runt
 
 for (const relation of ["Neutral", "Friendly", "Ally", "Vassal", "Suzerain"]) {
   const map = createFixtureMap();
-  const command = createSetDiplomacyRelationCommand(1, 2, relation, {reason: "一致性回归"});
+  const locks = [{kind: "zone", id: 7}, {kind: "zone", id: 8}];
+  map.regenerationLocks = {version: 1, entries: structuredClone(locks)};
+  map.summary = {status: "before"};
+  const command = createSetDiplomacyRelationCommand(1, 2, relation, {
+    reason: "一致性回归",
+    refreshSummary(current) { current.summary = {fronts: current.military.fronts.length, zones: current.zones.metadata.zones}; }
+  });
   command.apply({map});
   assert.equal(map.pack.states[1].campaigns.length, 0, `${relation} 应清理进攻方 campaign`);
   assert.equal(map.pack.states[2].campaigns.length, 0, `${relation} 应清理防守方 campaign`);
@@ -20,6 +26,12 @@ for (const relation of ["Neutral", "Friendly", "Ally", "Vassal", "Suzerain"]) {
   assert.equal(map.zones.metadata.zones, 1);
   assert.equal(map.zones.metadata.types.Warzone, undefined);
   assert.deepEqual(command.getResult().removedWarzoneIds, [7]);
+  assert.equal(command.getResult().removedFronts, 2);
+  assert.deepEqual(map.regenerationLocks.entries, [locks[1]]);
+  assert.deepEqual(map.summary, {fronts: 0, zones: 1});
+  for (const layer of ["war-fronts", "zone-texture", "zone-labels", "labels", "diplomacy-color"]) {
+    assert.ok(command.effects.derived.includes(layer), layer);
+  }
 
   command.revert({map});
   assert.equal(map.pack.states[1].diplomacy[2], "Enemy", `${relation} 撤销应恢复战争关系`);
@@ -27,9 +39,13 @@ for (const relation of ["Neutral", "Friendly", "Ally", "Vassal", "Suzerain"]) {
   assert.equal(map.pack.states[1].campaigns.length, 1, `${relation} 撤销应恢复 campaign`);
   assert.equal(map.military.fronts.length, 2, `${relation} 撤销应恢复 front`);
   assert.equal(map.zones.zones.filter(zone => zone.type === "Warzone").length, 1, `${relation} 撤销应恢复 Warzone`);
+  assert.deepEqual(map.summary, {status: "before"});
+  assert.deepEqual(map.regenerationLocks.entries, locks);
 
   command.apply({map});
   assert.equal(map.zones.zones.some(zone => zone.type === "Warzone"), false, `${relation} 重做应再次清理 Warzone`);
+  assert.deepEqual(map.regenerationLocks.entries, [locks[1]]);
+  assert.deepEqual(map.summary, {fronts: 0, zones: 1});
 }
 
 const oldEnemyMap = createFixtureMap({omitWarzonePair: true});

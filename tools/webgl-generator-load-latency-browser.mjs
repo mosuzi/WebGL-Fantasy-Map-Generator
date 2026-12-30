@@ -63,6 +63,15 @@ async function exerciseLocalEdits(page) {
     const oldHeight = gridHeights[cell], height = oldHeight + 1;
     const session = () => app.mapWorkerCoordinator?.getSessionSnapshot?.()?.id;
     const owner = session();
+    const initial = app.mapRevision.getSnapshot();
+    function checkRevision(delta) {
+      const binding = app.mapWorkerCoordinator.getSessionSnapshot()?.binding;
+      const current = app.mapRevision.getSnapshot();
+      if (session() !== owner || binding?.mapIdentity !== initial.mapIdentity || current.mapIdentity !== initial.mapIdentity
+        || binding.mapRevision !== current.mapRevision || current.mapRevision !== initial.mapRevision + delta) {
+        throw Error(`连续修改未按顺序同步：${JSON.stringify({initial, current, binding, delta})}`);
+      }
+    }
     const refreshes = () => renderer.getStats().performanceEvents?.surfaceRefresh?.completed || 0;
     const startingRefreshes = refreshes();
     const check = response => { if (!response?.ok) throw Error(response?.error?.message || "编辑失败"); };
@@ -89,7 +98,18 @@ async function exerciseLocalEdits(page) {
     if (app.map !== map || states[id] !== state || map.grid.cells.h !== gridHeights || map.pack.cells.h !== packHeights
       || state.name !== name || gridHeights[cell] !== height || refreshes() !== startingRefreshes) throw Error("局部编辑替换了地图、对象表或底图");
     if (!owner || session() !== owner) throw Error("局部连续修改丢失了后台地图副本");
-    return {cell, id, height, name, packCell, suitability, fullSurfaceRefreshes: refreshes() - startingRefreshes};
+    checkRevision(9);
+    // 国名按字段同步，城名同时写入城市和城镇两行。两者都必须能紧跟一次撤销。
+    const city = map.settlements.cities.find(row => row && !row.removed && map.pack.burgs[row.burgId]);
+    const burg = map.pack.burgs[city.burgId];
+    const cityName = city.name, burgName = burg.name, renamed = cityName + "·回放";
+    check(await api.edit.cities.rename(city.id ?? city.i, renamed));
+    if (city.name !== renamed || burg.name !== renamed) throw Error("城市和城镇没有同时改名");
+    check(await api.history.undo());
+    await app.mapReplicaPatchQueue;
+    checkRevision(11);
+    if (city.name !== cityName || burg.name !== burgName || refreshes() !== startingRefreshes) throw Error("城名撤销未局部恢复两行");
+    return {cell, id, height, name, packCell, suitability, revisions: 11, fullSurfaceRefreshes: refreshes() - startingRefreshes};
   });
 }
 

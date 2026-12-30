@@ -78,7 +78,10 @@ try {
     };
     const renderer = window.__webglGeneratorApp.renderer;
     const gl = document.getElementById("map-canvas")?.getContext?.("webgl2");
+    const kinds = [...renderer.overlay.querySelectorAll("[data-label-target-kind]")].map(node => node.dataset.labelTargetKind);
+    const layers = kinds.filter(kind => ["state", "province", "city"].includes(kind));
     return {
+      layerOrder: layers.filter((kind, i) => kind !== layers[i - 1]),
       styles: Object.fromEntries(["state", "province", "capital", "city", "custom"].map(type => [type, read(type)])),
       visible: {
         states: document.querySelectorAll('.state-label.visible').length,
@@ -96,6 +99,7 @@ try {
   await page.screenshot({path: screenshotPath, fullPage: true});
 
   const {styles} = evidence;
+  assert.deepEqual(evidence.layerOrder, ["state", "province", "city"], "默认全图的标签节点必须按国家、省份、城市依次分层");
   for (const [type, style] of Object.entries(styles)) {
     const expectedFamily = ["capital", "custom"].includes(type)
       ? /Source Han Sans SC|Noto Sans SC|Noto Sans CJK SC|Microsoft YaHei|PingFang SC|Heiti SC/
@@ -161,6 +165,28 @@ async function verifyLabelLegibility(page) {
   assert.equal(await capitalSize(), far);
   await page.locator("#open-generation-panel").click();
   await page.locator('[data-control-tab="styles"]').click();
+  const fontSession = await page.context().newCDPSession(page);
+  const origin = new URL(page.url()).origin;
+  const {targetInfo: {browserContextId}} = await fontSession.send("Target.getTargetInfo");
+  const loadFonts = async setting => {
+    await fontSession.send("Browser.setPermission", {permission: {name: "local-fonts"}, setting, origin, browserContextId});
+    assert.equal(await page.evaluate(async () => (await navigator.permissions.query({name: "local-fonts"})).state), setting);
+    await page.locator("#load-local-label-fonts").click();
+    await page.waitForFunction(() => !document.querySelector("#load-local-label-fonts").disabled
+      && /已读取|未获得本机|浏览器没有返回|读取本机字体失败/.test(document.querySelector(".label-font-status").textContent));
+    return page.locator(".label-font-status").innerText();
+  };
+  const fontHistory = () => page.evaluate(() => window.__webglGeneratorApp.editHistory.getStats());
+  const beforeFonts = await fontHistory();
+  assert.match(await loadFonts("denied"), /未获得本机字体访问权限/);
+  assert.match(await loadFonts("granted"), /已读取 [1-9]\d* 个本机字体族/);
+  assert.match(await loadFonts("denied"), /未获得本机字体访问权限/);
+  await page.locator(".ui-select-field:has(#label-style-font) .el-select__wrapper").click();
+  await page.getByRole("option").first().waitFor();
+  assert.equal(await page.getByRole("option", {name: /^本机 · /}).count(), 0, "拒绝后不得继续列出上一次授权的字体目录");
+  await page.keyboard.press("Escape");
+  assert.deepEqual(await fontHistory(), beforeFonts);
+  await fontSession.detach();
   const setNumber = async (id, value) => {
     const number = page.locator(`label:has(#${id}) .ui-slider-number input`);
     await number.fill(String(value));

@@ -121,8 +121,23 @@ async function runViewportCase(browserInstance, viewport) {
 
     await page.getByRole("button", {name: "收起", exact: true}).click();
     await page.waitForSelector('.floating-panel[data-panel-id="development-panel"]', {state: "hidden"});
+    const revision = await page.evaluate(async () => {
+      const {map, mapRevision} = window.__webglGeneratorApp;
+      const api = window.webglGeneratorApi;
+      const state = map.politics.states.find(row => row?.i && !row.removed);
+      const list = document.getElementById("runtime-stats");
+      const first = list.firstElementChild;
+      const before = mapRevision.getSnapshot();
+      const name = state.name;
+      if (!(await api.edit.states.rename(state.i, name + "测试")).ok || state.name === name) throw Error("国名未更新");
+      if (!(await api.history.undo()).ok || state.name !== name) throw Error("国名未撤销");
+      if (!first || list.firstElementChild !== first) throw Error("开发面板已收起仍重建统计行");
+      return before.mapIdentity + " / r" + (before.mapRevision + 2);
+    });
     await page.locator("#open-development-panel").click();
     await page.waitForSelector('.floating-panel[data-panel-id="development-panel"]:not(.hidden)');
+    const displayed = await page.locator("#runtime-stats dt").filter({hasText: "地图版本"}).evaluate(term => term.nextElementSibling.textContent);
+    assert.equal(displayed, revision, "开发面板重新打开后仍显示旧修订");
     await page.locator("#ai-bridge-connect").scrollIntoViewIfNeeded();
     assert.equal(await page.locator("#ai-bridge-connect").isVisible(), true, `${viewport.label} AI 调试入口不可达`);
 

@@ -1,7 +1,6 @@
 import {readControlPreferences, updateControlPreferences, updateMapScaleBar} from "../ui/panel.js";
 import {DEFAULT_MAX_CITY_LABELS} from "./display-defaults.js";
 import {areaUnitForDistanceUnit, formatArea as formatDisplayArea, formatDistance as formatDisplayDistance, normalizeUnitPreferences, precipitationUnitsToMillimeters} from "../ui/display-units.js";
-import {prepareMapJsonGeometry} from "./map-json-geometry.js";
 import {createCanvasPngBlob, createCompressedMapDocumentBlob, createHeightmapPngBlob, createMapDocument, createMapFeatureGeoJson, createMapGeoJson, downloadCanvasPng, downloadCompressedMapDocument, downloadHeightmapPng, downloadText, mapFileBaseName, stringifyMapDocument, validateMapDocumentForExport} from "./map-file-io.js";
 import {createMapArchiveFilename} from "./map-filename.js";
 import {createMapArchiveInput} from "./map-archive-input.js";
@@ -37,12 +36,7 @@ export function installConsoleApi(documentRef, state, options = {}) {
 }
 
 export function createConsoleApi(documentRef, state, actions = {}) {
-  const replaceMap = task => apiCall(async () => {
-    const before = state.map;
-    const result = await task();
-    if (state.map !== before) await prepareMapJsonGeometry(state.map);
-    return result;
-  });
+  const replaceMap = task => apiCall(async () => task());
   const methodMetadata = buildApiContract(API_METHODS, buildMethodMetadata()).methodMetadata;
   let methodDescriptions = null;
   const api = {
@@ -1139,6 +1133,7 @@ function buildMapSummary(state) {
 }
 
 function buildRuntimeStats(state, documentRef) {
+  state?.editRefreshScheduler?.flushDraw?.();
   const rendererStats = state?.renderer?.getStats?.() || null;
   const history = state?.editHistory?.getStats?.() || null;
   const health = buildHealthEventsSnapshot(state, {limit: 20}).events;
@@ -1224,6 +1219,7 @@ function buildDebugStateDump(state, documentRef, options = {}, api = null) {
 }
 
 function buildDebugRendererSnapshot(state) {
+  state?.editRefreshScheduler?.flushDraw?.();
   const stats = state?.renderer?.getStats?.() || null;
   if (!stats) return {ready: false};
   return {
@@ -1233,6 +1229,7 @@ function buildDebugRendererSnapshot(state) {
 }
 
 function buildDebugRendererSummary(state) {
+  state?.editRefreshScheduler?.flushDraw?.();
   const stats = state?.renderer?.getStats?.() || null;
   if (!stats) return {ready: false};
   return {
@@ -1264,6 +1261,7 @@ function buildDebugHealthSnapshot(state, options = {}) {
 }
 
 function profileDebugNextRender(state, options = {}) {
+  state?.editRefreshScheduler?.flushDraw?.();
   const renderer = state?.renderer;
   if (typeof renderer?.draw !== "function") throw new Error("当前 renderer 不支持渲染 profiling");
   const beforeStats = renderer.getStats?.() || {};
@@ -1289,6 +1287,7 @@ function profileDebugNextRender(state, options = {}) {
 }
 
 export function simulateDebugContextLoss(state, options = {}) {
+  state?.editRefreshScheduler?.flushDraw?.();
   const renderer = state?.renderer;
   if (typeof renderer?.simulateContextLoss !== "function") {
     const error = new Error("当前 renderer 不支持 WebGL context loss 模拟");
@@ -1955,6 +1954,7 @@ export function exportMeasurementsData(state, documentRef, options = {}) {
 
 export async function exportPngData(state, documentRef, options = {}) {
   const map = assertApiMap(state);
+  state.editRefreshScheduler?.flushDraw?.();
   const canvas = documentRef.getElementById("map-canvas");
   const filename = `${mapFileBaseName(map)}.png`;
   const pixelScale = normalizePngApiScale(options.pixelScale ?? options.scale ?? readPngExportScale(documentRef));

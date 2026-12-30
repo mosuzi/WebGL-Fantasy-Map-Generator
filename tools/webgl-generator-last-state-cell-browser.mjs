@@ -34,7 +34,6 @@ try {
     if (!target || !land.includes(last)) throw Error("存档未命中真实邻国或首都格");
     renderer.setColorMode("states");
     const [x,y] = map.grid.points[cells.p[last]];
-    renderer.locateBounds({minX: x, maxX: x, minY: y, maxY: y}, {minScale: 2.8, maxScale: 2.8});
     app.panels.state.open(map, app.editHistory.getStats());
     window.__webglGeneratorDebug?.collapse?.();
     return {source: source.i, target, targetName: states[target].fullName, capital: capital.i, capitalName: capital.name,
@@ -73,7 +72,17 @@ try {
     await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
   };
   await settle();
+  // 全图核对原始国名，放大到末格操作时国名按规则完全淡出。
   const initial = await read();
+  await page.evaluate(({x, y}) => {
+    window.__webglGeneratorApp.renderer.locateBounds({minX: x, maxX: x, minY: y, maxY: y}, {minScale: 2.8, maxScale: 2.8});
+  }, fixture);
+  await page.waitForFunction(() => {
+    const renderer = window.__webglGeneratorApp.renderer;
+    return renderer.camera.scale >= 2.8 && !renderer.labelItems.some(item => item.targetKind === "state" && item.visible);
+  });
+  await settle();
+  assert.deepEqual(await read(), {...initial, visible: false});
   const prepared = await page.evaluate(({other, target}) => window.webglGeneratorApi.edit.states.applyChanges(other.map(gridCell => ({gridCell, after: target}))), fixture);
   assert.ok(prepared.ok && prepared.data.executed, JSON.stringify(prepared.error || prepared.data));
   await settle();

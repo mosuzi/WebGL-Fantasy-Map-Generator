@@ -91,7 +91,10 @@ async function checkLegacyProvinceCreation(original, reopen) {
     const map = structuredClone(original), history = new EditHistory();
     assert.equal(map.politics.provinces[oldId].burg, oldBurg);
     const index = cell === 6545 ? buildObjectPickingIndex(map) : null;
+    const retained = [map.settlements.cities, map.pack.burgs, map.politics.states, map.pack.states];
     const cmd = history.execute(createAddProvinceAtCellCommand(cell), {map});
+    assert.ok(cmd.effects.brushProvinceIds.includes(oldId));
+    assert.ok(cmd.effects.brushProvinceIds.includes(cmd.getResult().provinceId));
     assert.equal(history.getStats().undo, 1);
     const id = cmd.getResult().provinceId;
     const check = value => {
@@ -142,6 +145,9 @@ async function checkLegacyProvinceCreation(original, reopen) {
     }
     history.undo({map});
     assert.ok(isDeepStrictEqual(original, map), "撤销新增省份没有还原省会与统计");
+    for (const [i, table] of [map.settlements.cities, map.pack.burgs, map.politics.states, map.pack.states].entries()) {
+      assert.equal(table, retained[i], "建省撤销不应替换其它对象表");
+    }
     history.redo({map});
     assert.ok(isDeepStrictEqual(after, map), "重做新增省份没有精确复现");
   }

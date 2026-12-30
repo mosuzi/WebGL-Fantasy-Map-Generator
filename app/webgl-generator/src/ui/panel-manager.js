@@ -366,7 +366,7 @@ export class PanelManager {
       positionMode: record.positionMode,
       left: Math.round(record.preferredLeft),
       top: Math.round(record.preferredTop),
-      width: Math.round(record.panel.offsetWidth || Number.parseFloat(record.panel.style.width) || 320),
+      width: Math.round((open && record.panel.offsetWidth) || Number.parseFloat(record.panel.style.width) || 320),
       openedAt: open ? record.openedAt : previous?.openedAt || 0,
       collapsed: record.collapsed
     };

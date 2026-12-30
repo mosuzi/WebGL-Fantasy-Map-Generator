@@ -3,8 +3,8 @@ import {patchGlobalConfigPreferences, readGlobalConfigPreferences, setGlobalConf
 import {bindLabelNamingPanelTrigger} from "./label-naming-panel-trigger.js";
 import {OBJECT_KIND} from "../runtime/object-kinds.js";
 import {DIPLOMACY_RELATIONS} from "../generator/diplomacy.js";
-import {GOVERNMENT_FAMILY_LEGEND} from "../renderer/color-modes.js";
-import {ancientDisplayColor, ancientDisplayHex, ancientMetricStops, isAncientTheme} from "../renderer/ancient-colors.js";
+import {colorForPrecipitation, colorForTemperature, GOVERNMENT_FAMILY_LEGEND} from "../renderer/color-modes.js";
+import {ancientDisplayColor, ancientDisplayHex, isAncientTheme} from "../renderer/ancient-colors.js";
 import {normalizeVisualThemeId} from "../renderer/themes.js";
 import {windDirectionLabelFromAngle} from "../generator/climate-options.js";
 import {listBiomeDescriptors} from "../generator/biome-registry.js";
@@ -66,7 +66,7 @@ const OBJECT_DETAIL_FORMATTERS = Object.freeze({
   [OBJECT_KIND.ZONE]: (object, units) => `${object.typeLabel || object.type || "地区"} / ${object.pattern || "纹理"} / cells ${formatDisplayNumber(object.cells, units)}`
 });
 
-const DERIVED_STALE_LABELS = Object.freeze({
+export const DERIVED_STALE_LABELS = Object.freeze({
   cities: "城镇",
   provinces: "省份",
   states: "国家",
@@ -729,9 +729,10 @@ export function setSeedInput(documentRef, seed) {
 export function updateRuntimePanel(documentRef, state) {
   const {map, renderer} = state;
   if (!map || !renderer) return;
-  const stats = renderer.getStats();
-  const revision = state.mapRevision?.getSnapshot?.() || {};
-  const longTaskThresholdMs = state.healthMonitor?.thresholds?.longTaskMs;
+  const development = state.panels?.development;
+  const visible = !development || (development.enabled && !development.collapsed);
+  // 常驻控件只读相机、画布尺寸和当前显示选项，无须汇总所有绘制和缓存统计。
+  const stats = visible ? renderer.getStats() : renderer;
   const unitPreferences = readControlPreferences(documentRef).units;
   syncLabelLimitControlBounds(documentRef, map, stats);
   documentRef.getElementById("app-status").textContent = map.status.message;
@@ -740,9 +741,13 @@ export function updateRuntimePanel(documentRef, state) {
     mapBadge.textContent = `${formatDisplayDistance(map.metadata.graphWidth, unitPreferences)} x ${formatDisplayDistance(map.metadata.graphHeight, unitPreferences)}`;
     mapBadge.hidden = stats.layerVisibility?.mapBadge === false;
   }
-  updateMapLegend(documentRef, map, stats);
+  updateMapLegend(documentRef, map, stats, unitPreferences);
   updateMapScaleBar(documentRef, map, stats, unitPreferences);
   dispatchRegenerationTargets(documentRef, map);
+  // 只在开发面板可见时创建诊断行，重新打开时按当前修订刷新。
+  if (!visible) return;
+  const revision = state.mapRevision?.getSnapshot?.() || {};
+  const longTaskThresholdMs = state.healthMonitor?.thresholds?.longTaskMs;
   documentRef.getElementById("runtime-stats").replaceChildren(
     statRow(documentRef, "阶段", map.metadata.generatorStage),
     statRow(documentRef, "生成耗时", formatGenerationTiming(map.metadata.generationTiming)),
@@ -882,34 +887,28 @@ function formatCityLabelLimit(map, stats) {
   return String(cityTotal ? Math.min(configured, cityTotal) : configured);
 }
 
-function updateMapLegend(documentRef, map, stats) {
+function updateMapLegend(documentRef, map, stats, unitPreferences) {
   const legend = documentRef.getElementById("map-legend");
   if (!legend) return;
-  const unitPreferences = readControlPreferences(documentRef).units;
   const colorMode = stats.colorMode;
   const ancient = isAncientTheme(stats.viewOptions?.visualTheme);
 
-  if (colorMode === "temperature") {
+  if (colorMode === "temperature" || colorMode === "precipitation") {
+    const temperature = colorMode === "temperature";
+    const min = Number(map.climate.metadata[colorMode + "Min"]);
+    const max = Number(map.climate.metadata[colorMode + "Max"]);
+    const format = temperature ? value => `${value}°C` : value => formatDisplayPrecipitation(value, unitPreferences);
+    const ticks = min === max ? [format(min)] : [min, (min + max) / 2, max].map(format);
     legend.hidden = false;
+    const previous = legend.querySelector(".legend-bar");
+    const key = JSON.stringify([colorMode, ancient, min, max, ticks]);
+    if (previous?.dataset.scale === key) return;
+    const bar = legendBar(documentRef, colorMode, ancient, min, max);
+    bar.dataset.scale = key;
     legend.replaceChildren(
-      legendTitle(documentRef, "温度"),
-      legendBar(documentRef, "temperature", ancient),
-      legendTicks(documentRef, `${map.climate.metadata.temperatureMin}°C`, "0°C", `${map.climate.metadata.temperatureMax}°C`)
-    );
-    return;
-  }
-
-  if (colorMode === "precipitation") {
-    legend.hidden = false;
-    legend.replaceChildren(
-      legendTitle(documentRef, "降水"),
-      legendBar(documentRef, "precipitation", ancient),
-      legendTicks(
-        documentRef,
-        formatDisplayPrecipitation(map.climate.metadata.precipitationMin, unitPreferences),
-        formatDisplayPrecipitation(50, unitPreferences),
-        formatDisplayPrecipitation(map.climate.metadata.precipitationMax, unitPreferences)
-      )
+      legendTitle(documentRef, temperature ? "温度" : "降水"),
+      bar,
+      legendTicks(documentRef, ticks)
     );
     return;
   }
@@ -1015,19 +1014,30 @@ function legendTitle(documentRef, text) {
   return title;
 }
 
-function legendBar(documentRef, type, ancient = false) {
-  const bar = documentRef.createElement("div");
+function legendBar(documentRef, type, ancient, min, max) {
+  // 复用地块的实际色映射。图例与 PNG 共用这一行像素，避免首次 CSS 渐变阻塞下一帧。
+  const colorFor = type === "temperature" ? colorForTemperature : colorForPrecipitation;
+  const bar = documentRef.createElement("canvas");
   bar.className = `legend-bar ${type}`;
-  if (ancient) {
-    bar.style.background = `linear-gradient(90deg, ${ancientMetricStops(type).map(biomeColorCss).join(", ")})`;
+  bar.setAttribute("aria-hidden", "true");
+  bar.width = 257;
+  bar.height = 1;
+  const context = bar.getContext("2d", {willReadFrequently: true});
+  const row = context.createImageData(bar.width, 1);
+  for (let x = 0; x < bar.width; x++) {
+    const color = colorFor(min + (max - min) * x / (bar.width - 1));
+    const rgb = ancient ? ancientDisplayColor(color) : color;
+    for (let ch = 0; ch < 3; ch++) row.data[4 * x + ch] = Math.round(rgb[ch] * 255);
+    row.data[4 * x + 3] = 255;
   }
+  context.putImageData(row, 0, 0);
   return bar;
 }
 
-function legendTicks(documentRef, min, mid, max) {
+function legendTicks(documentRef, values) {
   const ticks = documentRef.createElement("div");
   ticks.className = "legend-ticks";
-  for (const value of [min, mid, max]) {
+  for (const value of values) {
     const item = documentRef.createElement("span");
     item.textContent = value;
     ticks.append(item);

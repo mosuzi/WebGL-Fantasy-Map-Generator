@@ -17,6 +17,11 @@ function river(id, points, cells, options = {}) {
   };
 }
 
+// 共享水文格只描述汇流事实，显示折线仍保留原间隙供候选算法修复。
+function sharedPath(x, y) {
+  return [{cell: 2, point: [x, y], height: 30}];
+}
+
 const FIXTURES = [
   {
     id: "isolated-thin-fragment",
@@ -34,8 +39,8 @@ const FIXTURES = [
     description: "子河流声明了父河流，显示河口超过旧固定阈值但仍处于局部安全容差内，候选应以三次曲线接入干流。",
     metadata: {gridSpacing: 4},
     rivers: [
-      river(1, [point(42, 110), point(290, 110)], [1, 2, 3], {discharge: 30, width: 0.3}),
-      river(2, [point(90, 34), point(95, 94)], [8, 9], {parent: 1, discharge: 5, width: 0.08})
+      river(1, [point(42, 110), point(290, 110)], [1, 2, 3], {discharge: 30, width: 0.3, hydrologyPath: sharedPath(95, 110)}),
+      river(2, [point(90, 34), point(95, 94)], [8, 2], {parent: 1, discharge: 5, width: 0.08, hydrologyPath: sharedPath(95, 110)})
     ],
     expectedIssueIds: ["tributary-unattached"],
     acceptance: acceptance({"thin-fragment": 2, "tributary-unattached": 1})
@@ -46,8 +51,8 @@ const FIXTURES = [
     category: "confluence",
     description: "子河流的流量和宽度同时超过接收干流，固定为守恒与视觉宽度门禁反例。",
     rivers: [
-      river(1, [point(40, 112), point(280, 112)], [1, 2, 3], {discharge: 20, width: 0.2}),
-      river(2, [point(90, 35), point(140, 112)], [8, 9], {parent: 1, discharge: 35, width: 0.45})
+      river(1, [point(40, 112), point(280, 112)], [1, 2, 3], {discharge: 20, width: 0.2, hydrologyPath: sharedPath(140, 112)}),
+      river(2, [point(90, 35), point(140, 112)], [8, 2], {parent: 1, discharge: 35, width: 0.45, hydrologyPath: sharedPath(140, 112)})
     ],
     expectedIssueIds: ["tributary-discharge-over-parent", "tributary-width-over-parent"],
     acceptance: acceptance({"thin-fragment": 2, "tributary-discharge-over-parent": 1, "tributary-width-over-parent": 1, "valid-confluence": 1})
@@ -74,8 +79,8 @@ const FIXTURES = [
     category: "confluence",
     description: "支流末端准确落在干流上，作为后续几何算法的正例基线。",
     rivers: [
-      river(1, [point(35, 120), point(150, 120), point(285, 120)], [1, 2, 3], {discharge: 30, width: 0.3}),
-      river(2, [point(92, 36), point(125, 78), point(150, 120)], [8, 9], {parent: 1, discharge: 8, width: 0.12})
+      river(1, [point(35, 120), point(150, 120), point(285, 120)], [1, 2, 3], {discharge: 30, width: 0.3, hydrologyPath: sharedPath(150, 120)}),
+      river(2, [point(92, 36), point(125, 78), point(150, 120)], [8, 2], {parent: 1, discharge: 8, width: 0.12, hydrologyPath: sharedPath(150, 120)})
     ],
     expectedIssueIds: ["valid-confluence"],
     acceptance: acceptance({"valid-confluence": 1})
@@ -90,7 +95,7 @@ const FIXTURES = [
       river(2, [point(42, 150), point(150, 40), point(278, 150)], [4, 5, 6])
     ],
     expectedIssueIds: ["non-confluence-crossing"],
-    acceptance: acceptance({"non-confluence-crossing": 1})
+    acceptance: acceptance({"non-confluence-crossing": 1}, crossingRejection())
   },
   {
     id: "lake-inlet-overflow-outlet",
@@ -102,7 +107,7 @@ const FIXTURES = [
       river(2, [point(118, 100), point(210, 100), point(280, 118)], [3, 4, 5], {outletKind: "ocean", lakeId: 7})
     ],
     expectedIssueIds: ["lake-routing-review"],
-    acceptance: acceptance({"border-mouth-review": 1, "lake-routing-review": 1, "non-confluence-crossing": 1, "thin-fragment": 1})
+    acceptance: acceptance({"border-mouth-review": 1, "lake-routing-review": 1, "non-confluence-crossing": 1, "thin-fragment": 1}, crossingRejection())
   },
   {
     id: "border-ocean-mouth",
@@ -150,6 +155,11 @@ const SAFETY_FIXTURES = [
 
 function distance(a, b) {
   return Math.hypot(a[0] - b[0], a[1] - b[1]);
+}
+
+// 只有显示折线相交，缺少对应水文路径，不能把诊断命中当成安全通过。
+function crossingRejection() {
+  return {confluence: rejected("display-quality-residual"), hydrology: rejected("display-quality-residual")};
 }
 
 function acceptance(issueCounts, stages = {}) {

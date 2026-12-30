@@ -808,6 +808,8 @@ import {useManagedOverlay} from "../composables/use-managed-overlay.js";
 import UiWindowToggle from "./base/UiWindowToggle.vue";
 import {BRUSH_RADIUS_ID, HEIGHT_BRUSH_STRENGTH, normalizeBrushRadius, normalizeBrushStrength, readBrushRadiusContract} from "../../../runtime/brush-radius-contract.js";
 import {beginDirectManipulationSession} from "../../../runtime/direct-manipulation-session.js";
+import {normalizeOptions} from "../../../generator/options.js";
+import {colorBucketKey, compositedRgb, readHeightmapRaster, resolveHeightmapPalette, sampleHeightmapPixels} from "../../../runtime/heightmap-import.js";
 
 const heightRadius = readBrushRadiusContract(BRUSH_RADIUS_ID.HEIGHT);
 const heightSelectionRadius = readBrushRadiusContract(BRUSH_RADIUS_ID.HEIGHT_SELECTION);
@@ -915,17 +917,8 @@ const derivedSystemLabels = Object.freeze({
   diplomacy: "外交"
 });
 const heightmapProfileDocumentType = "webgl-generator-heightmap-import-profile";
-const heightmapProfileDocumentVersion = 1;
+const heightmapProfileDocumentVersion = 2;
 const pendingPalettePageSize = 12;
-const fmgHeightColorStops = Object.freeze([
-  {height: 8, color: [38, 92, 145]},
-  {height: 18, color: [63, 126, 174]},
-  {height: 24, color: [88, 142, 76]},
-  {height: 42, color: [135, 157, 82]},
-  {height: 58, color: [158, 127, 72]},
-  {height: 76, color: [128, 118, 106]},
-  {height: 92, color: [232, 228, 212]}
-]);
 const heightPreviewStops = Object.freeze([
   {height: 0, color: [28, 65, 111]},
   {height: 18, color: [58, 117, 169]},
@@ -980,7 +973,8 @@ const workbenchCollapsed = ref(false);
 const previewCanvas = ref(null);
 const heightBandCanvas = ref(null);
 const heightDifferenceCanvas = ref(null);
-const previewImage = ref(null);
+let previewImage = null;
+let previewRequest = null;
 const selectedFile = ref(null);
 const previewStats = ref(null);
 const previewHistogram = ref([]);
@@ -1009,7 +1003,18 @@ useManagedOverlay(workbenchRef, workbenchOpen, {
   collapsed: workbenchCollapsed,
   onClose: () => closeImportWorkbench()
 });
-watch(workbenchOpen, open => { if (!open) workbenchCollapsed.value = false; });
+watch(workbenchOpen, (open, previous, onCleanup) => {
+  if (!open) {
+    workbenchCollapsed.value = false;
+    return;
+  }
+  const inputs = ["width-input", "height-input"].map(id => document.getElementById(id)).filter(Boolean);
+  const refresh = () => {
+    if (selectedFile.value) void refreshHeightmapRaster();
+  };
+  for (const input of inputs) input.addEventListener("change", refresh);
+  onCleanup(() => { for (const input of inputs) input.removeEventListener("change", refresh); });
+});
 
 const activePreviewState = computed(() => {
   const candidates = [
@@ -1058,7 +1063,10 @@ const transformOperandConfig = computed(() => {
   return {min: 0.1, max: 3, step: 0.1};
 });
 
-const targetSizeLabel = computed(() => `${Number(props.state.graphWidth) || 1440} x ${Number(props.state.graphHeight) || 960}`);
+const targetSizeLabel = computed(() => {
+  const {graphWidth, graphHeight} = previewStats.value || importDimensions();
+  return `${graphWidth} x ${graphHeight}`;
+});
 const workbenchStyle = computed(() => ({
   left: `${workbenchPosition.value.left}px`,
   top: `${workbenchPosition.value.top}px`
@@ -1099,7 +1107,7 @@ const pendingUnassignedBlocked = computed(() => (
   heightmapUnassignedStrategy.value === "mark-pending" &&
   Number(previewStats.value?.unassignedPixels || 0) > 0
 ));
-const canApplyHeightmap = computed(() => Boolean(selectedFile.value) && !pendingUnassignedBlocked.value);
+const canApplyHeightmap = computed(() => Boolean(selectedFile.value && previewStats.value) && !pendingUnassignedBlocked.value);
 const canExpandColorLimit = computed(() => nextColorLimit(heightmapColorLimit.value) > heightmapColorLimit.value);
 const canPagePendingPaletteBack = computed(() => pendingPalettePage.value > 0);
 const canPagePendingPaletteForward = computed(() => pendingPalettePage.value + 1 < pendingPalettePageCount.value);
@@ -1107,7 +1115,7 @@ const pendingUnassignedWarning = computed(() => {
   if (!pendingUnassignedBlocked.value) return "";
   const pixels = formatNumber(previewStats.value.unassignedPixels, unitPreferences.value);
   const buckets = formatNumber(previewStats.value.unassignedBuckets, unitPreferences.value);
-  return `仍有 ${pixels} 个像素、${buckets} 个颜色桶待处理；请扩大色板上限、改为合并最近色，或切回固定高度后再应用。`;
+  return `仍有 ${pixels} 个像素、${buckets} 种颜色待处理。请扩大色板、合并最近色或指定固定高度。`;
 });
 const pendingPaletteSummary = computed(() => {
   const stats = previewStats.value;
@@ -1187,7 +1195,7 @@ const profileMissingPreview = computed(() => profileMatchStats.value?.missingEnt
 const profileCurrentOnlyPreview = computed(() => profileMatchStats.value?.currentOnlyEntries?.slice(0, 8) || []);
 const profileExportSummary = computed(() => {
   const stats = profileMatchStats.value;
-  if (!stats || !importedProfileKeys.value.length) return "";
+  if (!stats) return "";
   return `导出配置将包含 ${stats.profileTotal} 色，保留 ${stats.missing} 个未匹配配置色，排除 ${stats.currentOnly} 个当前额外色。`;
 });
 const heightDifferenceSummary = computed(() => {
@@ -1196,8 +1204,9 @@ const heightDifferenceSummary = computed(() => {
   return `升高 ${formatPercent(stats.raised / stats.total)} / 降低 ${formatPercent(stats.lowered / stats.total)} / 最大 ${formatSignedNumber(stats.maxDelta)}`;
 });
 
-watch([heightmapImportMin, heightmapImportMax, heightmapImportInvert, heightmapImportFit, heightmapColorLimit, heightmapMappingMode, heightmapUnassignedStrategy], () => {
-  drawPreview();
+watch([heightmapImportMin, heightmapImportMax, heightmapImportInvert, heightmapColorLimit, heightmapMappingMode, heightmapUnassignedStrategy, heightmapUnassignedHeight], drawPreview);
+watch([heightmapImportFit, () => props.state.graphWidth, () => props.state.graphHeight], () => {
+  if (workbenchOpen.value) void refreshHeightmapRaster();
 });
 
 watch(() => props.state.currentHeightPreview, () => {
@@ -1213,6 +1222,7 @@ watch(debugEnabled, enabled => {
 });
 
 onBeforeUnmount(() => {
+  previewRequest?.abort();
   workbenchDragSession?.cancel("unmount");
 });
 
@@ -1508,7 +1518,9 @@ function promoteVisiblePendingPaletteEntries() {
 
 function openImportWorkbench() {
   workbenchOpen.value = true;
-  nextTick(() => drawPreview());
+  nextTick(() => {
+    if (verifyPreviewSize()) drawPreview();
+  });
 }
 
 function closeImportWorkbench() {
@@ -1527,37 +1539,54 @@ async function handleHeightmapWorkbenchImport({key, file}) {
 
 async function onHeightmapFileChange(file) {
   if (!file) return;
+  selectedFile.value = file;
+  selectedPaletteKey.value = null;
+  batchPaletteKeys.value = [];
+  pendingPalettePage.value = 0;
+  if (!importedProfileName.value) manualAssignments.value = {};
+  await refreshHeightmapRaster();
+}
+
+function importDimensions() {
+  return normalizeOptions({
+    graphWidth: document.getElementById("width-input")?.value ?? props.state.graphWidth,
+    graphHeight: document.getElementById("height-input")?.value ?? props.state.graphHeight
+  });
+}
+
+function verifyPreviewSize() {
+  if (!previewImage) return false;
+  const {graphWidth, graphHeight} = importDimensions();
+  if (previewImage.width === graphWidth && previewImage.height === graphHeight && previewImage.fitMode === heightmapImportFit.value) return true;
+  void refreshHeightmapRaster();
+  return false;
+}
+
+async function refreshHeightmapRaster() {
+  if (!selectedFile.value) return;
+  previewRequest?.abort();
+  previewRequest = new AbortController();
+  const {signal} = previewRequest;
+  previewImage = null;
+  previewStats.value = null;
+  previewPalette.value = [];
+  profileMatchStats.value = null;
+  clearPreviewCanvas();
+  previewStatus.value = "正在读取图片...";
   try {
-    previewStatus.value = "正在读取图片...";
-    selectedFile.value = file;
-    previewImage.value = await loadPreviewImage(file);
-    selectedPaletteKey.value = null;
-    batchPaletteKeys.value = [];
-    pendingPalettePage.value = 0;
-    if (!importedProfileKeys.value.length) manualAssignments.value = {};
-    await nextTick();
+    const dimensions = importDimensions();
+    const thumbnail = previewSize(dimensions);
+    const raster = await readHeightmapRaster(document, selectedFile.value, dimensions, heightmapImportFit.value, {thumbnail, signal});
+    if (signal.aborted) return;
+    previewImage = {...raster, thumbnail};
     drawPreview();
-    previewStatus.value = importedProfileKeys.value.length
+    previewStatus.value = importedProfileName.value
       ? `预览已更新，已套用配置匹配 ${profileMatchStats.value?.matched || 0} 个色块。`
       : "预览已更新，点击应用后才会重建地图。";
   } catch (error) {
+    if (signal.aborted) return;
     selectedFile.value = null;
-    previewImage.value = null;
-    previewStats.value = null;
-    previewHistogram.value = [];
-    heightBandStats.value = null;
-    previewPalette.value = [];
-    pendingPalette.value = [];
-    pendingPalettePage.value = 0;
-    pendingPalettePageCount.value = 0;
-    selectedPaletteKey.value = null;
-    batchPaletteKeys.value = [];
-    manualAssignments.value = {};
-    importedProfileKeys.value = [];
-    importedProfileAssignments.value = [];
-    importedProfileName.value = "";
-    profileMatchStats.value = null;
-    clearPreviewCanvas();
+    previewImage = null;
     previewStatus.value = `图片预览失败：${error instanceof Error ? error.message : String(error)}`;
   }
 }
@@ -1567,6 +1596,7 @@ function applyHeightmapImport() {
     previewStatus.value = "请先选择一张图片。";
     return;
   }
+  if (!verifyPreviewSize()) return;
   if (pendingUnassignedBlocked.value) {
     previewStatus.value = pendingUnassignedWarning.value;
     return;
@@ -1600,6 +1630,7 @@ function exportHeightmapProfile() {
     previewStatus.value = "请先选择图片并生成色板。";
     return;
   }
+  if (!verifyPreviewSize()) return;
   const profile = createHeightmapProfileDocument();
   const filename = `${safeFilePart(selectedFile.value?.name || "heightmap")}.heightmap-import-profile.json`;
   downloadJsonText(filename, JSON.stringify(profile, null, 2));
@@ -1607,16 +1638,15 @@ function exportHeightmapProfile() {
 }
 
 function createHeightmapImportSettings() {
-  const assignments = previewPalette.value.map(entry => ({
-    key: entry.key,
-    color: entry.hex,
-    height: entry.height,
-    autoHeight: entry.autoHeight,
-    pixels: entry.pixels,
-    manual: entry.manual
-  }));
   return {
     kind: usesPaletteImport.value ? "image-palette" : "image-grayscale",
+    ...heightmapSettings(),
+    assignments: previewPalette.value.map(profileAssignmentFromPaletteEntry)
+  };
+}
+
+function heightmapSettings() {
+  return {
     minHeight: heightmapImportMin.value,
     maxHeight: heightmapImportMax.value,
     invert: heightmapImportInvert.value,
@@ -1624,8 +1654,7 @@ function createHeightmapImportSettings() {
     colorLimit: heightmapColorLimit.value,
     mappingMode: heightmapMappingMode.value,
     unassignedHeight: heightmapUnassignedHeight.value,
-    unassignedStrategy: heightmapUnassignedStrategy.value,
-    assignments
+    unassignedStrategy: heightmapUnassignedStrategy.value
   };
 }
 
@@ -1635,22 +1664,13 @@ function createHeightmapProfileDocument() {
     version: heightmapProfileDocumentVersion,
     exportedAt: new Date().toISOString(),
     app: "fmg-webgl-reimplementation",
-    settings: {
-      minHeight: heightmapImportMin.value,
-      maxHeight: heightmapImportMax.value,
-      invert: heightmapImportInvert.value,
-      fitMode: heightmapImportFit.value,
-      colorLimit: heightmapColorLimit.value,
-      mappingMode: heightmapMappingMode.value,
-      unassignedHeight: heightmapUnassignedHeight.value,
-      unassignedStrategy: heightmapUnassignedStrategy.value
-    },
+    settings: heightmapSettings(),
     assignments: createHeightmapProfileAssignments()
   };
 }
 
 function createHeightmapProfileAssignments() {
-  if (!importedProfileKeys.value.length) {
+  if (!importedProfileName.value) {
     return previewPalette.value.map(profileAssignmentFromPaletteEntry);
   }
   const currentByKey = new Map(previewPalette.value.map(entry => [String(entry.key), entry]));
@@ -1690,9 +1710,14 @@ function profileAssignmentForKey(key, currentByKey, storedByKey) {
 function parseHeightmapProfile(text) {
   const profile = JSON.parse(text);
   if (profile?.type !== heightmapProfileDocumentType) throw new Error("文件不是高度图导入配置");
-  if (profile.version !== heightmapProfileDocumentVersion) throw new Error(`暂不支持的配置版本：${profile.version}`);
+  if (profile.version !== 1 && profile.version !== heightmapProfileDocumentVersion) throw new Error(`暂不支持的配置版本：${profile.version}`);
   if (!profile.settings || typeof profile.settings !== "object") throw new Error("配置文件缺少 settings");
   if (!Array.isArray(profile.assignments)) throw new Error("配置文件缺少 assignments");
+  // v1 的色板是显式高度表，旧文件即便写有 manual: false 也必须按手动值解释。
+  if (profile.version === 1) {
+    profile.assignments = profile.assignments.map(entry => ({...entry, manual: true}));
+    profile.version = 2;
+  }
   return profile;
 }
 
@@ -1708,9 +1733,9 @@ function applyHeightmapProfile(profile, filename = "") {
   setHeightmapMappingMode(settings.mappingMode);
   setHeightmapUnassignedHeight(settings.unassignedHeight);
   setHeightmapUnassignedStrategy(settings.unassignedStrategy);
-  const normalized = normalizeProfileAssignments(profile.assignments);
-  manualAssignments.value = normalized;
-  importedProfileKeys.value = Object.keys(normalized);
+  const {keys, overrides} = normalizeProfileAssignments(profile.assignments);
+  manualAssignments.value = overrides;
+  importedProfileKeys.value = keys;
   importedProfileAssignments.value = normalizeProfileAssignmentList(profile.assignments);
   importedProfileName.value = filename;
   selectedPaletteKey.value = null;
@@ -1751,14 +1776,17 @@ function removeSelectedProfileEntry() {
 }
 
 function normalizeProfileAssignments(assignments) {
-  const normalized = {};
-  for (const assignment of assignments || []) {
+  const keys = new Set();
+  const overrides = {};
+  for (const assignment of assignments) {
     const key = String(assignment?.key ?? "");
     const height = Number(assignment?.height);
     if (!key || !Number.isFinite(height)) continue;
-    normalized[key] = clamp(Math.round(height), 0, 100);
+    keys.add(key);
+    if (assignment.manual === false) delete overrides[key];
+    else overrides[key] = clamp(Math.round(height), 0, 100);
   }
-  return normalized;
+  return {keys: [...keys], overrides};
 }
 
 function normalizeProfileAssignmentList(assignments) {
@@ -1796,42 +1824,47 @@ function upsertProfileAssignment(assignments, nextAssignment) {
 }
 
 function drawPreview() {
-  const image = previewImage.value;
   const canvas = previewCanvas.value;
-  if (!image || !canvas) {
+  if (!previewImage || !canvas) {
     clearPreviewCanvas();
     return;
   }
-  const size = previewSize();
-  canvas.width = size.width;
-  canvas.height = size.height;
+  const {thumbnail, stats, pixels, imageWidth, imageHeight, width, height, bucketList} = previewImage;
+  canvas.width = thumbnail.width;
+  canvas.height = thumbnail.height;
   const context = canvas.getContext("2d", {willReadFrequently: true});
   if (!context) return;
-  context.clearRect(0, 0, size.width, size.height);
-  drawImageToCanvas(context, image, size.width, size.height, heightmapImportFit.value);
-  const imageData = context.getImageData(0, 0, size.width, size.height);
-  const brightness = readBrightnessStats(imageData.data, heightmapImportInvert.value);
-  previewHistogram.value = brightness.histogram;
-  const palette = quantizePalette(imageData.data, heightmapColorLimit.value, brightness);
-  previewPalette.value = palette.entries;
-  pendingPalette.value = palette.pendingEntries;
+  const imageData = context.createImageData(canvas.width, canvas.height);
+  imageData.data.set(pixels);
+  const invert = heightmapImportInvert.value;
+  previewHistogram.value = invert ? stats.invertedHistogram : stats.histogram;
+  const settings = heightmapSettings();
+  const assignments = Object.entries(manualAssignments.value).map(([key, value]) => ({key, height: value, manual: true}));
+  const palette = resolveHeightmapPalette(previewImage, {...settings, assignments});
+  const toEntry = entry => ({...entry, hex: entry.color, percent: paletteBucketPercent(entry.pixels, width * height)});
+  previewPalette.value = palette.assignments.map(toEntry);
+  const pageCount = Math.ceil(palette.unassigned.length / pendingPalettePageSize);
+  pendingPalettePageCount.value = pageCount;
+  pendingPalettePage.value = Math.max(0, Math.min(pendingPalettePage.value, pageCount - 1));
+  const start = pendingPalettePage.value * pendingPalettePageSize;
+  pendingPalette.value = palette.unassigned.slice(start, start + pendingPalettePageSize).map(bucket => toEntry(palette.describe(bucket)));
   updateProfileMatchStats();
-  drawHeightBandPreview(imageData, palette.entries, brightness);
+  drawHeightBandPreview(imageData, settings, usesPaletteImport.value ? palette : null, stats);
   if (!previewPalette.value.some(entry => entry.key === selectedPaletteKey.value)) selectedPaletteKey.value = null;
   trimBatchPaletteSelection();
-  if (selectedPaletteKey.value !== null) {
-    applyPaletteHighlight(imageData.data, selectedPaletteKey.value);
-    context.putImageData(imageData, 0, 0);
-  }
+  if (selectedPaletteKey.value !== null) applyPaletteHighlight(imageData.data, selectedPaletteKey.value);
+  context.putImageData(imageData, 0, 0);
   previewStats.value = {
     filename: selectedFile.value?.name || "本地图片",
-    imageWidth: image.naturalWidth || image.width || 0,
-    imageHeight: image.naturalHeight || image.height || 0,
-    brightnessMin: Math.round(brightness.min),
-    brightnessMax: Math.round(brightness.max),
-    paletteColors: palette.entries.length,
-    paletteBuckets: palette.bucketCount,
-    unassignedBuckets: palette.unassignedBuckets,
+    imageWidth,
+    imageHeight,
+    graphWidth: width,
+    graphHeight: height,
+    brightnessMin: Math.round(invert ? 255 - stats.max : stats.min),
+    brightnessMax: Math.round(invert ? 255 - stats.min : stats.max),
+    paletteColors: palette.assignments.length,
+    paletteBuckets: bucketList.length,
+    unassignedBuckets: palette.unassigned.length,
     unassignedPixels: palette.unassignedPixels
   };
 }
@@ -1845,12 +1878,12 @@ function clearPreviewCanvas() {
   pendingPalette.value = [];
   pendingPalettePage.value = 0;
   pendingPalettePageCount.value = 0;
-  if (!previewImage.value) profileMatchStats.value = null;
+  if (!previewImage) profileMatchStats.value = null;
   clearHeightBandCanvas();
 }
 
 function updateProfileMatchStats() {
-  if (!importedProfileKeys.value.length) {
+  if (!importedProfileName.value) {
     profileMatchStats.value = null;
     return;
   }
@@ -1881,8 +1914,8 @@ function clearHeightBandCanvas() {
   clearHeightDifferenceCanvas();
 }
 
-function previewSize() {
-  const ratio = Math.max(0.1, (Number(props.state.graphWidth) || 1440) / (Number(props.state.graphHeight) || 960));
+function previewSize({graphWidth, graphHeight}) {
+  const ratio = Math.max(0.1, graphWidth / graphHeight);
   let width = 380;
   let height = Math.round(width / ratio);
   if (height > 230) {
@@ -1892,139 +1925,13 @@ function previewSize() {
   return {width: Math.max(160, width), height: Math.max(120, height)};
 }
 
-function drawImageToCanvas(context, image, width, height, fitMode) {
-  if (fitMode !== "crop") {
-    context.drawImage(image, 0, 0, width, height);
-    return;
-  }
-  const imageWidth = Math.max(1, image.naturalWidth || image.width || width);
-  const imageHeight = Math.max(1, image.naturalHeight || image.height || height);
-  const targetRatio = width / height;
-  const imageRatio = imageWidth / imageHeight;
-  let sourceX = 0;
-  let sourceY = 0;
-  let sourceWidth = imageWidth;
-  let sourceHeight = imageHeight;
-  if (imageRatio > targetRatio) {
-    sourceWidth = imageHeight * targetRatio;
-    sourceX = (imageWidth - sourceWidth) / 2;
-  } else if (imageRatio < targetRatio) {
-    sourceHeight = imageWidth / targetRatio;
-    sourceY = (imageHeight - sourceHeight) / 2;
-  }
-  context.drawImage(image, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, width, height);
-}
-
-function readBrightnessStats(data, invert) {
-  let min = Infinity;
-  let max = -Infinity;
-  const histogram = Array.from({length: 24}, () => 0);
-  for (let offset = 0; offset < data.length; offset += 4) {
-    const alpha = data[offset + 3] / 255;
-    const red = data[offset] * alpha + 255 * (1 - alpha);
-    const green = data[offset + 1] * alpha + 255 * (1 - alpha);
-    const blue = data[offset + 2] * alpha + 255 * (1 - alpha);
-    const raw = red * 0.2126 + green * 0.7152 + blue * 0.0722;
-    const value = invert ? 255 - raw : raw;
-    min = Math.min(min, value);
-    max = Math.max(max, value);
-    histogram[clamp(Math.floor((value / 256) * histogram.length), 0, histogram.length - 1)] += 1;
-  }
-  if (!Number.isFinite(min) || !Number.isFinite(max)) return {min: 0, max: 255, histogram};
-  return {min, max, histogram};
-}
-
-function quantizePalette(data, limit, brightnessStats) {
-  const buckets = new Map();
-  for (let offset = 0; offset < data.length; offset += 4) {
-    const color = compositedRgb(data, offset);
-    const key = colorBucketKey(color.red, color.green, color.blue);
-    let bucket = buckets.get(key);
-    if (!bucket) {
-      bucket = {key, pixels: 0, red: 0, green: 0, blue: 0, brightness: 0};
-      buckets.set(key, bucket);
-    }
-    const brightness = heightmapImportInvert.value ? 255 - color.brightness : color.brightness;
-    bucket.pixels += 1;
-    bucket.red += color.red;
-    bucket.green += color.green;
-    bucket.blue += color.blue;
-    bucket.brightness += brightness;
-  }
-
-  const totalPixels = Math.max(1, data.length / 4);
-  const range = Math.max(1e-6, brightnessStats.max - brightnessStats.min);
-  const maxEntries = clamp(Number(limit) || 32, 1, 128);
-  const bucketList = Array.from(buckets.values()).sort((a, b) => b.pixels - a.pixels);
-  const promotedKeys = new Set(Object.keys(manualAssignments.value).map(key => Number(key)).filter(Number.isFinite));
-  const selectedBuckets = bucketList.slice(0, maxEntries);
-  const selectedKeys = new Set(selectedBuckets.map(bucket => bucket.key));
-  for (const bucket of bucketList.slice(maxEntries)) {
-    if (!promotedKeys.has(bucket.key) || selectedKeys.has(bucket.key)) continue;
-    selectedBuckets.push(bucket);
-    selectedKeys.add(bucket.key);
-  }
-  const entries = selectedBuckets.map(bucket => createPaletteEntry(bucket, brightnessStats, range, totalPixels));
-  const unassigned = bucketList.filter(bucket => !selectedKeys.has(bucket.key));
-  const pendingPageCount = Math.ceil(unassigned.length / pendingPalettePageSize);
-  pendingPalettePageCount.value = pendingPageCount;
-  if (!pendingPageCount) pendingPalettePage.value = 0;
-  else if (pendingPalettePage.value >= pendingPageCount) pendingPalettePage.value = pendingPageCount - 1;
-  const pendingStart = pendingPalettePage.value * pendingPalettePageSize;
-  return {
-    entries,
-    bucketCount: buckets.size,
-    unassignedBuckets: unassigned.length,
-    unassignedPixels: unassigned.reduce((sum, bucket) => sum + bucket.pixels, 0),
-    pendingEntries: unassigned
-      .slice(pendingStart, pendingStart + pendingPalettePageSize)
-      .map(bucket => createPendingPaletteEntry(bucket, brightnessStats, range, totalPixels))
-  };
-}
-
-function createPaletteEntry(bucket, brightnessStats, range, totalPixels) {
-  const color = averagePreviewBucketColor(bucket);
-  const autoHeight = automaticHeightForColor(color, brightnessStats, range);
-  const manualHeight = manualAssignments.value[String(bucket.key)];
-  const manual = Number.isFinite(manualHeight);
-  const height = manual ? manualHeight : autoHeight;
-  return {
-    key: bucket.key,
-    pixels: bucket.pixels,
-    percent: paletteBucketPercent(bucket.pixels, totalPixels),
-    hex: rgbToHex(color.red, color.green, color.blue),
-    autoHeight,
-    height,
-    manual
-  };
-}
-
-function createPendingPaletteEntry(bucket, brightnessStats, range, totalPixels) {
-  const color = averagePreviewBucketColor(bucket);
-  return {
-    key: bucket.key,
-    pixels: bucket.pixels,
-    percent: paletteBucketPercent(bucket.pixels, totalPixels),
-    hex: rgbToHex(color.red, color.green, color.blue),
-    autoHeight: automaticHeightForColor(color, brightnessStats, range)
-  };
-}
-
-function averagePreviewBucketColor(bucket) {
-  return {
-    red: bucket.red / bucket.pixels,
-    green: bucket.green / bucket.pixels,
-    blue: bucket.blue / bucket.pixels,
-    brightness: bucket.brightness / bucket.pixels
-  };
-}
 
 function paletteBucketPercent(pixels, totalPixels) {
   const ratio = pixels / totalPixels;
   return `${(ratio * 100).toFixed(ratio > 0.1 ? 0 : 1)}%`;
 }
 
-function drawHeightBandPreview(imageData, paletteEntries, brightnessStats) {
+function drawHeightBandPreview(imageData, settings, palette, stats) {
   const canvas = heightBandCanvas.value;
   if (!canvas) return;
   canvas.width = imageData.width;
@@ -2032,26 +1939,15 @@ function drawHeightBandPreview(imageData, paletteEntries, brightnessStats) {
   const context = canvas.getContext("2d", {willReadFrequently: true});
   if (!context) return;
   const output = context.createImageData(imageData.width, imageData.height);
-  const heightByKey = new Map(paletteEntries.map(entry => [entry.key, entry.height]));
-  const nearestHeightCache = new Map();
-  const usePalette = shouldUsePalettePreview(paletteEntries);
-  const brightnessRange = Math.max(1e-6, brightnessStats.max - brightnessStats.min);
   const samples = new Uint8Array(imageData.width * imageData.height);
+  sampleHeightmapPixels(imageData.data, stats, settings, palette, samples);
   let min = Infinity;
   let max = -Infinity;
   let water = 0;
   let sum = 0;
 
   for (let offset = 0; offset < imageData.data.length; offset += 4) {
-    const color = compositedRgb(imageData.data, offset);
-    const key = colorBucketKey(color.red, color.green, color.blue);
-    const height = usePalette
-      ? paletteHeightForColorKey(key, color, paletteEntries, heightByKey, nearestHeightCache)
-      : automaticHeightForColor({
-        ...color,
-        brightness: heightmapImportInvert.value ? 255 - color.brightness : color.brightness
-      }, brightnessStats, brightnessRange);
-    samples[offset / 4] = clamp(Math.round(height), 0, 100);
+    const height = samples[offset / 4];
     const ramp = heightPreviewColor(height);
     output.data[offset] = ramp[0];
     output.data[offset + 1] = ramp[1];
@@ -2160,33 +2056,6 @@ function differenceHeatColor(delta) {
   ];
 }
 
-function shouldUsePalettePreview(paletteEntries) {
-  return heightmapMappingMode.value !== "grayscale" || paletteEntries.some(entry => entry.manual);
-}
-
-function paletteHeightForColorKey(key, color, paletteEntries, heightByKey, nearestHeightCache) {
-  const direct = heightByKey.get(key);
-  if (Number.isFinite(direct)) return direct;
-  if (heightmapUnassignedStrategy.value === "nearest-palette" && paletteEntries.length) {
-    if (!nearestHeightCache.has(key)) nearestHeightCache.set(key, nearestPaletteHeight(color, paletteEntries));
-    return nearestHeightCache.get(key);
-  }
-  return heightmapUnassignedHeight.value;
-}
-
-function nearestPaletteHeight(color, paletteEntries) {
-  let best = paletteEntries[0];
-  let bestDistance = Infinity;
-  for (const entry of paletteEntries) {
-    const target = hexToRgb(entry.hex);
-    const distance = colorDistance(color, target);
-    if (distance < bestDistance) {
-      bestDistance = distance;
-      best = entry;
-    }
-  }
-  return best?.height ?? heightmapUnassignedHeight.value;
-}
 
 function unassignedStrategyLabel(value) {
   return heightmapUnassignedStrategyOptions.find(option => option.value === value)?.label ?? "固定高度";
@@ -2208,44 +2077,6 @@ function heightPreviewColor(height) {
   return heightPreviewStops[heightPreviewStops.length - 1].color;
 }
 
-function automaticHeightForColor(color, brightnessStats, brightnessRange) {
-  if (heightmapMappingMode.value === "manual") return 0;
-  if (heightmapMappingMode.value === "hue") return hueMappedHeight(color);
-  if (heightmapMappingMode.value === "fmg-scheme") return nearestFmgHeight(color);
-  const normalized = clamp((color.brightness - brightnessStats.min) / brightnessRange, 0, 1);
-  if (heightmapMappingMode.value === "luminance") {
-    const adjusted = normalized < 0.18 ? normalized * 0.7 : 0.2 + Math.pow((normalized - 0.18) / 0.82, 0.92) * 0.8;
-    return scaledHeight(adjusted);
-  }
-  return scaledHeight(normalized);
-}
-
-function scaledHeight(normalized) {
-  return Math.round(heightmapImportMin.value + clamp(normalized, 0, 1) * (heightmapImportMax.value - heightmapImportMin.value));
-}
-
-function hueMappedHeight(color) {
-  const hsl = rgbToHsl(color.red, color.green, color.blue);
-  if (hsl.saturation < 0.12) return scaledHeight(Math.pow(hsl.lightness, 1.25));
-  const hue = hsl.hue;
-  if (hue >= 185 && hue <= 255) return scaledHeight(0.04 + clamp((hsl.lightness - 0.18) / 0.7, 0, 1) * 0.16);
-  if (hue >= 70 && hue < 185) return scaledHeight(0.24 + clamp(hsl.lightness, 0, 1) * 0.32);
-  if (hue >= 25 && hue < 70) return scaledHeight(0.42 + clamp(hsl.lightness, 0, 1) * 0.3);
-  return scaledHeight(0.52 + clamp(hsl.lightness, 0, 1) * 0.42);
-}
-
-function nearestFmgHeight(color) {
-  let best = fmgHeightColorStops[0];
-  let bestDistance = Infinity;
-  for (const stop of fmgHeightColorStops) {
-    const distance = colorDistance(color, stop.color);
-    if (distance < bestDistance) {
-      bestDistance = distance;
-      best = stop;
-    }
-  }
-  return clamp(Math.round(best.height), heightmapImportMin.value, heightmapImportMax.value);
-}
 
 function selectPaletteEntry(key) {
   selectedPaletteKey.value = selectedPaletteKey.value === key ? null : key;
@@ -2339,66 +2170,12 @@ function applyPaletteHighlight(data, selectedKey) {
   }
 }
 
-function compositedRgb(data, offset) {
-  const alpha = data[offset + 3] / 255;
-  const red = Math.round(data[offset] * alpha + 255 * (1 - alpha));
-  const green = Math.round(data[offset + 1] * alpha + 255 * (1 - alpha));
-  const blue = Math.round(data[offset + 2] * alpha + 255 * (1 - alpha));
-  return {
-    red,
-    green,
-    blue,
-    brightness: red * 0.2126 + green * 0.7152 + blue * 0.0722
-  };
-}
-
-function colorBucketKey(red, green, blue) {
-  return ((red >> 3) << 10) | ((green >> 3) << 5) | (blue >> 3);
-}
-
-function rgbToHex(red, green, blue) {
-  return `#${hexByte(red)}${hexByte(green)}${hexByte(blue)}`;
-}
-
-function hexToRgb(hex) {
-  const normalized = String(hex || "").replace("#", "");
-  if (!/^[\da-f]{6}$/i.test(normalized)) return [0, 0, 0];
-  return [
-    Number.parseInt(normalized.slice(0, 2), 16),
-    Number.parseInt(normalized.slice(2, 4), 16),
-    Number.parseInt(normalized.slice(4, 6), 16)
-  ];
-}
 
 function normalizeHexColor(hex) {
   const normalized = String(hex || "").trim().replace("#", "");
   return /^[\da-f]{6}$/i.test(normalized) ? `#${normalized.toLowerCase()}` : "";
 }
 
-function rgbToHsl(red, green, blue) {
-  const r = clamp(red, 0, 255) / 255;
-  const g = clamp(green, 0, 255) / 255;
-  const b = clamp(blue, 0, 255) / 255;
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  const delta = max - min;
-  const lightness = (max + min) / 2;
-  const saturation = delta === 0 ? 0 : delta / (1 - Math.abs(2 * lightness - 1));
-  let hue = 0;
-  if (delta !== 0) {
-    if (max === r) hue = 60 * (((g - b) / delta) % 6);
-    else if (max === g) hue = 60 * ((b - r) / delta + 2);
-    else hue = 60 * ((r - g) / delta + 4);
-  }
-  return {hue: hue < 0 ? hue + 360 : hue, saturation, lightness};
-}
-
-function colorDistance(color, target) {
-  const dr = color.red - target[0];
-  const dg = color.green - target[1];
-  const db = color.blue - target[2];
-  return dr * dr * 0.3 + dg * dg * 0.5 + db * db * 0.2;
-}
 
 function mappingModeLabel(value) {
   return heightmapMappingModeOptions.find(option => option.value === value)?.label || "灰度";
@@ -2437,25 +2214,6 @@ function nextColorLimit(value) {
   return heightmapColorLimitOptions.find(option => option.value > current)?.value ?? current;
 }
 
-function hexByte(value) {
-  return clamp(Math.round(value), 0, 255).toString(16).padStart(2, "0");
-}
-
-function loadPreviewImage(file) {
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
-    const image = new Image();
-    image.onload = () => {
-      URL.revokeObjectURL(url);
-      resolve(image);
-    };
-    image.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error("图片读取失败"));
-    };
-    image.src = url;
-  });
-}
 
 function downloadJsonText(filename, text) {
   const blob = new Blob([text], {type: "application/json;charset=utf-8"});

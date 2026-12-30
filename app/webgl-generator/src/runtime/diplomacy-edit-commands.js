@@ -18,6 +18,31 @@ const DIPLOMACY_EFFECTS = Object.freeze({
   derived: Object.freeze(["diplomacy", "cell-colors", "point-layers", "object-panels", "object-index"])
 });
 
+function removeDeletedWarzoneLocks(map, snapshot, reconciliation) {
+  const entries = map.regenerationLocks?.entries;
+  if (!entries?.length || !reconciliation.removedWarzones) return;
+  const deleted = new Set(reconciliation.removedWarzoneIds.map(Number));
+  const kept = entries.filter(entry => entry.kind !== "zone" || !deleted.has(Number(entry.id)));
+  if (kept.length === entries.length) return;
+  snapshot.locks ??= clonePlain(map.regenerationLocks);
+  map.regenerationLocks = {...map.regenerationLocks, entries: kept};
+}
+
+function diplomacyReplicaFields() {
+  return [
+    "politics.states", "pack.states", "diplomacy", "pack.diplomacy",
+    "military", "pack.military", "zones", "pack.zones", "summary", "regenerationLocks"
+  ];
+}
+
+// 同一条命令也负责撤销。保留本次实际清理的图层，撤销时才能补回战线和战区。
+function setRelationEffects(effects, reconciliation) {
+  effects.pointsOnlyPicking = true;
+  effects.derived = [...DIPLOMACY_EFFECTS.derived, "diplomacy-color"];
+  if (reconciliation.removedFronts) effects.derived.push("war-fronts");
+  if (reconciliation.removedWarzones) effects.derived.push("zone-texture", "labels", "zone-labels");
+}
+
 export const DIPLOMACY_RULE_ACTION = Object.freeze({
   DECLARE_WAR: "diplomacy.declare-war",
   MAKE_PEACE: "diplomacy.make-peace",
@@ -163,12 +188,7 @@ function createDiplomacyRuleCommand(actionId, input, options) {
   return {
     label: options.label || diplomacyRuleLabel(actionId),
     domain: "diplomacy-rule",
-    ...(declaring ? {
-      getReplicaFields: () => [
-        "politics.states", "pack.states", "diplomacy", "pack.diplomacy",
-        "military", "pack.military", "zones", "pack.zones", "summary"
-      ]
-    } : {}),
+    getReplicaFields: diplomacyReplicaFields,
     effects: {
       ...DIPLOMACY_EFFECTS,
       affected: systemAffected("diplomacy-rule")
@@ -181,13 +201,11 @@ function createDiplomacyRuleCommand(actionId, input, options) {
       snapshot ??= snapshotDiplomacyRule(map);
       try {
         prepareDiplomacyRuleMap(map);
-        if (declaring) {
-          result = applyDeclareWar(map, frozenPlan, options);
-          this.effects.pointsOnlyPicking = true;
-          this.effects.derived = [...DIPLOMACY_EFFECTS.derived, "diplomacy-color"];
-          if (result.reconciliation.removedWarzones) this.effects.derived.push("zone-texture");
-        } else if (actionId === DIPLOMACY_RULE_ACTION.MAKE_PEACE) result = applyMakePeace(map, frozenPlan, options);
+        if (declaring) result = applyDeclareWar(map, frozenPlan, options);
+        else if (actionId === DIPLOMACY_RULE_ACTION.MAKE_PEACE) result = applyMakePeace(map, frozenPlan, options);
         else result = applyOverlordChange(map, frozenPlan, options);
+        removeDeletedWarzoneLocks(map, snapshot, result.reconciliation);
+        setRelationEffects(this.effects, result.reconciliation);
         options.refreshSummary?.(map);
         this.effects.affected = systemAffected("diplomacy-rule", frozenPlan.affected);
       } catch (error) {
@@ -218,10 +236,10 @@ function applyDeclareWar(map, plan, options) {
     reason: plan.reason || "正式宣战"
   });
   injectRuleFault(options, "after-relation");
-  syncDiplomacy(map);
   ensureMilitaryCampaignContext(map, plan.attackerStateId, plan.defenderStateId);
   injectRuleFault(options, "after-war-context");
   const reconciliation = reconcileWarDerivedData(map);
+  syncDiplomacy(map);
   injectRuleFault(options, "after-reconcile");
   validateDiplomacyRuleResult(map, plan);
   return diplomacyRuleResult(plan, reconciliation);
@@ -230,13 +248,14 @@ function applyDeclareWar(map, plan, options) {
 function applyMakePeace(map, plan, options) {
   setDiplomacyRelation(map.pack, plan.leftStateId, plan.rightStateId, plan.relation, {
     record: true,
+    deferWarReconciliation: true,
     reason: peaceReason(plan.terms)
   });
   injectRuleFault(options, "after-relation");
-  syncDiplomacy(map);
   recordPeaceTerms(map, plan);
   injectRuleFault(options, "after-terms");
   const reconciliation = reconcileWarDerivedData(map);
+  syncDiplomacy(map);
   injectRuleFault(options, "after-reconcile");
   validateDiplomacyRuleResult(map, plan);
   return diplomacyRuleResult(plan, reconciliation);
@@ -246,6 +265,7 @@ function applyOverlordChange(map, plan, options) {
   if (plan.previousOverlordStateId) {
     setDiplomacyRelation(map.pack, plan.previousOverlordStateId, plan.vassalStateId, plan.releaseRelation, {
       record: true,
+      deferWarReconciliation: true,
       reason: plan.operation === "transfer" ? "宗藩转移，解除旧宗主" : "解除宗藩"
     });
   }
@@ -253,12 +273,13 @@ function applyOverlordChange(map, plan, options) {
   if (plan.overlordStateId) {
     setDiplomacyRelation(map.pack, plan.overlordStateId, plan.vassalStateId, "Vassal", {
       record: true,
+      deferWarReconciliation: true,
       reason: plan.operation === "transfer" ? "宗藩转移" : "建立宗藩"
     });
   }
   injectRuleFault(options, "after-vassalize");
-  syncDiplomacy(map);
   const reconciliation = reconcileWarDerivedData(map);
+  syncDiplomacy(map);
   injectRuleFault(options, "after-reconcile");
   validateDiplomacyRuleResult(map, plan);
   return diplomacyRuleResult(plan, reconciliation);
@@ -339,6 +360,7 @@ function recordPeaceTerms(map, plan) {
     })
   ]);
   map.pack.diplomacy.chronicle = chronicle;
+  map.pack.diplomacy.metadata.chronicle = chronicle.length;
 }
 
 function validateDiplomacyRuleResult(map, plan) {
@@ -433,6 +455,7 @@ function restoreDiplomacyRule(map, snapshot) {
   restoreDiplomacyRoots(map, snapshot);
   restoreMilitaryRoots(map, snapshot);
   restoreZoneRoots(map, snapshot);
+  if (snapshot.locks) map.regenerationLocks = clonePlain(snapshot.locks);
   if (!snapshot.packStatesPresent && map?.pack) delete map.pack.states;
   if (snapshot.summaryPresent) map.summary = cloneOptional(snapshot.summary);
   else delete map.summary;
@@ -623,7 +646,7 @@ function stableHash(value) {
   return (hash >>> 0).toString(36);
 }
 
-export function createSetDiplomacyRelationCommand(subjectId, objectId, relation, {label = "外交关系", reason = "手动关系编辑"} = {}) {
+export function createSetDiplomacyRelationCommand(subjectId, objectId, relation, {label = "外交关系", reason = "手动关系编辑", refreshSummary} = {}) {
   const normalizedSubjectId = Number(subjectId);
   const normalizedObjectId = Number(objectId);
   const normalizedRelation = normalizeDiplomacyRelation(relation);
@@ -634,6 +657,7 @@ export function createSetDiplomacyRelationCommand(subjectId, objectId, relation,
   return {
     label: `${label} #${normalizedSubjectId}-#${normalizedObjectId}`,
     domain: "diplomacy",
+    getReplicaFields: diplomacyReplicaFields,
     effects: {
       ...DIPLOMACY_EFFECTS,
       affected: [
@@ -643,11 +667,20 @@ export function createSetDiplomacyRelationCommand(subjectId, objectId, relation,
     },
     apply(context) {
       if (!normalizedRelation) throw new Error("不支持的外交关系");
-      snapshot ??= snapshotDiplomacy(context.map);
-      const changed = setDiplomacyRelation(context.map?.pack, normalizedSubjectId, normalizedObjectId, normalizedRelation, {record: true, reason: historyReason});
-      if (!changed) throw new Error("无法设置外交关系");
-      syncDiplomacy(context.map);
-      lastResult = reconcileWarDerivedData(context.map);
+      snapshot ??= snapshotDiplomacyRule(context.map);
+      try {
+        const changed = setDiplomacyRelation(context.map?.pack, normalizedSubjectId, normalizedObjectId, normalizedRelation, {record: true, reason: historyReason, deferWarReconciliation: true});
+        if (!changed) throw new Error("无法设置外交关系");
+        lastResult = reconcileWarDerivedData(context.map);
+        syncDiplomacy(context.map);
+        removeDeletedWarzoneLocks(context.map, snapshot, lastResult);
+        setRelationEffects(this.effects, lastResult);
+        refreshSummary?.(context.map);
+      } catch (error) {
+        restoreDiplomacyRule(context.map, snapshot);
+        lastResult = null;
+        throw error;
+      }
       this.effects.affected = [
         ...systemAffected("diplomacy-relation"),
         ...objectAffected("state", normalizedSubjectId),
@@ -657,7 +690,7 @@ export function createSetDiplomacyRelationCommand(subjectId, objectId, relation,
     },
     revert(context) {
       if (!snapshot) throw new Error("缺少可撤销的外交快照");
-      restoreDiplomacy(context.map, snapshot);
+      restoreDiplomacyRule(context.map, snapshot);
     },
     isNoop(context) {
       const state = context.map?.pack?.states?.[normalizedSubjectId] || context.map?.politics?.states?.[normalizedSubjectId];
@@ -708,9 +741,10 @@ export function createRegenerateDiplomacyCommand({
           lockedStates
         });
         injectFault(faultAt, "after-build");
+        const reconciliation = reconcileWarDerivedData(context.map, {protectedPairs: locked.ids});
         syncDiplomacy(context.map);
         injectFault(faultAt, "after-sync");
-        reconcileWarDerivedData(context.map, {protectedPairs: locked.ids});
+        setRelationEffects(this.effects, reconciliation);
         injectFault(faultAt, "after-war-derived");
         const currentLocked = prepareLockedDiplomacyRelations(context.map.pack, {lockedDiplomacyRelations: lockedSnapshots});
         assertLockedDiplomacyRelations(context.map.pack, currentLocked);

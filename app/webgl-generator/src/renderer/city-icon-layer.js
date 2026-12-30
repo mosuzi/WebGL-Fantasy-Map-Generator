@@ -103,6 +103,43 @@ export function cityIconCssSize(scale, tier, baseSize = CITY_ICON_BASE_CSS_SIZE,
   return {width: baseSize.width * factor, height: baseSize.height * factor, factor};
 }
 
+// 近景需要同时显示紧邻的城镇。按真实投影间距限制尺寸，平移和视口裁剪不改变结果。
+// 上下两侧分别占锚点上方 82% 和下方 18%，两城不必是相同等级。
+export function cityIconSpacingLimits(icons, scale, sx, sy) {
+  const limits = new Map();
+  const entries = [];
+  let widest = 0;
+  for (const icon of icons) {
+    if (cityIconScaleVisibility(scale, icon.minScale) <= 0) continue;
+    const size = cityIconCssSize(scale, icon.scale, CITY_ICON_BASE_CSS_SIZE, icon.maxSizeFactor, icon.roles);
+    const tier = cityIconTierScale(icon.scale) * cityIconRoleScale(icon.roles);
+    entries.push({icon, x: icon.x * sx, y: icon.y * sy, size, tier});
+    widest = Math.max(widest, size.width);
+  }
+  entries.sort((a, b) => a.x - b.x);
+  const limit = ({icon, size, tier}, ratio) => {
+    const min = CITY_ICON_MIN_OUTLINE_CSS_PX / CITY_ICON_BASE_CSS_SIZE.height;
+    const factor = Math.max(min, size.factor * ratio);
+    const cap = factor * CITY_ICON_TIER_SCALES.city / tier;
+    if (factor < size.factor && cap < (limits.get(icon) ?? icon.maxSizeFactor)) limits.set(icon, cap);
+  };
+  for (let i = 0; i < entries.length; i++) {
+    const a = entries[i];
+    for (let j = i + 1; j < entries.length; j++) {
+      const b = entries[j], dx = b.x - a.x;
+      if (dx > widest + 1) break;
+      const dy = Math.abs(b.y - a.y);
+      const width = (a.size.width + b.size.width) / 2;
+      const height = a.y < b.y ? a.size.height * 0.18 + b.size.height * 0.82 : b.size.height * 0.18 + a.size.height * 0.82;
+      const ratio = Math.max((dx - 0.75) / width, (dy - 0.75) / height);
+      if (ratio >= 1) continue;
+      limit(a, ratio);
+      limit(b, ratio);
+    }
+  }
+  return limits;
+}
+
 export function cityIconScaleVisibility(scale, minScale, fadeWidth = CITY_ICON_SCALE_FADE_WIDTH) {
   return smoothstep(Number(minScale) - fadeWidth, Number(minScale) + fadeWidth, Number(scale));
 }
@@ -188,7 +225,7 @@ export class CityIconWebglLayer {
     this.stats.uploadedBytes += changed.length * INSTANCE_STRIDE_BYTES;
   }
 
-  updateInstanceStates(changes = [], {nowMs = 0} = {}) {
+  updateInstanceStates(changes = [], {nowMs = 0, instant = false} = {}) {
     const normalizedChanges = changes instanceof Map
       ? [...changes].map(([id, state]) => ({id, ...state}))
       : Array.isArray(changes) ? changes : Object.entries(changes).map(([id, state]) => ({id, ...state}));
@@ -209,11 +246,15 @@ export class CityIconWebglLayer {
       if (Object.hasOwn(change, "visibilityTarget") || Object.hasOwn(change, "visible")) {
         const target = clamp01(Object.hasOwn(change, "visibilityTarget") ? change.visibilityTarget : change.visible ? 1 : 0);
         if (target !== item.visibilityTarget) {
-          item.visibilityFrom = transitionedVisibility(item, nowMs, this.transitionMs);
+          item.visibilityFrom = instant ? target : transitionedVisibility(item, nowMs, this.transitionMs);
           item.visibilityTarget = target;
           item.visibilityStartedMs = Number(nowMs) || 0;
           changed = true;
         }
+      }
+      if (Number.isFinite(change.maxSizeFactor) && change.maxSizeFactor > 0 && change.maxSizeFactor !== item.maxSizeFactor) {
+        item.maxSizeFactor = change.maxSizeFactor;
+        changed = true;
       }
       if (Object.hasOwn(change, "selected")) {
         const selected = change.selected ? 1 : 0;
@@ -248,7 +289,7 @@ export class CityIconWebglLayer {
     return changedIndices.length;
   }
 
-  draw({mapSize, camera, canvas, canvasSize = null, timeMs = 0, layerVisible = true, visualTheme = null, restoreState = true} = {}) {
+  draw({mapSize, camera, canvas, canvasSize = null, timeMs = 0, layerVisible = true, visualTheme = null, restoreState = true, settled = false} = {}) {
     if (!layerVisible || !this.instances.length) {
       this.stats.lastDrawInstances = 0;
       return 0;
@@ -274,7 +315,7 @@ export class CityIconWebglLayer {
     gl.uniform1f(this.locations.cameraScale, scale);
     gl.uniform2f(this.locations.cameraOffset, offsetX, offsetY);
     gl.uniform1f(this.locations.timeMs, Number(timeMs) || 0);
-    gl.uniform1f(this.locations.transitionMs, this.transitionMs);
+    gl.uniform1f(this.locations.transitionMs, settled ? 0 : this.transitionMs);
     gl.uniform1f(this.locations.scaleFadeWidth, this.scaleFadeWidth);
     const displayColor = isAncientTheme(visualTheme) ? ancientDisplayColor : color => color;
     gl.uniform4fv(this.locations.darkOutline, displayColor(DARK_OUTLINE));
@@ -366,7 +407,7 @@ function normalizeCityIconInstance(item, nowMs) {
     visibilityStartedMs: Number(item.visibilityStartedMs ?? nowMs) || 0,
     roleBits: additionalRoleBits(shape, Object.hasOwn(item, "roleBits") ? item.roleBits : item.roles),
     selected: item.selected ? 1 : 0,
-    maxSizeFactor: positiveNumber(item.maxSizeFactor, 1000000)
+    maxSizeFactor: positiveNumber(item.spacingLimit ?? item.maxSizeFactor, 1000000)
   };
 }
 
@@ -630,7 +671,7 @@ void main() {
   float innerCoverage = 1.0 - smoothstep(0.5 - antialiasWidth, 0.5 + antialiasWidth, distancePx);
   float scaleVisibility = smoothstep(v_minScale - u_scaleFadeWidth, v_minScale + u_scaleFadeWidth, u_cameraScale);
   float transitionProgress = smoothstep(0.0, max(1.0, u_transitionMs), u_timeMs - v_visibilityStartedMs);
-  float targetVisibility = mix(v_visibilityFrom, v_visibilityTarget, transitionProgress);
+  float targetVisibility = u_transitionMs > 0.0 ? mix(v_visibilityFrom, v_visibilityTarget, transitionProgress) : v_visibilityTarget;
   float alpha = outerCoverage * scaleVisibility * targetVisibility;
   if (alpha <= 0.001) discard;
   vec4 outerColor = v_selected > 0.5 ? u_selectedOuter : u_darkOutline;

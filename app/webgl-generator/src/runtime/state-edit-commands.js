@@ -1,10 +1,12 @@
 import {packCellsByGrid} from "./grid-pack-index.js";
 import {chooseRenameCandidate, collectRenameChanges, createRenameGenerator, prepareRenameChanges} from "./namebase-redraw.js";
-import {GOVERNMENT_BY_KEY, applyStateGovernment, chooseStateGovernment, governmentAllowsSuffix, setStateGovernment} from "../generator/governments.js";
+import {GOVERNMENT_BY_KEY, applyStateGovernment, chooseStateGovernment, governmentAllowsSuffix, setStateGovernment, summarizeStateGovernments} from "../generator/governments.js";
 import {chooseNewStateColor} from "../generator/politics.js";
 import {createChineseNameGenerator, getStateFullName} from "../generator/names.js";
 import {provinceFormForState, provinceFormsForState} from "../generator/province-naming.js";
-import {createRandom} from "../generator/random.js";
+import {createRandom, stableHash} from "../generator/random.js";
+import {routeAdministrativePriority} from "../generator/settlements.js";
+import {listCommandMapReplicaPaths} from "./map-replica-command-patch.js";
 import {createCityScaleContext, defaultCityVisual, deriveCityScale, refreshCityScaleVisuals} from "./city-visuals.js";
 import {namebaseRenameAffected, newObjectAffected, objectAffected, systemAffected} from "./edit-command-effects.js";
 import {findLandlessStates, retireLandlessStates} from "./landless-states.js";
@@ -74,7 +76,7 @@ const STATE_GOVERNMENT_EFFECTS = Object.freeze({
   selection: "refresh",
   runtimeStats: true,
   pickPanel: true,
-  derived: Object.freeze(["state-government", "object-name", "labels", "object-panels", "defer:economy", "defer:diplomacy", "defer:military"])
+  derived: Object.freeze(["state-government", "cell-colors", "object-name", "labels", "object-panels", "defer:economy", "defer:diplomacy", "defer:military"])
 });
 
 const STATE_NAME_BATCH_EFFECTS = Object.freeze({
@@ -94,6 +96,9 @@ const STATE_PROVINCE_SUFFIX_EFFECTS = Object.freeze({
 });
 
 const STATE_COLLECTION_EFFECTS = Object.freeze({
+  // 道路只改个别行，但国家、城镇和格网归属仍会整表替换。
+  captureReplicaInPackets: true,
+  pointsOnlyPicking: true,
   render: "draw",
   cellAttributePatch: true,
   deferLabels: "after-paint",
@@ -360,68 +365,74 @@ export function createSetStateColorCommand(stateId, color, {beforeColor = null, 
 }
 
 export function createSetStateGovernmentCommand(stateId, governmentKey, {formName = "", label = "国家政体"} = {}) {
-  const normalizedStateId = normalizeStateId(stateId);
-  const normalizedGovernmentKey = String(governmentKey || "").trim();
-  const normalizedFormName = String(formName || "").trim();
-  let previous = null;
-  return {
-    label: `${label} #${normalizedStateId}`,
-    domain: "state",
-    effects: {
-      ...STATE_GOVERNMENT_EFFECTS,
-      affected: objectAffected("state", normalizedStateId)
-    },
-    apply(context) {
-      previous ??= snapshotStateGovernment(context.map, normalizedStateId);
-      setStateGovernment(context.map, normalizedStateId, normalizedGovernmentKey, {formName: normalizedFormName});
-      markDerivedStale(context.map, ["economy", "diplomacy", "military"]);
-    },
-    revert(context) {
-      if (!previous) throw new Error("缺少可撤销的政体快照");
-      restoreStateGovernment(context.map, previous);
-      markDerivedStale(context.map, ["economy", "diplomacy", "military"]);
-    },
-    isNoop(context) {
-      const state = context.map?.politics?.states?.[normalizedStateId];
-      if (normalizedStateId <= 0 || !state || !hasGovernmentKey(normalizedGovernmentKey)) return true;
-      if (normalizedFormName && !governmentAllowsSuffix(normalizedGovernmentKey, normalizedFormName)) return true;
-      return state.governmentKey === normalizedGovernmentKey && (!normalizedFormName || state.formName === normalizedFormName);
-    }
-  };
+  const id = normalizeStateId(stateId);
+  return createGovernmentEdit([id], governmentKey, String(formName || "").trim(), `${label} #${id}`, objectAffected("state", id));
 }
 
 export function createSetStatesGovernmentBatchCommand(stateIds, governmentKey, {label = "批量调整政体"} = {}) {
-  const normalizedStateIds = uniqueStateIds(stateIds);
-  const normalizedGovernmentKey = String(governmentKey || "").trim();
+  const ids = uniqueStateIds(stateIds);
+  return createGovernmentEdit(ids, governmentKey, "", `${label} ${ids.length}国`,
+    systemAffected("state-government-batch", ids.map(id => ({kind: "state", id}))));
+}
+
+function createGovernmentEdit(ids, governmentKey, formName, label, affected) {
+  const key = String(governmentKey || "").trim();
+  const systems = ["economy", "diplomacy", "military"];
+  const metadataKeys = ["stateNames", "stateGovernments"];
   let previous = null;
+  const needsChange = (map, id) => {
+    const state = map?.politics?.states?.[id] || map?.pack?.states?.[id];
+    return id > 0 && state && !state.removed && (state.governmentKey !== key || (formName && state.formName !== formName));
+  };
   return {
-    label: `${label} ${normalizedStateIds.length}国`,
+    label,
     domain: "state",
-    effects: {
-      ...STATE_GOVERNMENT_EFFECTS,
-      affected: systemAffected("state-government-batch", normalizedStateIds.map(id => ({kind: "state", id})))
+    effects: {...STATE_GOVERNMENT_EFFECTS, affected},
+    isNoop({map}) {
+      return !hasGovernmentKey(key) || (formName && !governmentAllowsSuffix(key, formName)) || !ids.some(id => needsChange(map, id));
     },
-    apply(context) {
-      previous ??= snapshotBatchStateGovernments(context.map, normalizedStateIds, normalizedGovernmentKey);
-      let changed = 0;
-      for (const item of previous) {
-        if (!setStateGovernment(context.map, item.stateId, normalizedGovernmentKey)) continue;
-        changed++;
+    apply({map}) {
+      previous ??= {
+        states: ids.filter(id => needsChange(map, id)).map(id => snapshotStateGovernment(map, id)),
+        politics: snapshotBrushFields(map.politics?.metadata, metadataKeys),
+        pack: snapshotBrushFields(map.pack?.politicsMetadata, metadataKeys),
+        derived: snapshotBrushFields(map.metadata, ["derivedStale"]),
+        flags: systems.map(kind => snapshotBrushFields(map[kind]?.metadata, ["stale"])),
+        updatedAt: new Date().toISOString()
+      };
+      for (const item of previous.states) setStateGovernment(map, item.stateId, key, {formName});
+      const states = (map.politics?.states || map.pack.states).filter(state => state && !state.removed && (state.i ?? state.id) > 0);
+      const counts = summarizeStateGovernments(states);
+      for (const metadata of [map.politics?.metadata, map.pack?.politicsMetadata]) {
+        if (!metadata) continue;
+        metadata.stateNames = states.map(state => state.fullName || state.name);
+        metadata.stateGovernments = {...counts};
       }
-      if (!changed) throw new Error("没有可调整政体的国家");
-      markDerivedStale(context.map, ["economy", "diplomacy", "military"]);
+      if (map.metadata) map.metadata.derivedStale = {
+        systems: [...new Set([...(map.metadata.derivedStale?.systems || []), ...systems])],
+        reason: "state-brush-political-derivatives",
+        updatedAt: previous.updatedAt
+      };
+      for (const kind of systems) if (map[kind]?.metadata) map[kind].metadata.stale = true;
     },
-    revert(context) {
-      if (!previous) throw new Error("缺少可撤销的批量政体快照");
-      for (const item of previous) restoreStateGovernment(context.map, item);
-      markDerivedStale(context.map, ["economy", "diplomacy", "military"]);
+    revert({map}) {
+      if (!previous) throw new Error("缺少可撤销的政体快照");
+      for (const item of previous.states) restoreStateGovernment(map, item);
+      restoreBrushFields(map.politics?.metadata, previous.politics);
+      restoreBrushFields(map.pack?.politicsMetadata, previous.pack);
+      restoreBrushFields(map.metadata, previous.derived);
+      systems.forEach((kind, i) => restoreBrushFields(map[kind]?.metadata, previous.flags[i]));
     },
-    isNoop(context) {
-      if (!normalizedStateIds.length || !hasGovernmentKey(normalizedGovernmentKey)) return true;
-      return normalizedStateIds.every(stateId => {
-        const state = context.map?.politics?.states?.[stateId] || context.map?.pack?.states?.[stateId];
-        return !state || state.removed || state.governmentKey === normalizedGovernmentKey;
-      });
+    getReplicaRows(map) {
+      const changed = previous.states.map(item => item.stateId);
+      return {"politics.states": changed.filter(id => map.politics?.states?.[id]), "pack.states": changed.filter(id => map.pack?.states?.[id])};
+    },
+    getReplicaFields(map) {
+      const fields = systems.filter(kind => map[kind]?.metadata).map(kind => kind + ".metadata.stale");
+      if (map.metadata) fields.push("metadata.derivedStale");
+      if (map.politics?.metadata) fields.push("politics.metadata");
+      if (map.pack?.politicsMetadata) fields.push("pack.politicsMetadata");
+      return fields;
     }
   };
 }
@@ -516,7 +527,7 @@ export function createAddStateAtCellCommand(gridCell, {label = "新增国家", f
       if (!inspection.valid) throw new Error(inspection.summary);
       snapshot ??= measureStateAddStage(profile, "snapshotMs", () => captureStateCollectionSnapshot(context.map));
       try {
-        result = measureStateAddStage(profile, "createMs", () => addStateAtGridCell(context.map, targetGridCell, inspection, profile));
+        result = measureStateAddStage(profile, "createMs", () => addStateAtGridCell(context.map, targetGridCell, inspection, profile, snapshot));
         faultInjector?.({stage: "after-create", result, map: context.map});
       } catch (error) {
         restoreStateCollectionSnapshot(context.map, snapshot);
@@ -525,9 +536,14 @@ export function createAddStateAtCellCommand(gridCell, {label = "新增国家", f
         lastApplyPerformance = {...profile, totalMs: roundBrushMs(performance.now() - startedAt)};
       }
       this.effects.changedGridCells = result.changedGridCells;
+      this.effects.brushCityIds = snapshot.cityIds;
+      this.effects.brushStateIds = snapshot.stateIds;
       this.effects.politicalPaletteEntries = {stateId: result.stateId, provinceId: result.provinceId, gridCell: targetGridCell};
       this.effects.affected = [...objectAffected("state", result.stateId), ...result.previousStateIds.map(id => ({kind: "state", id}))];
     },
+    getReplicaPaths: stateCollectionReplicaPaths,
+    getReplicaFields: stateCollectionReplicaFields,
+    getReplicaRows: () => snapshot.routeRows,
     revert(context) {
       if (!snapshot) throw new Error("缺少可撤销的国家新增快照");
       restoreStateCollectionSnapshot(context.map, snapshot);
@@ -581,13 +597,17 @@ export function createDeleteStateCommand(stateId, {label = "删除国家"} = {})
     apply(context) {
       snapshot ??= captureStateCollectionSnapshot(context.map, {deletedStateId: normalizedStateId});
       try {
-        result = deleteState(context.map, normalizedStateId);
+        result = deleteState(context.map, normalizedStateId, snapshot);
       } catch (error) {
         restoreStateCollectionSnapshot(context.map, snapshot);
         throw error;
       }
       this.effects.changedGridCells = result.changedGridCells;
+      this.effects.brushCityIds = snapshot.cityIds;
     },
+    getReplicaPaths: stateCollectionReplicaPaths,
+    getReplicaFields: stateCollectionReplicaFields,
+    getReplicaRows: () => snapshot.routeRows,
     revert(context) {
       if (!snapshot) throw new Error("缺少可撤销的国家删除快照");
       restoreStateCollectionSnapshot(context.map, snapshot);
@@ -679,12 +699,15 @@ function writeStateNameSnapshot(map, stateId, snapshot) {
   if (packState && packState !== state) applyStateNameSnapshot(packState, snapshot);
 }
 
-function addStateAtGridCell(map, gridCell, inspection = inspectStateCreation(map, gridCell), profile = null) {
+function addStateAtGridCell(map, gridCell, inspection, profile, snapshot) {
   if (!inspection.valid) throw new Error(inspection.summary);
   const packCell = inspection.packCell;
+  // 无直接映射的中立陆地可以借邻近锚点建国，首都必须使用该锚点自己的格子。
+  const seedGridCell = Number(map.pack.cells.g[packCell]);
   const previousStateId = normalizeStateId(map?.pack?.cells?.state?.[packCell] ?? map?.grid?.cells?.state?.[gridCell]);
   const previousCapital = map?.politics?.states?.[previousStateId]?.capital;
   const seedBurgId = normalizePoliticalId(map?.pack?.cells?.burg?.[packCell]);
+  const oldSeatProvince = seedBurgId && normalizeProvinceId(map.pack.burgs[seedBurgId]?.province);
   const stateId = nextPoliticalId(map?.politics?.states || map?.pack?.states || []);
   const provinceId = nextPoliticalId(map?.politics?.provinces || map?.pack?.provinces || []);
   ensurePoliticalCellCapacity(map, {stateId, provinceId});
@@ -714,7 +737,7 @@ function addStateAtGridCell(map, gridCell, inspection = inspectStateCreation(map
     stateId,
     provinceId,
     packCell,
-    gridCell,
+    gridCell: seedGridCell,
     cultureId,
     religionId,
     nameGenerator: generator
@@ -724,7 +747,7 @@ function addStateAtGridCell(map, gridCell, inspection = inspectStateCreation(map
     i: stateId,
     name: root,
     center: packCell,
-    gridCenter: gridCell,
+    gridCenter: seedGridCell,
     capital: capital.burgId,
     capitalName: capital.name,
     culture: cultureId,
@@ -756,7 +779,7 @@ function addStateAtGridCell(map, gridCell, inspection = inspectStateCreation(map
     i: provinceId,
     state: stateId,
     center: packCell,
-    gridCenter: gridCell,
+    gridCenter: seedGridCell,
     burg: capital.burgId,
     name: root,
     formName: "",
@@ -769,8 +792,7 @@ function addStateAtGridCell(map, gridCell, inspection = inspectStateCreation(map
   };
   writePoliticalItem(map, "provinces", provinceId, province);
   const affectedGridCells = new Set(initialStateCells(map, gridCell));
-  const seedGridCell = Number(map.pack?.cells?.g?.[packCell]);
-  if (Number.isInteger(seedGridCell) && isGridLandCell(map, seedGridCell)) affectedGridCells.add(seedGridCell);
+  affectedGridCells.add(seedGridCell);
   const changes = [...affectedGridCells].map(cell => ({
     gridCell: cell,
     before: normalizeStateId(map.grid.cells.state?.[cell]),
@@ -787,9 +809,9 @@ function addStateAtGridCell(map, gridCell, inspection = inspectStateCreation(map
   const changedCityIds = new Set([capital.cityId]);
   const statesNeedingCapital = new Set();
   if (previousStateId && previousCapital === seedBurgId) statesNeedingCapital.add(previousStateId);
-  const affectedProvinces = new Set();
+  const affectedProvinces = new Set(oldSeatProvince ? [oldSeatProvince] : []);
   for (const city of map?.settlements?.cities || []) {
-    if (!city || !movedGridCells.has(city.cell)) continue;
+    if (!city || city.removed || !movedGridCells.has(city.cell)) continue;
     changedCityIds.add(city.id);
     const burg = findBurgForCity(map, city);
     const formerStateId = normalizeStateId(city.state);
@@ -832,10 +854,9 @@ function addStateAtGridCell(map, gridCell, inspection = inspectStateCreation(map
     state: stateId, baseName: root, formName: provinceFormForState(state, map?.society?.cultures || map?.pack?.cultures)
   });
   Object.assign(province, {name: finalProvinceName.name, formName: finalProvinceName.formName, fullName: finalProvinceName.fullName});
-  refreshSettlementMetadata(map);
-  refreshPoliticsMetadata(map);
+  snapshot.stateIds = [...new Set([stateId, previousStateId, ...changes.map(change => change.before), ...statesNeedingCapital])];
+  syncStateCollection(map, snapshot, changedCityIds);
   syncPackPoliticalRecords(map);
-  markDerivedStale(map, ["military", "zones", "state-markers", "economy", "diplomacy"]);
   assertCreatedStateCoherent(map, {stateId, provinceId, capital, changes, statesNeedingCapital});
   return {stateId, provinceId, cityId: capital.cityId, burgId: capital.burgId, cells: changes.length,
     changedGridCells: changes.map(change => change.gridCell), previousStateIds: [...statesNeedingCapital]};
@@ -846,7 +867,9 @@ function assertCreatedStateCoherent(map, {stateId, provinceId, capital, changes,
   const province = map?.politics?.provinces?.[provinceId];
   const capitalCity = map?.settlements?.cities?.[capital.cityId];
   if (!state || !province || state.capital !== capital.burgId || province.state !== stateId
-    || !capitalCity || capitalCity.state !== stateId || capitalCity.province !== provinceId) {
+    || !capitalCity || capitalCity.state !== stateId || capitalCity.province !== provinceId
+    || map.pack.cells.g[capitalCity.packCell] !== capitalCity.cell
+    || !capitalCity.provincial || !map.pack.burgs[capital.burgId]?.provincial) {
     throw new Error("新国家或首都资料未能补齐");
   }
   for (const change of changes) {
@@ -868,7 +891,7 @@ function assertCreatedStateCoherent(map, {stateId, provinceId, capital, changes,
   }
 }
 
-function deleteState(map, stateId) {
+function deleteState(map, stateId, snapshot) {
   const state = map?.politics?.states?.[stateId];
   if (!state || state.removed) throw new Error(`找不到国家 #${stateId}`);
   const grid = map.grid.cells, pack = map.pack.cells;
@@ -895,8 +918,10 @@ function deleteState(map, stateId) {
     if (province && normalizeStateId(province.state) === stateId) province.removed = true;
   }
   const cityScaleContext = createCityScaleContext(map?.settlements?.cities, map?.pack?.burgs);
+  const changedCityIds = new Set();
   for (const city of map?.settlements?.cities || []) {
-    if (!city || normalizeStateId(city.state) !== stateId) continue;
+    if (!city || city.removed || normalizeStateId(city.state) !== stateId) continue;
+    changedCityIds.add(city.id);
     const burg = findBurgForCity(map, city);
     city.state = 0;
     city.province = 0;
@@ -914,10 +939,8 @@ function deleteState(map, stateId) {
   removePoliticalItem(map, "states", stateId);
   refreshProvinceSummaries(map);
   refreshStateSummaries(map);
-  refreshSettlementMetadata(map);
-  refreshPoliticsMetadata(map);
+  syncStateCollection(map, snapshot, changedCityIds);
   syncPackPoliticalRecords(map);
-  markDerivedStale(map, ["military", "zones", "state-markers", "economy", "diplomacy"]);
   return {stateId, cells, changedGridCells: [...changedGridCells]};
 }
 
@@ -1110,7 +1133,8 @@ function captureSettlementSnapshot(map, changes) {
     cityLength: map?.settlements?.cities?.length || 0,
     burgLength: map?.pack?.burgs?.length || 0,
     packBurgArray: map?.pack?.cells?.burg || null,
-    settlementMetadata: clonePlain(map?.settlements?.metadata),
+    settlementMetadata: snapshotBrushFields(map.settlements?.metadata,
+      ["cities", "capitals", "provincialCapitals", "ports", "maxPopulation", "packBurgs"]),
     createdCapitalCells: [],
     states: [...affectedStates].map(stateId => snapshotState(map, stateId)).filter(Boolean)
   };
@@ -1308,7 +1332,7 @@ function restoreSettlementSnapshot(map, snapshot) {
   if (map?.pack?.cells && snapshot.packBurgArray && map.pack.cells.burg !== snapshot.packBurgArray) map.pack.cells.burg = snapshot.packBurgArray;
   if (map?.settlements?.cities) map.settlements.cities.length = snapshot.cityLength;
   if (map?.pack?.burgs) map.pack.burgs.length = snapshot.burgLength;
-  if (map?.settlements?.metadata && snapshot.settlementMetadata) Object.assign(map.settlements.metadata, snapshot.settlementMetadata);
+  restoreBrushFields(map.settlements?.metadata, snapshot.settlementMetadata);
   for (const item of snapshot.capitalCitySnapshots || []) {
     const city = map?.settlements?.cities?.[item.cityId];
     const burg = map?.pack?.burgs?.[item.burgId];
@@ -1433,7 +1457,7 @@ function repairProvincesAfterStateCreation(map, provinceIds) {
     const current = findCityByBurgId(map, province.burg);
     if (current && normalizeProvinceId(current.province) === provinceId) continue;
     const candidate = (map?.settlements?.cities || [])
-      .filter(city => city && normalizeProvinceId(city.province) === provinceId)
+      .filter(city => city && !city.removed && normalizeProvinceId(city.province) === provinceId)
       .sort((a, b) => Number(b.provincial) - Number(a.provincial) || (b.population || 0) - (a.population || 0) || a.id - b.id)[0];
     province.burg = candidate?.burgId || 0;
     if (candidate) {
@@ -1917,11 +1941,11 @@ function restoreProvinces(map, snapshots = []) {
   }
 }
 
-function markDerivedStale(map, systems) {
+function markDerivedStale(map, systems, updatedAt = new Date().toISOString()) {
   const stale = {
     systems: [...new Set([...(map?.metadata?.derivedStale?.systems || []), ...systems])],
     reason: "state-brush-political-derivatives",
-    updatedAt: new Date().toISOString()
+    updatedAt
   };
   if (map?.metadata) map.metadata.derivedStale = stale;
   if (map?.military?.metadata) map.military.metadata.stale = stale.systems.includes("military");
@@ -2078,16 +2102,6 @@ function applyProvinceNameFields(province, fields) {
   }
 }
 
-function snapshotBatchStateGovernments(map, stateIds, governmentKey) {
-  return stateIds
-    .map(stateId => {
-      const state = map?.politics?.states?.[stateId] || map?.pack?.states?.[stateId];
-      if (!state || state.removed || state.governmentKey === governmentKey) return null;
-      return snapshotStateGovernment(map, stateId);
-    })
-    .filter(Boolean);
-}
-
 function hasGovernmentKey(governmentKey) {
   return Boolean(governmentKey && GOVERNMENT_BY_KEY[governmentKey]);
 }
@@ -2095,6 +2109,7 @@ function hasGovernmentKey(governmentKey) {
 function snapshotGovernmentFields(state) {
   if (!state) return null;
   return {
+    name: state.name,
     governmentKey: state.governmentKey,
     governmentLabel: state.governmentLabel,
     governmentFamily: state.governmentFamily,
@@ -2165,6 +2180,16 @@ function restoreState(map, snapshot) {
   restoreBrushFields(map.pack?.states?.[snapshot.stateId], snapshot.packState);
 }
 
+function stateCollectionReplicaPaths() {
+  return listCommandMapReplicaPaths("state").filter(path => !path.endsWith(".stale") && path !== "metadata.derivedStale");
+}
+
+function stateCollectionReplicaFields() {
+  // 首次编辑和撤销时，失效标记可能从无到有或从有到无。
+  const optional = listCommandMapReplicaPaths("state").filter(path => path.endsWith(".stale") || path === "metadata.derivedStale");
+  return [...optional, "pack.politicsMetadata", "summary", "metadata.checksum"];
+}
+
 function captureStateCollectionSnapshot(map, {deletedStateId = null} = {}) {
   const partialSettlement = deletedStateId !== null;
   return {
@@ -2184,6 +2209,13 @@ function captureStateCollectionSnapshot(map, {deletedStateId = null} = {}) {
     changedCities: partialSettlement ? (map?.settlements?.cities || []).flatMap((city, index) => city && normalizeStateId(city.state) === deletedStateId ? [[index, clonePlain(city)]] : []) : null,
     settlementsMetadata: clonePlain(map?.settlements?.metadata || null),
     politicsMetadata: clonePlain(map?.politics?.metadata || null),
+    packMetadata: clonePlain(map.pack?.politicsMetadata),
+    sharedMetadata: map.pack?.politicsMetadata === map.politics?.metadata,
+    summary: structuredClone(snapshotBrushFields(map.summary, ["politics", "settlements", "checksum"])),
+    checksum: map.metadata?.checksum,
+    routes: [],
+    routeRows: {},
+    updatedAt: new Date().toISOString(),
     stale: snapshotDerivedStale(map)
   };
 }
@@ -2198,6 +2230,7 @@ function restoreStateCollectionSnapshot(map, snapshot) {
   if (map.pack) {
     map.pack.states = snapshot.packStates ? clonePlain(snapshot.packStates) : map.politics?.states;
     map.pack.provinces = snapshot.packProvinces ? clonePlain(snapshot.packProvinces) : map.politics?.provinces;
+    if (snapshot.packMetadata) map.pack.politicsMetadata = snapshot.sharedMetadata ? map.politics.metadata : clonePlain(snapshot.packMetadata);
     if (snapshot.burgs) map.pack.burgs = cloneSettlementObjects(snapshot.burgs);
     else for (const [index, burg] of snapshot.changedBurgs || []) map.pack.burgs[index] = clonePlain(burg);
   }
@@ -2212,6 +2245,9 @@ function restoreStateCollectionSnapshot(map, snapshot) {
     else for (const [index, city] of snapshot.changedCities || []) map.settlements.cities[index] = clonePlain(city);
     map.settlements.metadata = clonePlain(snapshot.settlementsMetadata);
   }
+  for (const {section, index, fields} of snapshot.routes) restoreBrushFields(map[section].routes[index], fields);
+  restoreBrushFields(map.summary, structuredClone(snapshot.summary));
+  if (snapshot.checksum !== undefined) map.metadata.checksum = snapshot.checksum;
   delete map.__stateEditorPackCellsByGrid;
   restoreDerivedStale(map, snapshot.stale);
 }
@@ -2233,7 +2269,7 @@ function normalizeGridCell(value) {
 function choosePackCellForGridCell(map, gridCell, {readOnly = false} = {}) {
   const directPackCell = map?.grid?.cells?.pack?.[gridCell];
   const candidates = [
-    ...(Number.isInteger(directPackCell) ? [directPackCell] : []),
+    ...(Number.isInteger(directPackCell) && map.pack?.cells?.g?.[directPackCell] === gridCell ? [directPackCell] : []),
     ...(readOnly ? findPackCellsForGrid(map, gridCell) : getPackCellsForGrid(map, gridCell))
   ].filter((cell, index, list) => list.indexOf(cell) === index && isPackLandCell(map, cell));
   if (candidates.length) {
@@ -2266,14 +2302,15 @@ function findNearestPackLandCellForGridCell(map, gridCell) {
 
   for (const packCell of map?.pack?.cells?.i || []) {
     if (!isPackLandCell(map, packCell)) continue;
+    const grid = map.pack.cells.g?.[packCell];
+    if (!Number.isInteger(grid) || !isGridLandCell(map, grid)
+      || normalizeStateId(map.grid.cells.state?.[grid]) !== sourceState
+      || normalizeStateId(map.pack.cells.state?.[packCell]) !== sourceState) continue;
     const packPoint = map.pack.cells.p?.[packCell];
     if (!packPoint) continue;
-    const packState = normalizeStateId(map.pack.cells.state?.[packCell]);
-    const ownerPenalty = packState === sourceState ? 0 : 1e8;
-    const featurePenalty = map.pack.cells.f?.[packCell] === sourceFeature ? 0 : 1e7;
-    const occupiedPenalty = packState !== sourceState && normalizePoliticalId(map.pack.cells.burg?.[packCell]) ? 1e6 : 0;
+    const featurePenalty = map.grid.cells.f?.[grid] === sourceFeature ? 0 : 1e7;
     const distance = (point[0] - packPoint[0]) ** 2 + (point[1] - packPoint[1]) ** 2;
-    const score = ownerPenalty + featurePenalty + occupiedPenalty + distance;
+    const score = featurePenalty + distance;
     if (score >= bestScore) continue;
     bestCell = packCell;
     bestScore = score;
@@ -2289,7 +2326,7 @@ function getGridPoint(map, gridCell) {
 function isPackLandCell(map, packCell) {
   if (!Number.isInteger(packCell) || packCell < 0) return false;
   const featureId = map?.pack?.cells?.f?.[packCell];
-  const feature = map?.features?.features?.[featureId];
+  const feature = map?.pack?.features?.[featureId];
   return feature ? Boolean(feature.land) : map?.pack?.cells?.h?.[packCell] >= 20;
 }
 
@@ -2446,26 +2483,88 @@ function writeCityOwnerForNewState(map, cityId, stateId, provinceId) {
   }
 }
 
+function syncStateCollection(map, snapshot, changedCityIds) {
+  const {settlements} = map;
+  const changedRoles = new Set();
+  const previous = snapshot.cities || new Map(snapshot.changedCities);
+  for (const id of changedCityIds) {
+    const city = settlements.cities[id];
+    if (!city || city.removed) continue;
+    const before = snapshot.cities ? previous[id] : previous.get(id);
+    const burg = findBurgForCity(map, city);
+    if (burg && Boolean(burg.provincial) !== Boolean(city.provincial)) {
+      burg.provincial = typeof burg.provincial === "number" ? Number(city.provincial) : Boolean(city.provincial);
+    }
+    if (Boolean(before?.capital) !== Boolean(city.capital) || Boolean(before?.provincial) !== Boolean(city.provincial)) changedRoles.add(id);
+  }
+  // 两表可能共享道路对象，也可能行序不同。只保存关联端点的角色，采集完成后再写。
+  snapshot.routes = [];
+  snapshot.routeRows = {};
+  for (const section of ["settlements", "pack"]) {
+    for (const [index, route] of (map[section].routes || []).entries()) {
+      if (!route || route.removed || (!changedRoles.has(route.from) && !changedRoles.has(route.to))) continue;
+      const fields = snapshotBrushFields(route, ["fromProvincial", "toProvincial", "administrativePriority"]);
+      snapshot.routes.push({section, index, fields});
+      (snapshot.routeRows[section + ".routes"] ??= []).push(index);
+    }
+  }
+  for (const {section, index} of snapshot.routes) {
+    const route = map[section].routes[index];
+    const from = settlements.cities[route.from], to = settlements.cities[route.to];
+    if (changedRoles.has(route.from)) route.fromProvincial = Boolean(from?.provincial);
+    if (changedRoles.has(route.to)) route.toProvincial = Boolean(to?.provincial);
+    route.administrativePriority = routeAdministrativePriority(from, to, from?.provincial, to?.provincial);
+  }
+  snapshot.cityIds = [...changedCityIds];
+  refreshSettlementMetadata(map);
+  refreshPoliticsMetadata(map);
+  // 生成图的摘要可能和领域统计共享对象，须先更新失效标记再计算摘要校验值。
+  markDerivedStale(map, ["military", "zones", "state-markers", "economy", "diplomacy"], snapshot.updatedAt);
+  const summary = map.summary;
+  if (!summary) return;
+  if (summary.politics) {
+    const {states, provinces, stateGovernments} = map.politics.metadata;
+    Object.assign(summary.politics, {stateCount: states, provinceCount: provinces, stateGovernments: {...stateGovernments}});
+    if (summary.politics.states) summary.politics.states = map.grid.cells.state.slice(0, 12);
+    if (summary.politics.provinces) summary.politics.provinces = map.grid.cells.province.slice(0, 12);
+  }
+  if (summary.settlements) {
+    summary.settlements.cityCount = settlements.metadata.cities;
+    if (summary.settlements.sampleCities) summary.settlements.sampleCities = settlements.cities.filter(c => c && !c.removed).slice(0, 8)
+      .map(({id, name, cell, population, state, capital, port}) => ({id, name, cell, population, state, capital, port}));
+  }
+  if (summary.checksum !== undefined) {
+    const {checksum, ...payload} = summary;
+    summary.checksum = stableHash(JSON.stringify(payload));
+    if (map.metadata?.checksum !== undefined) map.metadata.checksum = summary.checksum;
+  }
+}
+
 function refreshSettlementMetadata(map) {
   const metadata = map?.settlements?.metadata;
   if (!metadata) return;
-  const cities = map?.settlements?.cities || [];
+  const cities = (map.settlements.cities || []).filter(city => city && !city.removed);
   metadata.cities = cities.length;
   metadata.capitals = cities.filter(city => city?.capital).length;
+  metadata.provincialCapitals = cities.filter(city => city.provincial).length;
   metadata.ports = cities.filter(city => city?.port).length;
   metadata.maxPopulation = cities.reduce((max, city) => Math.max(max, Number(city?.population || 0)), 0);
-  metadata.packBurgs = map?.pack?.burgs ? Math.max(0, map.pack.burgs.length - 1) : metadata.packBurgs;
+  if (map.pack?.burgs) metadata.packBurgs = map.pack.burgs.filter((burg, i) => i && burg && !burg.removed).length;
 }
 
 function refreshPoliticsMetadata(map) {
   const metadata = map?.politics?.metadata;
   if (!metadata) return;
-  const states = map?.politics?.states || [];
-  const provinces = map?.politics?.provinces || [];
-  metadata.states = states.filter(item => item && !item.removed && normalizeStateId(item.i ?? item.id) > 0).length;
-  metadata.provinces = provinces.filter(item => item && !item.removed && normalizeProvinceId(item.i ?? item.id) > 0).length;
-  metadata.stateNames = states.filter(item => item && !item.removed && normalizeStateId(item.i ?? item.id) > 0).map(item => item.fullName || item.name);
-  metadata.provinceNames = provinces.filter(item => item && !item.removed && normalizeProvinceId(item.i ?? item.id) > 0).map(item => item.fullName || item.name);
+  const states = map.politics.states.filter(item => item && !item.removed && normalizeStateId(item.i ?? item.id) > 0);
+  const provinces = map.politics.provinces.filter(item => item && !item.removed && normalizeProvinceId(item.i ?? item.id) > 0);
+  for (const target of new Set([metadata, map.pack?.politicsMetadata])) {
+    if (!target) continue;
+    target.states = states.length;
+    target.provinces = provinces.length;
+    target.stateNames = states.map(item => item.fullName || item.name);
+    target.provinceNames = provinces.map(item => item.fullName || item.name);
+    target.stateGovernments = summarizeStateGovernments(states);
+  }
 }
 
 function nextPoliticalId(items = []) {

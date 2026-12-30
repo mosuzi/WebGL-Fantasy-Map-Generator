@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 
 import {apiCall} from "../app/webgl-generator/src/runtime/api-result.js";
-import {currentGeometryJson, prepareMapJsonGeometry} from "../app/webgl-generator/src/runtime/map-json-geometry.js";
+import {currentGeometryJson, prepareMapJsonGeometry, stageMapJsonGeometry} from "../app/webgl-generator/src/runtime/map-json-geometry.js";
 import {
   BROWSER_MAP_STORAGE_TYPE,
   createBrowserMapStorageEnvelope,
@@ -35,7 +35,26 @@ import {createRuntimeOperationManager} from "../app/webgl-generator/src/runtime/
   await prepareMapJsonGeometry(interruptedMap, {yield: async () => {}});
   assert.equal(currentGeometryJson(cells.c), null);
   assert.equal(stringifyMapDocument({...large, map: {...large.map, grid: interruptedMap.grid}}), expected());
-  await prepareMapJsonGeometry(large.map, {yield: async () => {}});
+  const aborted = new AbortController();
+  aborted.abort();
+  await prepareMapJsonGeometry(large.map, {yield: async () => {}}, aborted.signal);
+  assert.equal(currentGeometryJson(points), null, "取消换图不应发布新缓存");
+  assert.equal(stringifyMapDocument(large), expected(), "取消后缺少缓存时仍须输出完整现值");
+  const scheduler = {yield: async () => {}};
+  await stageMapJsonGeometry(large.map, scheduler);
+  assert.equal(currentGeometryJson(points), null, "校验完成前不能发布提前到达的几何列");
+  let copies = 0;
+  points.slice = function(...args) { copies++; return Array.prototype.slice.apply(this, args); };
+  await prepareMapJsonGeometry(large.map, scheduler);
+  delete points.slice;
+  assert.equal(copies, 0, "不得在首屏安装后再次预编码同一张图");
+  assert.equal(currentGeometryJson(points), JSON.stringify(points));
+  const other = structuredClone(large.map);
+  other.grid.points[0][0] += 1;
+  await stageMapJsonGeometry(other, scheduler);
+  assert.equal(currentGeometryJson(other.grid.points), null);
+  await prepareMapJsonGeometry(other, scheduler, aborted.signal);
+  assert.equal(currentGeometryJson(other.grid.points), null, "取消换图后不能发布候选列");
   assert.equal(currentGeometryJson(points), JSON.stringify(points));
   for (const edit of [() => {cells.market[0] = 1;}, () => {points[48000][1] = 0;},
     () => {cells.c[2] = new Int32Array([1]);}, () => {points.splice(1, 1);}, () => {cells.c[0].push(3);}]) {

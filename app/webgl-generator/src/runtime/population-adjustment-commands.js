@@ -374,18 +374,25 @@ function refreshPopulationDerived(map, plan) {
 
 function mirrorPackPopulationToGrid(map, changedPackCells) {
   const length = map.grid?.cells?.h?.length || map.grid?.points?.length || 0;
-  const targetGridCells = new Set(changedPackCells.map(packCell => Number(map.pack.cells.g?.[packCell])).filter(gridCell => Number.isInteger(gridCell) && gridCell >= 0 && gridCell < length));
-  for (const gridCell of targetGridCells) {
-    let population = 0;
-    for (const packCell of map.pack?.cells?.i || []) {
-      if (Number(map.pack.cells.g?.[packCell]) !== gridCell) continue;
-      population = Math.max(population, round(Number(map.pack.cells.pop?.[packCell]) || 0, 3));
-    }
-    map.grid.cells.pop[gridCell] = population;
+  const cells = map.pack.cells;
+  const totals = new Map();
+  for (const packCell of changedPackCells) {
+    const gridCell = Number(cells.g?.[packCell]);
+    if (Number.isInteger(gridCell) && gridCell >= 0 && gridCell < length) totals.set(gridCell, 0);
   }
+  if (!totals.size) return;
+  // 多个 Pack 格可能映射到同一 Grid 格，未改动的同组成员也参与最大值计算。
+  for (const packCell of cells.i || []) {
+    const gridCell = Number(cells.g?.[packCell]);
+    if (!totals.has(gridCell)) continue;
+    totals.set(gridCell, Math.max(totals.get(gridCell), round(Number(cells.pop?.[packCell]) || 0, 3)));
+  }
+  for (const [gridCell, population] of totals) map.grid.cells.pop[gridCell] = population;
 }
 
 function syncPopulationStats(map) {
+  // 中立、荒野和无宗教都是有效的零号记录，三步必须使用同一组对象。
+  const active = item => item && !item.removed && Number(item.i ?? item.id) >= 0;
   for (const {field, stores} of [
     {field: "state", stores: uniqueArrays([map.politics?.states, map.pack?.states])},
     {field: "province", stores: uniqueArrays([map.politics?.provinces, map.pack?.provinces])},
@@ -394,22 +401,23 @@ function syncPopulationStats(map) {
   ]) {
     for (const store of stores) {
       for (const item of store) {
-        if (!item || item.removed || Number(item.i ?? item.id) <= 0) continue;
+        if (!active(item)) continue;
         item.rural = 0;
         item.urban = 0;
       }
       for (const packCell of map.pack.cells.i || []) {
-        const item = store[Number(map.pack.cells[field]?.[packCell]) || 0];
-        if (item && !item.removed) item.rural += Number(map.pack.cells.pop?.[packCell]) || 0;
+        if (map.pack.cells.h?.[packCell] < 20) continue;
+        const item = store[map.pack.cells[field]?.[packCell]];
+        if (active(item)) item.rural += Number(map.pack.cells.pop?.[packCell]) || 0;
       }
       const urbanCarriers = map.settlements?.cities || map.pack?.burgs || [];
       for (const carrier of urbanCarriers) {
         if (!carrier || carrier.removed) continue;
-        const item = store[Number(carrier[field]) || 0];
-        if (item && !item.removed) item.urban += Number(carrier.population) || 0;
+        const item = store[carrier[field]];
+        if (active(item)) item.urban += Number(carrier.population) || 0;
       }
       for (const item of store) {
-        if (!item || item.removed || Number(item.i ?? item.id) <= 0) continue;
+        if (!active(item)) continue;
         item.rural = round(item.rural, 2);
         item.urban = round(item.urban, 2);
       }

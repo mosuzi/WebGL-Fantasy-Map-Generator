@@ -53,7 +53,7 @@ export function createObjectDetailsPanel(documentRef, manager, callbacks = {}) {
         panelState.object = null;
         panelState.editingObject = null;
         suppressNextViewOpenFor = null;
-        manager.close("object-details");
+        if (isOpen()) manager.close("object-details");
         return;
       }
       panelState.object = selection.object;

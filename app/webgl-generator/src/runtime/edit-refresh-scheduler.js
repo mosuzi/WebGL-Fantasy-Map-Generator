@@ -50,7 +50,36 @@ export const EDIT_REFRESH_PRESETS = Object.freeze({
 
 export function createEditRefreshScheduler({state, documentRef, updateRuntimePanel, updatePickPanel, applyVisualTheme}) {
   let pendingLabelRefresh = null;
+  let editPass = null;
+
+  function flushDraw() {
+    const pass = editPass;
+    editPass = null;
+    if (!pass?.pending || pass.map !== state.map || pass.renderer !== state.renderer) return;
+    pass.layout?.();
+    pass.renderer.draw({updateOverlay: !pass.layout});
+  }
+
+  function drawNow(effects) {
+    if (effects.render !== "draw") return false;
+    const development = state.panels?.development;
+    if (!documentRef?.defaultView || !state.map || (development?.enabled && !development.collapsed)
+      || state.workerAtomicCommitGuard || state.renderer.workerRenderInstallSuspended
+      || state.renderer.retainedResourcePublishSuspended) return true;
+    // 首笔立即呈现。同一调用栈里连续编辑时，只合并浏览器来不及呈现的中间帧。
+    if (editPass?.map === state.map && editPass?.renderer === state.renderer) {
+      editPass.pending = true;
+      return false;
+    }
+    const pass = editPass = {map: state.map, renderer: state.renderer, pending: false, layout: null};
+    queueMicrotask(() => {
+      if (editPass === pass) flushDraw();
+    });
+    return true;
+  }
+
   return {
+    flushDraw,
     run(commandOrEffects = null, {binding = null} = {}) {
       // 锁命令的撤销 / 重做也要发布新快照，不能只在点击锁按钮时刷新。
       if (commandOrEffects?.domain === "regeneration-locks") state.regenerationLockUiSession?.refresh();
@@ -93,12 +122,8 @@ export function createEditRefreshScheduler({state, documentRef, updateRuntimePan
         });
       }
 
-      if (effects.derived.includes("zone-texture")) {
-        measureStateBrush("zoneTexture", () => {
-          if (state.renderer.refreshZoneTextureLayer?.({draw: false, binding: retainedBinding}) === false) {
-            state.renderer.refreshLineLayers?.({draw: false, binding: retainedBinding});
-          }
-        });
+      if (effects.derived.includes("zone-texture") || effects.derived.includes("war-fronts")) {
+        measureStateBrush("zoneTexture", () => refreshZoneLines(state.renderer, effects, retainedBinding));
       }
 
       if (effects.derived.includes("point-layers") && typeof state.renderer.refreshPointLayers === "function") {
@@ -117,11 +142,12 @@ export function createEditRefreshScheduler({state, documentRef, updateRuntimePan
         state.renderer.refreshRoutePickingIndex(retainedBinding);
       }
 
+      const draw = drawNow(effects);
       if (editedPalette && !terrainCaches && !changedGridCells.length
-        && measureStateBrush("editedPaletteDraw", () => state.renderer.refreshEditedPaletteSurface?.(editedPalette, effects.affected, {draw: effects.render === "draw", binding: retainedBinding}))) {
+        && measureStateBrush("editedPaletteDraw", () => state.renderer.refreshEditedPaletteSurface?.(editedPalette, effects.affected, {draw, binding: retainedBinding}))) {
         // 纯对象改色已由 GPU 调色板与局部平滑边缘覆盖，无须重建整张 cell 表面。
       } else if (sourceEffects?.cellAttributePatch === true && effects.derived.includes("cell-colors") && changedGridCells.length
-        && measureStateBrush("cellAttributePatchAndDraw", () => state.renderer.refreshEditedCellColors?.(changedGridCells, {draw: effects.render === "draw", binding: retainedBinding, socialField: sourceEffects.socialField}))) {
+        && measureStateBrush("cellAttributePatchAndDraw", () => state.renderer.refreshEditedCellColors?.(changedGridCells, {draw, binding: retainedBinding, socialField: sourceEffects.socialField}))) {
         // GPU 常驻表面只需更新 cell 属性，避免每次涂抹重建整张表面。
       } else if (effects.derived.includes("cell-colors") && changedGridCells.length && typeof state.renderer.refreshHeightCells === "function") {
         const trace = state.heightEdit?.activeCommitTrace;
@@ -129,17 +155,19 @@ export function createEditRefreshScheduler({state, documentRef, updateRuntimePan
           const startedAt = globalThis.performance?.now?.() ?? Date.now();
           const result = state.renderer.refreshHeightCells(changedGridCells, {draw: false, binding: retainedBinding});
           recordHeightBrushCommitStage(trace, "refreshHeightCells", startedAt, result || {});
-          if (effects.render === "draw") {
+          if (draw) {
             const drawStartedAt = globalThis.performance?.now?.() ?? Date.now();
             state.renderer.draw({updateOverlay: false, checkGlError: false});
             recordHeightBrushCommitStage(trace, "heightBrushDraw", drawStartedAt);
           }
         } else {
-          state.renderer.refreshHeightCells(changedGridCells, {draw: effects.render === "draw", binding: retainedBinding});
+          state.renderer.refreshHeightCells(changedGridCells, {draw, binding: retainedBinding});
         }
       } else if ((terrainCaches || effects.derived.includes("cell-colors")) && typeof state.renderer.refreshCellSurface === "function") {
-        measureStateBrush("refreshCellSurface", () => state.renderer.refreshCellSurface({draw: effects.render === "draw", binding: retainedBinding}));
-      } else if (effects.render === "draw") {
+        measureStateBrush("refreshCellSurface", () => state.renderer.refreshCellSurface({
+          draw, binding: retainedBinding, climateAttributes: sourceEffects?.climateAttributes === true
+        }));
+      } else if (draw) {
         state.renderer.draw();
       }
 
@@ -189,8 +217,13 @@ export function createEditRefreshScheduler({state, documentRef, updateRuntimePan
           };
           const view = documentRef?.defaultView;
           const splitLayout = options.politicalOnly && sourceEffects?.deferLabels === "after-paint" && view?.requestAnimationFrame;
-          const layout = measureStateBrush("refreshLabels", () => state.renderer.refreshLabels(labelBinding, {...options, deferLayout: Boolean(splitLayout)}));
-          if (typeof layout === "function") {
+          // 节点、数据和资源归属立即更新。连续命令只在最后一次绘制前做重叠排版。
+          const pass = !sourceEffects?.deferLabels && effects.render === "draw" && !draw ? editPass : null;
+          const layout = measureStateBrush("refreshLabels", () => state.renderer.refreshLabels(labelBinding, {...options, deferLayout: Boolean(splitLayout || pass)}));
+          if (pass && typeof layout === "function") {
+            pass.layout = layout;
+            finished();
+          } else if (typeof layout === "function") {
             view.requestAnimationFrame(() => view.setTimeout(() => {
               if (pendingLabelRefresh !== request || state.map !== map) return;
               layout();
@@ -201,7 +234,10 @@ export function createEditRefreshScheduler({state, documentRef, updateRuntimePan
         if (sourceEffects?.deferLabels === "after-paint" && documentRef?.defaultView?.requestAnimationFrame) {
           const view = documentRef.defaultView;
           const afterPaint = callback => view.requestAnimationFrame(() => view.setTimeout(callback, 0));
-          const ids = options.politicalOnly ? options.stateIds : [];
+          // 合并、拆分要更新整套标签。先分帧确定国名锚点，保留当前画面直到新标签能一起换上。
+          const ids = options.politicalOnly ? options.stateIds : sourceEffects?.prepareStateLabels
+            ? map.politics.states.flatMap((item, id) => id > 0 && !item?.removed && Number(item?.i ?? item?.id) === id ? [id] : [])
+            : [];
           if (!ids?.length || !state.renderer.prepareBrushStateLabel) afterPaint(refreshLabels);
           else {
             const placements = new Map();
@@ -311,12 +347,8 @@ export function createEditRefreshScheduler({state, documentRef, updateRuntimePan
       if (!queuedPoliticalPatch && (terrainCaches || effects.derived.includes("political-boundaries") || effects.derived.includes("line-layers")) && typeof state.renderer.refreshLineLayers === "function") {
         await runStep(() => state.renderer.refreshLineLayers({draw: false, binding: retainedBinding}));
       }
-      if (effects.derived.includes("zone-texture")) {
-        await runStep(() => {
-          if (state.renderer.refreshZoneTextureLayer?.({draw: false, binding: retainedBinding}) === false) {
-            state.renderer.refreshLineLayers?.({draw: false, binding: retainedBinding});
-          }
-        });
+      if (effects.derived.includes("zone-texture") || effects.derived.includes("war-fronts")) {
+        await runStep(() => refreshZoneLines(state.renderer, effects, retainedBinding));
       }
       if (effects.derived.includes("point-layers") && typeof state.renderer.refreshPointLayers === "function") {
         await runStep(() => state.renderer.refreshPointLayers({draw: false, binding: retainedBinding, ...cityPointOptions(effects)}));
@@ -392,10 +424,22 @@ function preparePoliticalLabels(renderer, effects, source) {
   return !effects.derived.includes("point-layers") || source.brushCityIds?.length > 0;
 }
 
+function refreshZoneLines(renderer, effects, binding) {
+  const refreshed = renderer.refreshZoneTextureLayer?.({
+    draw: false, binding,
+    refreshZones: effects.derived.includes("zone-texture"),
+    refreshFronts: effects.derived.includes("war-fronts")
+  });
+  if (!refreshed) renderer.refreshLineLayers?.({draw: false, binding});
+}
+
 function labelRefreshOptions(effects) {
   return {
     ...cityPointOptions(effects),
+    ...(effects.derived.includes("object-name") && effects.derived.includes("city-role-labels")
+      ? {cityIds: effects.affected.filter(item => item.kind === "city").map(item => Number(item.id))} : {}),
     militaryOnly: effects.derived.includes("military-roster"),
+    zonesOnly: effects.derived.includes("zone-labels"),
     cityRolesOnly: effects.derived.includes("city-role-labels"),
     stateIds: effects.derived.includes("state-capital")
       ? effects.affected.filter(target => target.kind === "state").map(target => Number(target.id))
@@ -432,6 +476,7 @@ function normalizeChangedGridCells(values) {
 
 function editedColorPaletteMode(derived) {
   if (derived.includes("diplomacy-color")) return "diplomacy";
+  if (derived.includes("state-government")) return "governments";
   if (derived.includes("state-color")) return "states";
   if (derived.includes("province-color")) return "provinces";
   if (derived.includes("culture-color")) return "cultures";

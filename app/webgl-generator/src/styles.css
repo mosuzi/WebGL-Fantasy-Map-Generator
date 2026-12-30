@@ -1687,26 +1687,25 @@ select:disabled {
 }
 
 .legend-bar {
+  display: block;
+  width: 100%;
   height: 10px;
   border-radius: 999px;
 }
 
-.legend-bar.temperature {
-  background: linear-gradient(90deg, #b9d8f0, #f4f1cf 46%, #d27a56);
-}
-
-.legend-bar.precipitation {
-  background: linear-gradient(90deg, #d8c179, #75a663 52%, #1f7c8f);
-}
-
 .legend-ticks {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  justify-items: start;
+  white-space: nowrap;
   gap: 8px;
   margin-top: 7px;
   font-size: 11px;
   color: var(--theme-legend-muted, rgba(223, 233, 237, 0.88));
 }
+
+.legend-ticks span:last-child { justify-self: end; }
+.legend-ticks span:only-child { grid-column: 1 / -1; justify-self: center; }
 
 .legend-list {
   display: grid;
@@ -1746,6 +1745,24 @@ select:disabled {
   display: none !important;
 }
 
+/* 屏幕位置只用于节点自身。平移时避免让每个字形重新计算继承样式。 */
+@property --overlay-x {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --overlay-y {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+/* 裁剪框随预览矩阵移动会截掉已进入屏幕的缓冲标签，松手回到静态视口才恢复裁剪。 */
+.map-overlay[data-viewport-preview] {
+  overflow: visible;
+}
+
 .map-overlay[data-viewport-preview],
 .measurement-svg[data-viewport-preview] {
   transform-origin: 0 0;
@@ -1759,6 +1776,7 @@ select:disabled {
 .province-label,
 .zone-label {
   position: absolute;
+  contain: layout style;
   left: 0;
   top: 0;
   color: var(--label-color);
@@ -5991,7 +6009,8 @@ body:has(.label-path-editor[open]) .floating-panel { visibility: hidden; }
 }
 
 .heightmap-profile-extra-entry .el-button {
-  min-height: 24px;
+  width: auto;
+  height: 26px;
   padding-inline: 7px;
 }
 
@@ -6344,7 +6363,8 @@ body:has(.label-path-editor[open]) .floating-panel { visibility: hidden; }
 }
 
 .heightmap-pending-header .el-button {
-  min-height: 28px;
+  width: auto;
+  height: 28px;
   padding-inline: 8px;
 }
 
