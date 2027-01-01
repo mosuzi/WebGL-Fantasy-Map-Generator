@@ -162,6 +162,12 @@ function validatePatch(value: unknown, kind: FeaturesNetworksResourcesWorkerKind
 function validOperationValue(path: string, exists: unknown, value: unknown): boolean {
   if (exists === false) return path === "metadata.derivedStale" && value === undefined;
   if (exists !== true || value === undefined) return false;
+  if (path === "climate.metadata.maxPopulation") return typeof value === "number" && Number.isFinite(value) && value >= 0;
+  if (["climate.metadata.manualCells", "climate.metadata.manualSuitabilityCells", "climate.metadata.positiveSuitabilityCells", "climate.metadata.positivePopulationCells",
+    "climate.metadata.maxSuitability", "settlements.metadata.populationCells", "settlements.metadata.ruralPopulationPoints"].includes(path)) {
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  }
+  if (["pack.cultures", "pack.religions", "society.cultures", "society.religions", "settlements.populationPoints"].includes(path)) return Array.isArray(value);
   if (path.endsWith(".metadata.stale")) return typeof value === "boolean";
   if (path.startsWith("metadata.regeneration.")) return typeof value === "number" && Number.isFinite(value);
   if (path === "generationLog" || ["grid.features", "pack.features", "pack.burgs", "pack.routes", "pack.markers", "markers.markers", "pack.portDiagnostics.features", "pack.rivers", "pack.goods", "economy.goods", "climate.biomes", "pack.markets", "economy.markets", "pack.deals", "pack.states", "pack.provinces"].includes(path)) return Array.isArray(value);
@@ -541,6 +547,14 @@ function validateMarkerResourceMirrors(values: Map<string, unknown>, sourceMapVa
   const packCount = indexedLength(sourcePackCells.i, "geography.sourceMap.pack.cells.i");
   const gridCount = indexedLength(sourceGridCells.i ?? sourceGrid.points, "geography.sourceMap.grid.cells.i");
   for (const path of ["pack.cells.good", "pack.cells.goodSupply", "pack.cells.goodSource", "pack.cells.market", "pack.cells.pop", "pack.cells.s", "pack.cells.suitabilityBase", "pack.cells.suitabilityOverride"]) if (indexedLength(values.get(path), `geography.patch.${path}`) !== packCount) throw protocolError("marker-cell-length-invalid", `${path} 长度与源拓扑不一致`);
+  for (const path of ["grid.cells.s", "grid.cells.pop"]) if (indexedLength(values.get(path), `geography.patch.${path}`) !== gridCount) throw protocolError("marker-cell-length-invalid", `${path} 长度与源拓扑不一致`);
+  const manual = values.get("climate.metadata.manualCells");
+  if (manual !== values.get("climate.metadata.manualSuitabilityCells") ||
+      ["manualCells", "positiveSuitabilityCells", "positivePopulationCells"].some(key => Number(values.get("climate.metadata." + key)) > packCount) ||
+      Number(values.get("climate.metadata.maxSuitability")) > 32767 || Number(values.get("settlements.metadata.populationCells")) > gridCount ||
+      values.get("settlements.metadata.ruralPopulationPoints") !== array(values.get("settlements.populationPoints"), "geography.patch.populationPoints").length) {
+    throw protocolError("marker-population-summary-invalid", "标记重建的人口统计与地图不一致");
+  }
   const markerIds = new Set<string>();
   const lockedMarkerIds = regenerationLockedIds(sourceMapValue, "marker");
   for (const value of markers) {

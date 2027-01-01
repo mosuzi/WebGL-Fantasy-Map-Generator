@@ -2,6 +2,7 @@ import {cloneMapSnapshotInChunks, restoreMapSnapshot} from "./climate-downstream
 import {systemAffected} from "./edit-command-effects.js";
 import {createRegenerationPostMergeSession} from "./regeneration-constraint-bundle.js";
 import {refreshMergedWorld} from "../generator/ocean-current-world.js";
+import {refreshResourcePopulation} from "./suitability-edit-commands.js";
 import {inspectWorldMergeConflicts} from "./world-merge-diagnostics.js";
 
 export const OCEAN_CURRENT_WORLD_REBUILD_ORDER = Object.freeze([
@@ -112,7 +113,7 @@ export async function executeOceanCurrentWorldRebuild({
 
     session.commit("ocean-current-world");
     session.close();
-    refreshMergedWorld(map, session.preserved);
+    finalizeOceanCurrentWorld(map, session.preserved);
     refreshSummary?.(map);
     ensureActive(signal, assertCurrent, "snapshot-after");
     onProgress?.({phase: "snapshot-after", message: "正在保存重算结果"});
@@ -144,6 +145,11 @@ export async function executeOceanCurrentWorldRebuild({
   } finally {
     session?.close();
   }
+}
+
+export function finalizeOceanCurrentWorld(map, preserved) {
+  refreshMergedWorld(map, preserved);
+  refreshResourcePopulation(map, preserved);
 }
 
 function createWorldSnapshotCommand(before, after, preview, steps) {

@@ -1,10 +1,9 @@
 import {createGenerationSummary} from "../generator/index.js";
 import {executeRenderPreparationTask} from "../renderer/render-preparation.js";
-import {mergePreparedGridSurface} from "./generated-map-geometry-handoff.js";
+import {mergeRegeneratedGridSurface} from "./generated-map-geometry-handoff.js";
 import {
   assertOceanCurrentWorldIdentity,
   rebuildOceanCurrentWorldStage,
-  refreshMergedWorld,
   snapshotOceanCurrentWorldIdentity
 } from "../generator/ocean-current-world.js";
 import {reconcileWarDerivedData} from "../generator/war-consistency.js";
@@ -13,6 +12,7 @@ import {syncMilitaryStateMirrors} from "./military-regeneration-variation.js";
 import {LABEL_TARGET_KIND} from "./object-kinds.js";
 import {
   OCEAN_CURRENT_WORLD_REBUILD_ORDER,
+  finalizeOceanCurrentWorld,
   inspectOceanCurrentWorldRebuild
 } from "./ocean-current-world-rebuild.js";
 import {createRegenerationPostMergeSession} from "./regeneration-constraint-bundle.js";
@@ -89,7 +89,7 @@ export async function runOceanCurrentWorldWorkerTask(payload, context = {}) {
   constraintBundle.assertDomain(map, "world", "after");
   lockSession.commit("ocean-current-world-after");
   lockSession.close();
-  refreshMergedWorld(map, lockSession.preserved);
+  finalizeOceanCurrentWorld(map, lockSession.preserved);
   const mergeDiagnostics = inspectWorldMergeConflicts(map);
   assertOceanCurrentWorldIdentity(map, identity);
   refreshGenerationSummary(map);
@@ -102,9 +102,7 @@ export async function runOceanCurrentWorldWorkerTask(payload, context = {}) {
         binding: payload.render.binding || context.binding || null
       }, context)
     : null;
-  if (payload.render?.surfaceComposition === "core" && preparedRender?.layers.shoreSurface) {
-    mergePreparedGridSurface(preparedRender, {allowExplicitIds: true});
-  }
+  mergeRegeneratedGridSurface(payload.render, preparedRender);
   return {
     kind: "ocean-current-world",
     binding: context.binding || null,

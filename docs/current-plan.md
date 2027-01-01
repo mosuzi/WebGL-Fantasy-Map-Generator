@@ -4,28 +4,6 @@
 
 ## 权威任务清单
 
-### 2026-12-30 浏览器遗留限制复查 `按用户要求暂停`
-
-- **可提交。** 在 `codex/browser-audit` 的 0.10.0（`d24039e`）上完成[本轮修复和阶段验证](./development-logs/2026-12-22-to-end.md#2026-12-30-浏览器遗留限制阶段收口)。按用户要求提交推送 0.10.1 的阶段成果，保留独立分支。未完成整批终验，等待用户明确恢复，不自动合入主线。
-- **待继续。** 复核默认省名首次排版、放大拖动释放后的峰值和手工锁定冲突。单独记录强制软件渲染或首次禁用预热时的原生建图上下文等待。确认十万格人口、添省和整图重建在最终包上的时序、像素、撤销重做与保存重开。保留第 365 项显式锁、手调优先级和历史存档格式。第 402 项仍冻结。
-- **本批尚未执行。** 最终 54 个专项命令已按序完成 26 个，均通过。从 `regress:gpu-display-mutation` 恢复其余 28 个，命令见下。按实际验收范围补跑同一包的 Chrome 联合复验、旧图 22 个重建入口、离线云盘替身和第 325 项替代样本。后者缺少指定的 607 路线、1,531 河流原件，不能把替代测试当作原件验收。不访问玩家存档、在线账号或生产环境。
-
-```powershell
-$remaining = @(
-  'gpu-display-mutation', 'render-cache-resource-binding', 'canvas-icon-registry', 'city-icon-webgl-layer'
-  'province-topology', 'provincial-capitals', 'scoped-regeneration', 'worker-task'
-  'map-file-io-worker', 'map-adoption-binding-owner', 'map-load-population-preservation', 'map-migration'
-  'map-storage-user-copy', 'edit-command-affected', 'state-province-pole', 'core-contracts'
-  'map-replica-command-patch', 'panel-refresh-path', 'selection-highlight', 'selection-actions'
-  'viewport-input', 'worker-session-contract', 'worker-graph-stream', 'climate-population-preservation'
-  'regeneration-lock-protection-c1', 'city-population', 'province-names', 'political-transfer'
-)
-foreach ($name in $remaining) {
-  pnpm run "regress:$name"
-  if ($LASTEXITCODE) { break }
-}
-```
-
 ### 第 402 项：非画布界面设计与内容改造 `进行中，当前冻结`
 
 **目标与方向。** 按已全局安装的 Impeccable `Operate` 模式，把正式应用所有非画布界面整理成可扫描、可理解、可操作的统一体系。保留第 398 项确立的暖米色纸面、墨色文字和青色强调，以及第 400～401 项的排版、列表身份、选择、锁与定位契约；改造信息层级、文案、状态反馈、响应式布局、键盘与辅助功能体验。用户已要求排查全部非画布样式和内容，不能只交付样板页或部分面板。

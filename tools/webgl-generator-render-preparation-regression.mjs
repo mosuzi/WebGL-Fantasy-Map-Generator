@@ -170,6 +170,29 @@ assert.equal(byteChecksum(freshRoute.layers.route.vertices), byteChecksum(expect
 for (const values of [routeShoreVertices, routeShoreWaterVertices]) {
   assert.ok(!collectRenderPreparationTransfers(freshRoute).includes(values.buffer));
 }
+const parallelInput = {map: structuredClone(map), binding, camera, canvas, visualTheme, layers: ["labels", "route"]};
+const order = [];
+const parallel = await executeRenderPreparationTask(parallelInput, {
+  report: (_, {layer}) => order.push(layer),
+  async routeShoreSurface() {
+    order.push("terrain");
+    return {landCorrections: routeShoreVertices, waterCorrections: routeShoreWaterVertices};
+  }
+});
+assert.deepEqual(order, ["labels", "terrain", "route"], "并行地形只能在准备道路时等待");
+assert.equal(parallel.cache.shore, false, "不能重新平滑已完成的海岸");
+assert.deepEqual(parallel.layers.route, freshRoute.layers.route, "并行生成与独立准备的道路应逐顶点一致");
+for (const values of [routeShoreVertices, routeShoreWaterVertices]) {
+  assert.ok(!collectRenderPreparationTransfers(parallel).includes(values.buffer));
+}
+const abort = new AbortController();
+await assert.rejects(executeRenderPreparationTask(parallelInput, {
+  signal: abort.signal,
+  async routeShoreSurface() { abort.abort(); }
+}), error => error.code === "render-preparation-aborted", "等待地形时取消不得继续安装道路");
+await assert.rejects(executeRenderPreparationTask(parallelInput, {
+  async routeShoreSurface() { throw new Error("并行岸面失败"); }
+}), /并行岸面失败/, "地形失败不能改用其它地图的岸面");
 assert.throws(() => assertRenderPreparationBinding(actual, nextResourceBinding(binding, {mapRevision: 8, renderPreparationId: "stale-revision"})), error => error?.code === "render-result-stale");
 assert.throws(() => assertRenderPreparationBinding(actual, nextResourceBinding(binding, {topologyRevision: 4, renderPreparationId: "stale-topology"})), error => error?.code === "render-result-stale");
 for (const incomplete of [

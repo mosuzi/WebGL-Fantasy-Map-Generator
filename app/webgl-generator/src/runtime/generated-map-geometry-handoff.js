@@ -24,6 +24,12 @@ export function packGeneratedGridRanges(ranges, {allowExplicitIds = false} = {})
 }
 
 // 初次生成和全图替换都要把岸线修正与主体网格一起安装。旧图保留不连续的显式编号。
+export function mergeRegeneratedGridSurface(request, preparedRender) {
+  if (request?.surfaceComposition === "core" && preparedRender?.layers.shoreSurface) {
+    mergePreparedGridSurface(preparedRender, {allowExplicitIds: true});
+  }
+}
+
 export function mergePreparedGridSurface(preparedRender, {allowExplicitIds = false} = {}) {
   const {surface, shoreSurface} = preparedRender.layers;
   const {cellRanges, ...vertices} = shoreSurface;

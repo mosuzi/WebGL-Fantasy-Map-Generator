@@ -41,10 +41,11 @@ export function gridCellForLabel(grid, x, y, bounds = grid.metadata) {
 }
 
 function nearestCandidateCell(grid, candidates, x, y, nearest = null) {
-  const origin = nearest === null ? null : grid.points?.[nearest];
+  const points = grid.points;
+  const origin = nearest === null ? null : points?.[nearest];
   let distance = origin ? (origin[0] - x) ** 2 + (origin[1] - y) ** 2 : Infinity;
   for (const cell of candidates) {
-    const point = grid?.points?.[cell];
+    const point = points?.[cell];
     if (!point) continue;
     const next = (Number(point[0]) - x) ** 2 + (Number(point[1]) - y) ** 2;
     if (next >= distance) continue;
@@ -91,13 +92,15 @@ export function pointInGridCell(grid, cell, x, y) {
   const vertices = grid?.vertices?.p;
   if (!vertexIds || vertexIds.length < 3 || !vertices) return false;
   let inside = false;
-  for (let index = 0, previous = vertexIds.length - 1; index < vertexIds.length; previous = index++) {
+  let b = vertices[vertexIds[vertexIds.length - 1]];
+  if (!b) return false;
+  for (let index = 0; index < vertexIds.length; index++) {
     const a = vertices[vertexIds[index]];
-    const b = vertices[vertexIds[previous]];
-    if (!a || !b) return false;
+    if (!a) return false;
     if ((a[1] > y) !== (b[1] > y) && x < ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]) + a[0]) {
       inside = !inside;
     }
+    b = a;
   }
   return inside;
 }

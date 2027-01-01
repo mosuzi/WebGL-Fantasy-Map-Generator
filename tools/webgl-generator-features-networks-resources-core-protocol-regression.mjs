@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import {assertResourcePopulation, populationFacts} from "./webgl-generator-resource-population-contract.mjs";
 import {createHash} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import path from "node:path";
@@ -390,12 +391,27 @@ try {
   operationValue(economyMirror.patch, "pack.goods")[1].name = "镜像漂移";
   assert.doesNotThrow(() => validate("markers", economyMirror), "经济商品镜像不阻止标记重生成");
 
+  for (const path of ["grid.cells.pop", "grid.cells.s"]) {
+    const broken = structuredClone(outputs.markers.output);
+    operation(broken.patch, path).value = operationValue(broken.patch, path).slice(1);
+    assertProtocol(() => validate("markers", broken), "marker-cell-length-invalid");
+  }
+  for (const [path, value] of [["climate.metadata.manualCells", -1], ["climate.metadata.maxPopulation", Infinity],
+    ["settlements.metadata.populationCells", 0.5], ["society.cultures", {}], ["settlements.populationPoints", null]]) {
+    const broken = structuredClone(outputs.markers.output);
+    operation(broken.patch, path).value = value;
+    assertProtocol(() => validate("markers", broken), "geography-worker-operation-value-invalid");
+  }
+  const wrongCount = structuredClone(outputs.markers.output);
+  operation(wrongCount.patch, "settlements.metadata.ruralPopulationPoints").value++;
+  assertProtocol(() => validate("markers", wrongCount), "marker-population-summary-invalid");
   const markerPatchMap = structuredClone(outputs.markers.sourceMap);
   const markerPatchBefore = markerDomainFingerprint(markerPatchMap);
   const markerPatchHistory = new EditHistory();
   markerPatchHistory.execute(createDomainPatchCommand({patch: outputs.markers.output.patch, policy: outputs.markers.policy, label: "资源点 Worker 提交", historyDomain: "markers", result: outputs.markers.output.result}), {map: markerPatchMap});
   assert.deepEqual(markerPatchMap.politics.states, markerPatchMap.pack.states, "资源点 Worker 提交后国家镜像未闭合");
   assert.deepEqual(markerPatchMap.politics.provinces, markerPatchMap.pack.provinces, "资源点 Worker 提交后省份镜像未闭合");
+  assertResourcePopulation(markerPatchMap, "独立标记补丁");
   const markerPatchAfter = markerDomainFingerprint(markerPatchMap);
   markerPatchHistory.undo({map: markerPatchMap});
   assert.equal(markerDomainFingerprint(markerPatchMap), markerPatchBefore, "资源点 Worker 撤销未恢复分离镜像地图");
@@ -405,9 +421,15 @@ try {
   assert.equal(markerDomainFingerprint(markerPatchMap), markerPatchAfter, "资源点 Worker 重做未恢复双镜像提交结果");
 
   const directMarkerMap = detachedMarkerPoliticalMirrors(generatePlaceholderMap({seed: "geography-marker-direct-history", cellsTarget: 2000, heightmapTemplate: "continents"}));
+  const culture = directMarkerMap.society.cultures.find(row => row?.i && !row.removed);
+  assert(culture);
+  culture.rural = 1234.56;
+  directMarkerMap.regenerationLocks = {entries: [{kind: "culture", id: String(culture.i)}]};
   const directMarkerBefore = markerDomainFingerprint(directMarkerMap);
   const directMarkerHistory = new EditHistory();
   directMarkerHistory.execute(createRegenerateResourceMarkersCommand({salt: 7}), {map: directMarkerMap});
+  assert.equal(directMarkerMap.society.cultures[culture.i].rural, 1234.56, "资源重建覆盖了显式锁文化的乡村统计");
+  assertResourcePopulation(directMarkerMap, "直接资源命令");
   assert.deepEqual(directMarkerMap.politics.states, directMarkerMap.pack.states, "直接资源点命令未闭合国家镜像");
   assert.deepEqual(directMarkerMap.politics.provinces, directMarkerMap.pack.provinces, "直接资源点命令未闭合省份镜像");
   const directMarkerAfter = markerDomainFingerprint(directMarkerMap);
@@ -491,6 +513,7 @@ function detachedMarkerPoliticalMirrors(map) {
 }
 function markerDomainFingerprint(map) {
   const serialized = JSON.stringify({
+    population: populationFacts(map),
     markers: map.markers,
     packMarkers: map.pack.markers,
     packGoods: map.pack.goods,

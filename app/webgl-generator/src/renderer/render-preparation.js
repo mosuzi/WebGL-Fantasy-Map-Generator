@@ -166,7 +166,12 @@ export async function executeRenderPreparationTask(payload = {}, context = {}) {
     checkpoint(context, requested[index], index, requested.length);
     const layer = requested[index];
     if (layer === "route") {
-      if (payload.routeShoreVertices instanceof Float32Array) {
+      // 大图的岸面与政区并行生成。到修路时才等同一次生成的两侧纠偏，避免重复平滑整条海岸。
+      if (context.routeShoreSurface && map.settlements?.routes?.length) {
+        const surface = await context.routeShoreSurface();
+        checkpoint(context, layer, index, requested.length);
+        setSeaRouteShoreSurface(map, null, surface.landCorrections, null, surface.waterCorrections);
+      } else if (payload.routeShoreVertices instanceof Float32Array) {
         setSeaRouteShoreSurface(map, null, payload.routeShoreVertices, null, payload.routeShoreWaterVertices);
       } else if (map.settlements?.routes?.length) {
         const shore = ensureShoreCache(map, binding, payload.caches, cache);

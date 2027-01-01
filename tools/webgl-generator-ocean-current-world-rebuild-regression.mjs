@@ -8,6 +8,7 @@ import {
   rebuildOceanCurrentWorldStage,
   snapshotOceanCurrentWorldIdentity
 } from "../app/webgl-generator/src/generator/ocean-current-world.js";
+import {assertResourcePopulation, populationFacts} from "./webgl-generator-resource-population-contract.mjs";
 import {EditHistory} from "../app/webgl-generator/src/runtime/edit-history.js";
 import {createCompressedMapDocumentBlob, createMapDocument, parseMapDocument, parseMapDocumentFile, stringifyMapDocument} from "../app/webgl-generator/src/runtime/map-file-io.js";
 import {
@@ -77,6 +78,7 @@ async function verifyRealWorldRebuild() {
   map.markers.markers[0].pinned = true;
   map.markers.markers[0].name = "人工保留标记";
   const preservedMarkerId = map.markers.markers[0].id;
+  const original = populationFacts(map);
   const identity = snapshotOceanCurrentWorldIdentity(map);
   const history = new EditHistory();
   const result = await executeOceanCurrentWorldRebuild({
@@ -98,11 +100,21 @@ async function verifyRealWorldRebuild() {
   assert(!map.settlements.routes.some(route => /pirate|海盗/i.test(`${route?.type || ""} ${route?.group || ""} ${route?.name || ""}`)), "整链重算擅自生成了海盗路线系统");
   assert(map.climate.metadata.oceanCurrentInfluence?.affectedCells > 0, "真实地图没有记录洋流气候影响");
 
+  assertResourcePopulation(map, "整图重算");
+  const rebuilt = populationFacts(map);
+  history.undo({map});
+  assert.deepEqual(populationFacts(map), original, "撤销必须还原整链人口数据");
+  history.redo({map});
+  assert.deepEqual(populationFacts(map), rebuilt, "重做必须还原整链人口数据");
   const document = createMapDocument(map, map.options);
   const parsed = parseMapDocument(stringifyMapDocument(document));
   assert.equal(parsed.map.climate.metadata.oceanCurrentInfluence.checksum, map.climate.metadata.oceanCurrentInfluence.checksum, "JSON 往返丢失洋流气候结果");
   const compressed = await createCompressedMapDocumentBlob({defaultView: globalThis}, document);
   const gzip = await parseMapDocumentFile({defaultView: globalThis}, new File([compressed.blob], "world.json.gz", {type: "application/gzip"}));
+  for (const [format, restored] of [["JSON", parsed.map], ["压缩档", gzip.map]]) {
+    assertResourcePopulation(restored, format);
+    assert.deepEqual(populationFacts(restored), rebuilt, `${format} 回读必须保持整链人口数据`);
+  }
   assert.equal(gzip.map.oceanCurrents.currents.length, map.oceanCurrents.currents.length, "gzip 往返丢失洋流");
   return {currents: map.oceanCurrents.currents.length, affectedCells: map.climate.metadata.oceanCurrentInfluence.affectedCells, history: history.getStats(), totalMs: result.timings.totalMs};
 }

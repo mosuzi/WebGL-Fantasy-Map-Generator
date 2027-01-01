@@ -2,6 +2,8 @@ import {createMarkerAtPackCell, createMarkerResult, regenerateResourceMarkers, r
 import {buildEconomy, refreshPoliticalEconomicPower} from "../generator/economy.js";
 import {cloneObjectNote, deleteObjectNote, objectNoteId, readObjectNote, restoreObjectNote} from "./object-notes.js";
 import {OBJECT_KIND} from "./object-kinds.js";
+import {captureLocalFields, localFieldPaths, restoreLocalFields} from "./local-edit-fields.js";
+import {refreshResourcePopulation} from "./suitability-edit-commands.js";
 import {newObjectAffected, objectAffected, systemAffected} from "./edit-command-effects.js";
 import {
   allRegenerationObjectsLocked,
@@ -23,7 +25,8 @@ const MARKER_COLLECTION_EFFECTS = Object.freeze({
   selection: "refresh",
   runtimeStats: true,
   pickPanel: true,
-  derived: Object.freeze(["point-layers", "labels", "object-panels", "object-index"])
+  pointsOnlyPicking: true,
+  derived: Object.freeze(["point-layers", "labels", "marker-icons", "object-panels", "object-index"])
 });
 
 const MARKER_NOTE_EFFECTS = Object.freeze({
@@ -148,13 +151,14 @@ export function createAddMarkerCommand({id, type, packCell, name = ""} = {}) {
     apply(context) {
       const preview = inspectMarkerCreation(context.map, {id, type, packCell, name});
       if (!preview.valid) throw markerCreationError(preview);
-      previous ??= captureMarkerSnapshot(context.map);
       const markers = markerRows(context.map);
       created ??= createMarkerAtPackCell(markers, context.map.pack, context.map.grid, normalizedType, normalizedPackCell, {
         ...(requestedId === null ? {} : {id: requestedId}),
         ...(normalizedName ? {name: normalizedName} : {})
       });
-      writeMarkerCollection(context.map, [...markers, cloneMarker(created)]);
+      const resources = created.category === "resource";
+      previous ??= captureMarkerSnapshot(context.map, {resources});
+      writeMarkerCollection(context.map, [...markers, cloneMarker(created)], {resources, effects: this.effects});
       this.effects.affected = [{kind: OBJECT_KIND.MARKER, id: created.id}];
     },
     revert(context) {
@@ -184,7 +188,6 @@ export function createMoveMarkerCommand(markerId, packCell) {
       affected: objectAffected(OBJECT_KIND.MARKER, normalizedMarkerId)
     },
     apply(context) {
-      previous ??= captureMarkerSnapshot(context.map);
       const markers = markerRows(context.map);
       const marker = markers.find(item => item.id === normalizedMarkerId);
       if (!marker) throw new Error(`找不到标记 #${normalizedMarkerId}`);
@@ -195,7 +198,9 @@ export function createMoveMarkerCommand(markerId, packCell) {
         pinned: marker.pinned,
         lock: marker.lock
       });
-      writeMarkerCollection(context.map, replaceMarker(markers, normalizedMarkerId, moved));
+      const resources = marker.category === "resource" || moved.category === "resource";
+      previous ??= captureMarkerSnapshot(context.map, {resources});
+      writeMarkerCollection(context.map, replaceMarker(markers, normalizedMarkerId, moved), {resources, effects: this.effects});
     },
     revert(context) {
       restoreMarkerSnapshot(context.map, previous);
@@ -219,10 +224,12 @@ export function createDeleteMarkerCommand(markerId) {
       affected: objectAffected(OBJECT_KIND.MARKER, normalizedMarkerId)
     },
     apply(context) {
-      previous ??= captureMarkerSnapshot(context.map);
       const markers = markerRows(context.map);
-      if (!markers.some(marker => marker.id === normalizedMarkerId)) throw new Error(`找不到标记 #${normalizedMarkerId}`);
-      writeMarkerCollection(context.map, markers.filter(marker => marker.id !== normalizedMarkerId));
+      const marker = markers.find(item => item.id === normalizedMarkerId);
+      if (!marker) throw new Error(`找不到标记 #${normalizedMarkerId}`);
+      const resources = marker.category === "resource";
+      previous ??= captureMarkerSnapshot(context.map, {resources});
+      writeMarkerCollection(context.map, markers.filter(item => item !== marker), {resources, effects: this.effects});
       deleteObjectNote(context.map, {kind: OBJECT_KIND.MARKER, id: normalizedMarkerId});
     },
     revert(context) {
@@ -234,7 +241,7 @@ export function createDeleteMarkerCommand(markerId) {
   };
 }
 
-export function createRegenerateResourceMarkersCommand({salt = 0, constraintBundle = null} = {}) {
+export function createRegenerateResourceMarkersCommand({salt = 0, constraintBundle = null, deferPopulation = false} = {}) {
   let previous = null;
   let lockCapture = null;
   let featureCapture = null;
@@ -247,7 +254,7 @@ export function createRegenerateResourceMarkersCommand({salt = 0, constraintBund
       affected: systemAffected("markers", objectAffected(OBJECT_KIND.MARKER, "resources"))
     },
     apply(context) {
-      previous ??= captureMarkerSnapshot(context.map);
+      previous ??= captureMarkerSnapshot(context.map, {deferPopulation});
       try {
         lockCapture ??= constraintBundle
           ? {snapshots: constraintBundle.lockedMarkers, ids: new Set(constraintBundle.ids(OBJECT_KIND.MARKER))}
@@ -265,7 +272,7 @@ export function createRegenerateResourceMarkersCommand({salt = 0, constraintBund
           resourceRegenerationSalt: salt
         }, preserved);
         const identifiedResources = assignReservedNumericIds(resources.map(cloneMarker), new Set(preserved.map(marker => marker.id)));
-        writeMarkerCollection(context.map, [...preserved, ...identifiedResources], constraintBundle, featureCapture);
+        writeMarkerCollection(context.map, [...preserved, ...identifiedResources], {constraintBundle, featureCapture, deferPopulation, effects: this.effects});
         if (constraintBundle) constraintBundle.assertDomain(context.map, "markers-economy", "marker-command");
         else assertLockedRegenerationSnapshots(context.map, lockCapture);
       } catch (error) {
@@ -295,12 +302,7 @@ export async function regenerateResourceMarkersInChunks(
     || currentResources.length > 0 && allRegenerationObjectsLocked(map, OBJECT_KIND.MARKER, currentResources)) {
     return {executed: false, timings: {chunks: []}};
   }
-  const snapshot = structuredClone({
-    markers: map.markers,
-    pack: map.pack,
-    politics: map.politics,
-    economy: map.economy
-  });
+  const snapshot = captureMarkerResourceDomains(map);
   try {
     const chunks = [];
     const marketCapture = constraintBundle
@@ -343,6 +345,7 @@ export async function regenerateResourceMarkersInChunks(
       if (map.options) {
         map.economy = buildEconomy(map.pack, {
           ...map.options,
+          replaceMarkerResources: true,
           lockedMarkets: marketCapture.snapshots,
           lockedDeals: dealCapture.snapshots,
           lockedStates: constraintBundle?.lockedStates || [],
@@ -357,12 +360,10 @@ export async function regenerateResourceMarkersInChunks(
       else refreshPoliticalEconomicPower(map.pack);
     }, {chunks, now, yieldToMain});
     syncMarkerPoliticalEconomyMirrors(map);
+    if (map.options) refreshResourcePopulation(map);
     return {executed: true, timings: {chunks}};
   } catch (error) {
-    map.markers = snapshot.markers;
-    map.pack = snapshot.pack;
-    map.politics = snapshot.politics;
-    map.economy = snapshot.economy;
+    restoreMarkerResourceDomains(map, snapshot);
     throw error;
   }
 }
@@ -435,76 +436,65 @@ function createMarkerNoteSnapshot(target, body, {name, previous = null} = {}) {
   };
 }
 
-function captureMarkerSnapshot(map) {
+function captureMarkerSnapshot(map, options) {
   return {
-    resourceDomains: captureMarkerResourceDomains(map),
+    resourceDomains: captureMarkerResourceDomains(map, options),
     notes: (map?.notes?.notes || []).filter(note => note?.kind === OBJECT_KIND.MARKER).map(cloneObjectNote)
   };
 }
 
 function restoreMarkerSnapshot(map, snapshot) {
-  restoreMarkerResourceDomains(map, snapshot?.resourceDomains);
+  // 重做还会原地改写 Pack，历史里的旧列不能成为下一次写入的目标。
+  restoreMarkerResourceDomains(map, structuredClone(snapshot?.resourceDomains));
   for (const note of [...(map?.notes?.notes || [])]) if (note?.kind === OBJECT_KIND.MARKER) deleteObjectNote(map, note.id);
   for (const note of snapshot?.notes || []) restoreObjectNote(map, note);
 }
 
-function captureMarkerResourceDomains(map) {
-  return structuredClone({
-    markers: map?.markers,
-    economy: map?.economy,
-    politics: {states: map?.politics?.states, provinces: map?.politics?.provinces},
-    pack: {
-      markers: map?.pack?.markers,
-      goods: map?.pack?.goods,
-      markets: map?.pack?.markets,
-      deals: map?.pack?.deals,
-      states: map?.pack?.states,
-      provinces: map?.pack?.provinces,
-      burgs: map?.pack?.burgs,
-      metadata: map?.pack?.metadata,
-      cells: {
-        good: map?.pack?.cells?.good,
-        goodSupply: map?.pack?.cells?.goodSupply,
-        goodSource: map?.pack?.cells?.goodSource,
-        market: map?.pack?.cells?.market,
-        pop: map?.pack?.cells?.pop,
-        s: map?.pack?.cells?.s,
-        suitabilityBase: map?.pack?.cells?.suitabilityBase,
-        suitabilityOverride: map?.pack?.cells?.suitabilityOverride
-      }
-    }
-  });
+function capturePopulationFields(map) {
+  const paths = ["grid.cells.s", "grid.cells.pop", "climate.metadata", "settlements.populationPoints", "settlements.metadata"];
+  for (const section of ["pack", "society"]) for (const field of ["cultures", "religions"]) {
+    map[section]?.[field]?.forEach((item, id) => {
+      if (item && !item.removed) paths.push(`${section}.${field}.${id}.rural`);
+    });
+  }
+  return captureLocalFields(map, localFieldPaths(map, paths));
+}
+
+function captureMarkerResourceDomains(map, {resources = true, deferPopulation = false} = {}) {
+  const {markers, pack, politics, economy} = map;
+  const fields = {markers, politics: {states: politics?.states, provinces: politics?.provinces},
+    pack: {markers: pack?.markers, states: pack?.states, provinces: pack?.provinces}};
+  if (!resources) {
+    const snapshot = structuredClone(fields);
+    snapshot.extra = captureLocalFields(map, localFieldPaths(map, ["pack.metadata.markerResourceEconomy", "economy.metadata.markerEconomy"]));
+    return snapshot;
+  }
+  fields.economy = economy;
+  Object.assign(fields.pack, {goods: pack?.goods, markets: pack?.markets, deals: pack?.deals, burgs: pack?.burgs, metadata: pack?.metadata});
+  fields.cells = Object.fromEntries(["good", "goodSupply", "goodSource", "market", "pop", "s", "suitabilityBase", "suitabilityOverride"]
+    .map(key => [key, pack?.cells?.[key]]));
+  const snapshot = structuredClone(fields);
+  if (!deferPopulation && map.options) snapshot.extra = capturePopulationFields(map);
+  return snapshot;
 }
 
 function restoreMarkerResourceDomains(map, snapshot) {
-  if (!snapshot || !map?.pack?.cells || !map?.politics) return;
+  if (!snapshot || !map?.pack?.cells) return;
   map.markers = snapshot.markers;
-  map.economy = snapshot.economy;
-  map.politics.states = snapshot.politics.states;
-  map.politics.provinces = snapshot.politics.provinces;
-  map.pack.markers = snapshot.pack.markers;
-  map.pack.goods = snapshot.pack.goods;
-  map.pack.markets = snapshot.pack.markets;
-  map.pack.deals = snapshot.pack.deals;
-  map.pack.states = snapshot.pack.states;
-  map.pack.provinces = snapshot.pack.provinces;
-  map.pack.burgs = snapshot.pack.burgs;
-  map.pack.metadata = snapshot.pack.metadata;
-  map.pack.cells.good = snapshot.pack.cells.good;
-  map.pack.cells.goodSupply = snapshot.pack.cells.goodSupply;
-  map.pack.cells.goodSource = snapshot.pack.cells.goodSource;
-  map.pack.cells.market = snapshot.pack.cells.market;
-  map.pack.cells.pop = snapshot.pack.cells.pop;
-  map.pack.cells.s = snapshot.pack.cells.s;
-  map.pack.cells.suitabilityBase = snapshot.pack.cells.suitabilityBase;
-  map.pack.cells.suitabilityOverride = snapshot.pack.cells.suitabilityOverride;
+  Object.assign(map.pack, snapshot.pack);
+  if (map.politics) Object.assign(map.politics, snapshot.politics);
+  if (snapshot.cells) {
+    map.economy = snapshot.economy;
+    Object.assign(map.pack.cells, snapshot.cells);
+  }
+  if (snapshot.extra) restoreLocalFields(map, snapshot.extra);
 }
 
-function writeMarkerCollection(map, markers, constraintBundle = null, featureCapture = null) {
-  const marketCapture = constraintBundle
+function writeMarkerCollection(map, markers, {resources = true, constraintBundle = null, featureCapture = null, deferPopulation = false, effects} = {}) {
+  const marketCapture = !resources ? null : constraintBundle
     ? {snapshots: mergeLockedDealMarkets(map, constraintBundle.lockedMarkets, constraintBundle.lockedDeals)}
     : captureLockedRegenerationObjects(map, OBJECT_KIND.ECONOMY_MARKET);
-  const dealCapture = constraintBundle
+  const dealCapture = !resources ? null : constraintBundle
     ? {snapshots: constraintBundle.lockedDeals}
     : captureLockedRegenerationObjects(map, OBJECT_KIND.TRADE_FLOW);
   const previousMetadata = map.markers?.metadata || {};
@@ -522,9 +512,17 @@ function writeMarkerCollection(map, markers, constraintBundle = null, featureCap
       lockedStates: constraintBundle?.lockedStates || [],
       lockedProvinces: constraintBundle?.lockedProvinces || []
     });
+    // 普通标记只影响经济潜力。重抽市场和资源会覆盖旧档的手调值。
+    if (!resources) {
+      const markerEconomy = refreshPoliticalEconomicPower(map.pack);
+      if (map.economy?.metadata) map.economy.metadata.markerEconomy = markerEconomy;
+      syncMarkerPoliticalEconomyMirrors(map);
+      return;
+    }
     if (map.options) {
       map.economy = buildEconomy(map.pack, {
         ...map.options,
+        replaceMarkerResources: true,
         lockedMarkets: marketCapture.snapshots,
         lockedDeals: dealCapture.snapshots,
         lockedStates: constraintBundle?.lockedStates || [],
@@ -538,6 +536,16 @@ function writeMarkerCollection(map, markers, constraintBundle = null, featureCap
     }
     else refreshPoliticalEconomicPower(map.pack);
     syncMarkerPoliticalEconomyMirrors(map);
+    if (map.options && !deferPopulation) {
+      const before = map.grid?.cells?.pop;
+      refreshResourcePopulation(map);
+      const after = map.grid?.cells?.pop;
+      const changed = [];
+      for (let i = 0; i < after?.length; i++) if (before?.[i] !== after[i]) changed.push(i);
+      effects.changedGridCells = changed;
+      effects.cellAttributePatch = changed.length > 0;
+      effects.derived = changed.length ? [...MARKER_COLLECTION_EFFECTS.derived, "cell-colors"] : MARKER_COLLECTION_EFFECTS.derived;
+    }
   }
 }
 

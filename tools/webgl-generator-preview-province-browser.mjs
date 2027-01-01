@@ -485,11 +485,52 @@ async function checkRefined(page, file) {
     return [visible.length, [...new Set(visible.map(it => getComputedStyle(it.glyphNodes[0]).color))].sort(),
       map.labels.styles.overrides.province?.color ?? null];
   });
+  const readLock = (p, id) => p.evaluate(id => {
+    const {renderer, editHistory, map} = window.__webglGeneratorApp;
+    const find = (kind, key) => renderer.labelItems.find(i => i.visible && i.targetKind === kind && i.targetId === key);
+    const label = find("province", id);
+    const boxes = label.glyphNodes.map(node => node.getBoundingClientRect());
+    const city = id === 77 ? find("city", 6).contentNode.getBoundingClientRect() : null;
+    const {x, y} = renderer.getLabelLayoutSnapshot("province", id);
+    return {x, y, name: label.text, locked: label.layout.locked, saved: map.labels.layout.overrides["province:" + id]?.position,
+      count: editHistory.getStats().undo, color: getComputedStyle(label.glyphNodes[0]).color, gl: renderer.gl.getError(),
+      vertical: boxes.every((b, i) => b.width > 0 && b.height > 0 && (!i || b.top > boxes[i - 1].top)),
+      overlap: city && boxes.some(b => b.left < city.right && b.right > city.left && b.top < city.bottom && b.bottom > city.top)};
+  }, id);
+  async function checkProvinceLock(id) {
+    const before = await readLock(page, id);
+    assert.equal(before.locked, false);
+    assert.equal(before.gl, 0);
+    if (id === 77) {
+      assert.equal(before.name, "小缙云村海道");
+      assert.equal(before.vertical, true);
+      assert.equal(before.overlap, false);
+    } else assert.equal(before.color, "rgb(255, 243, 234)");
+    await run("edit.labels.setPositionLock", {targetKind: "province", targetId: id}, true);
+    for (const step of ["lock", "undo", "redo", "undo"]) {
+      if (step !== "lock") await history(page, step);
+      const current = await readLock(page, id);
+      if (step === "undo") assert.deepEqual(current, before);
+      else {
+        assert.deepEqual(current.saved, {x: before.x, y: before.y});
+        assert.equal(current.locked, true);
+        assert.equal(current.count, before.count + 1);
+        assert.equal(current.gl, 0);
+        assert.equal(current.color, before.color);
+        if (id === 77) {
+          assert.equal(current.vertical, true);
+          assert.equal(current.overlap, false, "锁定省名后不得压住南埠");
+        }
+      }
+    }
+  }
   await run("layers.setVisible", "provinceLabels", true);
   assert.deepEqual(await colors(), [268, ["rgb(115, 71, 80)"], null]);
+  await checkProvinceLock(77);
   await zoom(984, 465, 4);
   const near = [42, ["rgb(255, 243, 234)", "rgb(49, 14, 29)"], null];
   assert.deepEqual(await colors(), near);
+  await checkProvinceLock(139);
   await run("layers.setViewMode", "states");
   assert.deepEqual(await colors(), [42, ["rgb(115, 71, 80)"], null]);
   await run("layers.setViewMode", "height");
@@ -522,10 +563,10 @@ async function checkRefined(page, file) {
     }
   }
   assert.deepEqual((await save(page)).labels.styles.overrides, {});
-  await checkLabelLocks(page, run, zoom);
+  await checkLabelLocks(page, run, zoom, readLock);
 }
 
-async function checkLabelLocks(page, run, zoom) {
+async function checkLabelLocks(page, run, zoom, readLock) {
   await page.click("#fit-view");
   await run("layers.setVisible", "provinceLabels", true);
   if (!await page.isVisible("#tab-management")) await page.click("#open-generation-panel");
@@ -584,17 +625,61 @@ async function checkLabelLocks(page, run, zoom) {
   await history(page, "undo");
   await zoom(984, 465, 4);
   const city = await check("city", 143, 8);
+  const province = await readLock(page, 139);
+  await run("edit.labels.setPositionLock", {targetKind: "province", targetId: 139}, true);
   const saved = await save(page);
   assert.deepEqual(saved.labels.layout.overrides["city:143"].position, city);
+  assert.deepEqual(saved.labels.layout.overrides["province:139"].position, {x: province.x, y: province.y});
   const reopened = await openPage(page.context());
   try {
     assert.deepEqual(await reopened.evaluate(() => {
       const a = window.__webglGeneratorApp;
-      return [a.map.labels.layout.overrides["city:143"].position, a.map.settlements.cities[143].name, a.editHistory.getStats().undo];
-    }), [city, "玉原", 0]);
+      return [a.map.labels.layout.overrides["city:143"].position, a.map.settlements.cities[143].name, a.editHistory.getStats().undo,
+        a.map.labels.layout.overrides["province:139"].position];
+    }), [city, "玉原", 0, {x: province.x, y: province.y}]);
+    await checkBridgeMarker(reopened);
   } finally {
     await reopened.close();
   }
+}
+
+async function checkBridgeMarker(page) {
+  const read = () => page.evaluate(async () => {
+    const {map, renderer, editHistory} = window.__webglGeneratorApp;
+    const {pack, grid} = map;
+    const digest = async value => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(value))))].join(".");
+    const columns = [];
+    for (const cells of [grid.cells, pack.cells]) {
+      for (const key of ["good", "goodSupply", "goodSource", "market", "s", "suitabilityBase", "suitabilityOverride", "pop"]) {
+        if (cells[key]) columns.push(await digest([...cells[key]]));
+      }
+    }
+    const count = rows => rows.filter(row => row?.id === 7).length;
+    const history = editHistory.getStats();
+    const picked = [...renderer.objectPickingIndex.buckets.values()].reduce((sum, bucket) => sum + count(bucket.markers), 0);
+    return {
+      present: [count(map.markers.markers), count(pack.markers), count(renderer.markerIconItems), picked,
+        document.querySelectorAll('[data-marker-id="7"].marker-map-icon').length],
+      facts: [columns, await digest(pack.burgs), await digest(pack.markets), await digest(pack.deals), await digest(map.settlements.populationPoints)],
+      marker: await digest([map.markers.markers, pack.metadata.markerResourceEconomy, map.economy.metadata.markerEconomy]),
+      history: [history.undo, history.redo]
+    };
+  });
+  const before = await read();
+  assert.deepEqual(before.present, [1, 1, 1, 1, 1]);
+  assert.deepEqual(before.history, [0, 0]);
+  const result = await page.evaluate(() => window.webglGeneratorApi.edit.markers.delete(7));
+  assert.ok(result.ok, JSON.stringify(result.error));
+  await waitForApiReady(page, 90000);
+  const deleted = await read();
+  assert.deepEqual(deleted.present, [0, 0, 0, 0, 0]);
+  assert.deepEqual(deleted.history, [1, 0]);
+  assert.notEqual(deleted.marker, before.marker);
+  assert.deepEqual(deleted.facts, before.facts, "删除普通桥梁标记不得重算旧档的人口、供给和市场");
+  await history(page, "undo");
+  assert.deepEqual(await read(), {...before, history: [0, 1]});
+  await history(page, "redo");
+  assert.deepEqual(await read(), deleted);
 }
 
 async function measureLarge(page) {

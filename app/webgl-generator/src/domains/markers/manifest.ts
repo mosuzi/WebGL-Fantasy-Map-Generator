@@ -1,12 +1,17 @@
 import type {DomainModuleManifest} from "../../core/contracts/domain-module.js";
 import {API_DOCUMENTATION, API_SCHEMA_VERSION, DEFAULT_API_BUSINESS_CODES} from "../api-manifest-evidence.js";
 
+const resourceSections = ["pack", "economy", "politics", "grid", "climate", "settlements", "society"] as const;
 const markerCommands = ["markers.add", "markers.delete", "markers.move", "markers.setNote", "markers.setVisual"] as const;
 
 export const MARKERS_WORKER_WRITE_SET = Object.freeze([
   "markers", "economy", "politics", "pack.markers", "pack.goods", "pack.markets", "pack.deals", "pack.states", "pack.provinces", "pack.burgs",
   "pack.metadata.markerResourceEconomy", "pack.metadata.resourceGoods", "pack.cells.good", "pack.cells.goodSupply", "pack.cells.goodSource", "pack.cells.market",
   "pack.cells.pop", "pack.cells.s", "pack.cells.suitabilityBase", "pack.cells.suitabilityOverride",
+  "grid.cells.s", "grid.cells.pop", "pack.cultures", "pack.religions", "society.cultures", "society.religions",
+  "settlements.populationPoints", "settlements.metadata.populationCells", "settlements.metadata.ruralPopulationPoints",
+  "climate.metadata.manualCells", "climate.metadata.manualSuitabilityCells", "climate.metadata.positiveSuitabilityCells",
+  "climate.metadata.positivePopulationCells", "climate.metadata.maxSuitability", "climate.metadata.maxPopulation",
   "military.metadata.stale", "zones.metadata.stale", "markers.metadata.stale", "economy.metadata.stale", "diplomacy.metadata.stale",
   "metadata.regeneration.markers", "metadata.derivedStale", "generationLog"
 ] as const);
@@ -15,12 +20,12 @@ export const markersManifest = {
   id: "markers",
   version: 1,
   status: "shadow",
-  canonicalSections: ["markers", "notes", "pack", "economy", "politics", "military", "zones", "diplomacy", "metadata", "generationLog"],
+  canonicalSections: ["markers", "notes", "pack", "economy", "politics", "grid", "climate", "settlements", "society", "military", "zones", "diplomacy", "metadata", "generationLog"],
   derivedSystems: [
     {id: "markers.point-layer", reads: ["markers"], writes: [], invalidatedBy: ["markers"], invalidates: ["point-layers", "picking"], scope: "affected-objects", rebuild: "gpu-patch", reuseAcrossPresentation: true, verify: "regress:markers-core"},
-    {id: "markers.resource-economy", reads: ["markers", "pack", "economy", "politics"], writes: ["pack", "economy", "politics"], invalidatedBy: ["markers", "pack", "economy"], invalidates: ["economy-demand", "object-index"], scope: "full-map", rebuild: "main-thread", reuseAcrossPresentation: true, verify: "regress:markers-resource-economy-core"}
+    {id: "markers.resource-economy", reads: ["markers", ...resourceSections], writes: [...resourceSections], invalidatedBy: ["markers", "pack", "economy"], invalidates: ["economy-demand", "object-index", "cell-colors"], scope: "full-map", rebuild: "main-thread", reuseAcrossPresentation: true, verify: "regress:markers-resource-economy-core"}
   ],
-  commands: markerCommands.map(id => ({id, writeSet: id === "markers.setNote" ? ["notes"] : id === "markers.setVisual" ? ["markers"] : id === "markers.delete" ? ["markers", "notes", "pack", "economy", "politics"] : ["markers", "pack", "economy", "politics"], undoPolicy: "required", profiles: ["interactive"]})),
+  commands: markerCommands.map(id => ({id, writeSet: id === "markers.setNote" ? ["notes"] : id === "markers.setVisual" ? ["markers"] : id === "markers.delete" ? ["markers", "notes", ...resourceSections] : ["markers", ...resourceSections], undoPolicy: "required", profiles: ["interactive"]})),
   regeneration: {id: "markers.regenerateResources", writeSet: MARKERS_WORKER_WRITE_SET, sourceRevision: "required", binding: "required", lockPolicy: "regeneration-lock-protection", replacementPolicy: "mixed"},
   workerTasks: [{id: "markers.regeneration-worker", task: "regeneration.compute", resultKinds: ["markers"], writeSet: MARKERS_WORKER_WRITE_SET, bindingPolicy: "pre-commit", patchPolicy: "domain-policy-required"}],
   queries: [

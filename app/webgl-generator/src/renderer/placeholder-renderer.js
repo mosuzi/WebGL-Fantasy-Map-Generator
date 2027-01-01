@@ -2755,7 +2755,8 @@ export class PlaceholderMapRenderer {
     if (!this.map) return;
     const startedAt = performance.now();
     const resourceBinding = binding || this.labelLayoutResourceOwner || this.activeRenderResourceBinding || this.surfaceResourceOwner;
-    if (options.militaryOnly && this.refreshMilitaryRoster()) {
+    if ((Number.isInteger(options.markerId) && this.refreshMarkerRoster(options.markerId))
+      || (options.militaryOnly && this.refreshMilitaryRoster())) {
       if (resourceBinding) adoptOverlayLabelResourceBinding(this, resourceBinding);
       this.refreshCityLayerOverlay();
       return;
@@ -2861,6 +2862,30 @@ export class PlaceholderMapRenderer {
     if (JSON.stringify(next) === JSON.stringify(this.unitPreferences)) return;
     this.unitPreferences = next;
     this.refreshMilitaryIconLabels();
+  }
+
+  refreshMarkerRoster(id) {
+    // 标记在地名、城市之后避让，增删单个标记不需要重新排版它们。
+    const end = this.militaryIconItems[0]?.node || this.selectionMarker;
+    if (!this.overlay || end?.parentNode !== this.overlay) return false;
+    const previous = new Map(this.markerIconItems.map(item => [item.id, item]));
+    const sources = getMarkerIconItems(this.map);
+    const items = sources.map(source => {
+      const item = previous.get(source.id);
+      if (!item || source.id === id) return createMarkerIconItem(this.canvas.ownerDocument, source, this.visualTheme);
+      previous.delete(source.id);
+      return Object.assign(item, source);
+    });
+    for (const item of previous.values()) item.node.remove();
+    let next = end;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const node = items[i].node;
+      if (node.nextSibling !== next) this.overlay.insertBefore(node, next);
+      next = node;
+    }
+    this.markerIconItems = items;
+    this.markerIconCount = items.length;
+    return true;
   }
 
   refreshMilitaryRoster() {
@@ -5595,19 +5620,9 @@ export class PlaceholderMapRenderer {
     const markerIconItems = retainedIconStart ? this.markerIconItems : [];
     for (let index = 0; !retainedIconStart && index < markerSources.length; index++) {
       const item = markerSources[index];
-      const node = documentRef.createElement("span");
-      node.className = markerIconClassName(item);
-      node.title = item.tooltip;
-      node.setAttribute("aria-label", item.tooltip);
-      node.dataset.markerId = String(item.id);
-      node.dataset.markerCategory = item.category || "marker";
-      applyMarkerIconPalette(node, item, this.visualTheme);
-      const content = documentRef.createElement("span");
-      content.className = "marker-map-icon-content map-overlay-fixed-content";
-      content.innerHTML = markerIconSvg(item);
-      node.append(content);
-      fragment.append(node);
-      markerIconItems.push({...item, node, box: null, visible: false, buffered: false});
+      const icon = createMarkerIconItem(documentRef, item, this.visualTheme);
+      fragment.append(icon.node);
+      markerIconItems.push(icon);
       await gate.checkpoint("marker-icons", index + 1, markerSources.length);
     }
 
@@ -5839,19 +5854,9 @@ export class PlaceholderMapRenderer {
       return;
     }
     this.markerIconItems = getMarkerIconItems(map).map(item => {
-      const node = documentRef.createElement("span");
-      node.className = markerIconClassName(item);
-      node.title = item.tooltip;
-      node.setAttribute("aria-label", item.tooltip);
-      node.dataset.markerId = String(item.id);
-      node.dataset.markerCategory = item.category || "marker";
-      applyMarkerIconPalette(node, item, this.visualTheme);
-      const content = documentRef.createElement("span");
-      content.className = "marker-map-icon-content map-overlay-fixed-content";
-      content.innerHTML = markerIconSvg(item);
-      node.append(content);
-      fragment.append(node);
-      return {...item, node, box: null, visible: false, buffered: false};
+      const icon = createMarkerIconItem(documentRef, item, this.visualTheme);
+      fragment.append(icon.node);
+      return icon;
     });
     this.militaryIconItems = getMilitaryIconItems(map, this.unitPreferences).map(item => {
       const node = documentRef.createElement("span");
@@ -5993,10 +5998,10 @@ export class PlaceholderMapRenderer {
           zoomChangesIcons: zoomIcons && ((saved, current) => zoomIcons.some(icon =>
             boxesOverlap(icon, saved, 5) !== boxesOverlap(icon, current, 5))),
           heightOptions: this.colorMode === "height" ? this.viewOptions : null,
-          fixedPlacement: (label, point) => label.manualPath
+          fixedPlacement: (label, point, obstacles, peers) => label.manualPath
             ? manualLabelPlacement(label, point, label.manualPath, rect.width * scale / this.map.metadata.graphWidth,
               rect.height * scale / this.map.metadata.graphHeight, scale)
-            : resolvePoliticalLabelPlacement({item: label, screen: point, locked: true, obstacles: occupied, peers: occupiedStates, padding})
+            : resolvePoliticalLabelPlacement({item: label, screen: point, locked: true, obstacles, peers, padding})
         });
       }
       if (preparePan && provinceLabel) return;
@@ -6100,7 +6105,7 @@ export class PlaceholderMapRenderer {
       if (item.node.dataset.labelPath !== path) item.node.dataset.labelPath = path;
       if (item.node.dataset.labelCandidate !== candidate) item.node.dataset.labelCandidate = candidate;
       if (provinceLabel) {
-        const ink = provinceInk && politicalPlacement && !item.manualPath && !item.layout?.locked ? provinceInk(politicalPlacement) : null;
+        const ink = provinceInk && politicalPlacement && !item.manualPath && (!item.layout?.locked || !item.rotation) ? provinceInk(politicalPlacement) : null;
         setStylePropertyIfChanged(item.node, "--label-color", ink ?? item.resolvedStyle.color);
         setStylePropertyIfChanged(item.node, "--province-label-collision-opacity", String(PROVINCE_COLLISION_OPACITY));
       }
@@ -7107,6 +7112,7 @@ function appendPoliticalGlyphs(contentNode, characters, styleType) {
 }
 
 function applyPoliticalLabelPlacement(item, placement, baseScreen = placement.anchor) {
+  const prior = item.politicalPlacementSnapshot;
   applyFixedScreenLabelPlacement(item.node, baseScreen, placement.anchor);
   item.politicalOffsetX = placement.anchor.x - baseScreen.x;
   item.politicalOffsetY = placement.anchor.y - baseScreen.y;
@@ -7147,6 +7153,9 @@ function applyPoliticalLabelPlacement(item, placement, baseScreen = placement.an
     const glyph = item.glyphNodes[index];
     const layout = placement.glyphs[index];
     if (!layout) continue;
+    // 纯平移会改变命中框的屏幕坐标，但同一个省名的字形相对位置通常不变。
+    const previous = item.targetKind === "province" && prior?.glyphs[index];
+    if (previous && previous.x === layout.x && previous.y === layout.y && previous.angle === layout.angle) continue;
     setStylePropertyIfChanged(glyph, "--glyph-x", overlayCoordinateValue(layout.x));
     setStylePropertyIfChanged(glyph, "--glyph-y", overlayCoordinateValue(layout.y));
     setStylePropertyIfChanged(glyph, "--label-rotation", `${layout.angle}deg`);
@@ -7535,6 +7544,21 @@ function reusableIconNodes(overlay, sources, items) {
     }
     return true;
   });
+}
+
+function createMarkerIconItem(documentRef, item, theme) {
+  const node = documentRef.createElement("span");
+  node.className = markerIconClassName(item);
+  node.title = item.tooltip;
+  node.setAttribute("aria-label", item.tooltip);
+  node.dataset.markerId = String(item.id);
+  node.dataset.markerCategory = item.category || "marker";
+  applyMarkerIconPalette(node, item, theme);
+  const content = documentRef.createElement("span");
+  content.className = "marker-map-icon-content map-overlay-fixed-content";
+  content.innerHTML = markerIconSvg(item);
+  node.append(content);
+  return {...item, node, box: null, visible: false, buffered: false};
 }
 
 function getMarkerIconItems(map) {

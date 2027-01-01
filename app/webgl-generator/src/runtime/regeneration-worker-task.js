@@ -8,13 +8,14 @@ import {finalizeSettlements, regenerateSettlementsWithinPolitics, settlementScop
 import {finalizeSocietyReligions} from "../generator/society.js";
 import {buildZones} from "../generator/zones.js";
 import {executeRenderPreparationTask} from "../renderer/render-preparation.js";
-import {mergePreparedGridSurface} from "./generated-map-geometry-handoff.js";
+import {mergeRegeneratedGridSurface} from "./generated-map-geometry-handoff.js";
 import {captureClimatePopulation, restoreClimatePopulation} from "./climate-population-preservation.js";
 import {createRegenerateDiplomacyCommand} from "./diplomacy-edit-commands.js";
 import {rebuildFeatureTopology} from "./feature-topology-edit-commands.js";
 import {createDomainPatch, createDomainPatchCommand, createMapReplacementCommand} from "./domain-patch.js";
 import {createRegenerationResult} from "./height-derived-rebuild.js";
 import {ensureLabelStore} from "./label-edit-commands.js";
+import {refreshResourcePopulation} from "./suitability-edit-commands.js";
 import {createRegenerateResourceMarkersCommand} from "./marker-edit-commands.js";
 import {createRegenerateMilitaryCommand, refreshMergedMilitary} from "./military-edit-commands.js";
 import {compareMilitaryVariation, snapshotMilitaryVariation} from "./military-regeneration-variation.js";
@@ -86,6 +87,10 @@ const WRITE_SETS = Object.freeze({
     "markers", "economy", "politics", "pack.markers", "pack.goods", "pack.markets", "pack.deals", "pack.states", "pack.provinces", "pack.burgs",
     "pack.metadata.markerResourceEconomy", "pack.metadata.resourceGoods", "pack.cells.good", "pack.cells.goodSupply", "pack.cells.goodSource", "pack.cells.market",
     "pack.cells.pop", "pack.cells.s", "pack.cells.suitabilityBase", "pack.cells.suitabilityOverride",
+    "grid.cells.s", "grid.cells.pop", "pack.cultures", "pack.religions", "society.cultures", "society.religions",
+    "settlements.populationPoints", "settlements.metadata.populationCells", "settlements.metadata.ruralPopulationPoints",
+    "climate.metadata.manualCells", "climate.metadata.manualSuitabilityCells", "climate.metadata.positiveSuitabilityCells",
+    "climate.metadata.positivePopulationCells", "climate.metadata.maxSuitability", "climate.metadata.maxPopulation",
     ...SYSTEM_STALE_WRITE_SET, "metadata.regeneration.markers", "metadata.derivedStale", ...COMMON_WRITE_SET
   ]),
   diplomacy: Object.freeze([
@@ -230,6 +235,7 @@ async function runRegenerationHistoryTransition(map, payload, context) {
           binding: payload.render.binding || context.binding || null
         }, context)
       : null;
+    mergeRegeneratedGridSurface(payload.render, preparedRender);
     context.checkpoint?.();
     return {
       kind: "regeneration-history",
@@ -278,9 +284,7 @@ async function runRegenerationReplacementHistoryTransition(map, payload, context
           binding: payload.render.binding || context.binding || null
         }, context)
       : null;
-    if (payload.render?.surfaceComposition === "core" && preparedRender?.layers.shoreSurface) {
-      mergePreparedGridSurface(preparedRender, {allowExplicitIds: true});
-    }
+    mergeRegeneratedGridSurface(payload.render, preparedRender);
     context.checkpoint?.();
     return {
       kind: "regeneration-replacement-history",
@@ -324,7 +328,7 @@ function regenerateMapAttribute(map, kind, options, preserved, militaryBefore) {
     case "cities": return regenerateCities(map, protectedOptions, preserved);
     case "states": return regenerateStates(map, protectedOptions);
     case "provinces": return regenerateProvinces(map, protectedOptions);
-    case "markers": return regenerateMarkers(map, protectedOptions);
+    case "markers": return regenerateMarkers(map, protectedOptions, preserved);
     case "diplomacy": return regenerateDiplomacy(map, protectedOptions);
     case "religions": return regenerateReligions(map, protectedOptions);
     case "military": return regenerateMilitary(map, protectedOptions, militaryBefore);
@@ -512,7 +516,7 @@ function regenerationRefresh(kind) {
     cities: {derived: ["point-layers", "labels", "route-mesh", "object-panels", "object-index"], picking: "all"},
     states: {derived: ["cell-colors", "political-boundaries", "point-layers", "labels", "route-mesh", "object-panels", "object-index"], picking: "all"},
     provinces: {derived: ["cell-colors", "political-boundaries", "point-layers", "labels", "route-mesh", "object-panels", "object-index"], picking: "all"},
-    markers: {derived: ["point-layers", "object-panels", "object-index"], picking: "all"},
+    markers: {derived: ["cell-colors", "point-layers", "object-panels", "object-index"], picking: "all"},
     diplomacy: {derived: ["cell-colors", "line-layers", "labels", "object-panels", "object-index"], picking: "all"},
     religions: {derived: ["cell-colors", "object-panels", "object-index"], picking: "all"},
     military: {derived: ["point-layers", "line-layers", "labels", "object-panels", "object-index"], picking: "all"},
@@ -818,20 +822,22 @@ function regenerateReligions(map, options = {}) {
   };
 }
 
-function regenerateMarkers(map, options = {}) {
+function regenerateMarkers(map, options, preserved) {
   if (!map?.pack?.cells?.i?.length || !Array.isArray(map?.markers?.markers)) {
     return regenerationResult("markers", "未执行", "当前地图缺少可生成资源点的 pack cells 或标记容器。");
   }
   const beforeResources = map.markers?.metadata?.resourceMarkers || 0;
   const beforePotential = map.markers?.metadata?.resourcePotential || 0;
   const salt = peekRegenerationSalt(map, "markers");
-  const command = createRegenerateResourceMarkersCommand({salt, constraintBundle: options.constraintBundle || null});
+  const command = createRegenerateResourceMarkersCommand({salt, constraintBundle: options.constraintBundle || null, deferPopulation: true});
   if (command.isNoop?.({map})) return regenerationResult("markers", "未执行", "当前地图缺少可用 pack 语义图或标记集合，无法重生成资源点。");
   nextRegenerationSalt(map, "markers");
   command.apply({map});
   markDerivedFresh(map, ["markers", "economy"]);
   markDerivedStale(map, ["military", "diplomacy"]);
   return () => {
+    // 锁对象先归还，再按最终领土汇总人口。这里的锁仓仍对生成器隐藏。
+    refreshResourcePopulation(map, preserved);
     refreshGenerationSummary(map);
     appendGenerationLog(map, `regenerate resources: salt=${salt}, resources=${map.markers.metadata.resourceMarkers}, resourcePotential=${map.markers.metadata.resourcePotential}, markerResourceDeals=${map.economy?.metadata?.resourceTrade?.markerResourceDeals || 0}`);
     return regenerationResult("markers", `资源点已按当前地形、河流、生物群系、温度和降水约束重算（扰动 #${salt}）：${beforeResources} -> ${map.markers.metadata.resourceMarkers}；资源潜力 ${beforePotential} -> ${map.markers.metadata.resourcePotential}`, "已刷新资源 marker、正式货物来源、市场库存、交易、国家/省份资源潜力、点图层、对象索引和统计；军事与外交已标记为待派生。");

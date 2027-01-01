@@ -136,6 +136,17 @@ assert(!upright.collides && upright.glyphs.every((g, i, all) => g.angle === 0 &&
   "狭长留白中须使用竖排且保持字形直立");
 assert.equal(upright.glyphs.map(g => g.character).join(""), provinceItem.text);
 const obstacleParts = {left: 200, right: 440, top: 0, bottom: 360, parts: corridor};
+for (const blocked of [{obstacles: corridor}, {peers: [obstacleParts]}]) {
+  const locked = resolvePoliticalLabelPlacement({item: provinceItem, screen, locked: true, ...blocked});
+  assert.deepEqual(locked.anchor, screen);
+  assert.equal(locked.collides, false);
+  assert.deepEqual(locked.glyphs, upright.glyphs, "仅锁定位置时不能让横排盖住已有字形");
+}
+for (const [item, angle] of [[{...provinceItem, rotation: 24}, 24], [{...provinceItem, text: "南 Gate"}, 0]]) {
+  const locked = resolvePoliticalLabelPlacement({item, screen, locked: true, obstacles: corridor});
+  assert.deepEqual(locked.anchor, screen);
+  assert.ok(locked.glyphs.every(g => g.angle === angle && (angle || g.y === 0)), "手工角度及混排方向应保留");
+}
 assert.deepEqual(resolvePoliticalLabelPlacement({item: provinceItem, screen, viewport, peers: [obstacleParts]}).anchor,
   upright.anchor, "避让政治标签应使用逐字区域，允许标签穿过空白");
 const grid = {
@@ -178,6 +189,22 @@ assert.equal(gridCellForLabel(grid, 55, 30), 1, "缺少邻接时必须回退到�
   const options = {map, items, project: (x, y) => ({x, y}), rect: {width: 100, height: 60}, scale: 1,
     viewport: {left: 0, top: 0, right: 100, bottom: 60}, obstacles: [], states: [], padding: 5};
   const place = () => placeProvinceLabels(options);
+  const firstLock = {...make(17, 28), layout: {locked: true}};
+  const secondLock = {...make(18, 46), layout: {locked: true}};
+  const pinned = {...options, items: [firstLock, secondLock], cacheKey: {}, padding: 0,
+    fixedPlacement: (item, screen, obstacles, peers) => resolvePoliticalLabelPlacement({item, screen, obstacles, peers, locked: true})};
+  const pins = placeProvinceLabels(pinned);
+  assert.equal(pins.size, 2);
+  assert.equal(pins.get(firstLock).rotation, 0);
+  assert.equal(pins.get(secondLock).rotation, 90, "先锁定的省名也应参与后一个省名的避让");
+  assert.equal(placeProvinceLabels(pinned), pins);
+  secondLock.x = firstLock.x;
+  const coincident = placeProvinceLabels(pinned);
+  assert.equal(coincident.size, 2);
+  assert.equal(coincident.get(secondLock).collides, true, "同一锚点上的必显省名应保留碰撞提示");
+  assert.deepEqual(coincident.get(firstLock).anchor, coincident.get(secondLock).anchor);
+  firstLock.layout.locked = false;
+  assert.deepEqual(placeProvinceLabels(pinned), placeProvinceLabels({...pinned, cacheKey: null}), "解锁后必须重新避让");
   const check = (placed, label) => {
     const {anchor, glyphs} = placed.get(label);
     const cell = locateGridPoint(grid, anchor.x, anchor.y).cell;

@@ -1,5 +1,6 @@
 import {captureLocalFields, localFieldPaths, restoreLocalFields} from "./local-edit-fields.js";
 import {invalidateSuitabilityStats, readEditedSuitabilityStats, touchSuitabilityStats} from "./suitability-stat-index.js";
+import {buildPopulationPoints} from "../generator/settlements.js";
 import {packCellsForGrid} from "./grid-pack-index.js";
 import {
   applySuitabilityOverrides,
@@ -196,11 +197,30 @@ export function refreshSuitabilityDerived(map, {markStale = true, preservePopula
   invalidateSuitabilityStats(map);
   // 载入旧档时直接保留城外人口列，避免重算后再整列覆盖玩家的手动调整。
   const suitability = applySuitabilityOverrides(map.pack, {preservePopulation});
+  const summary = refreshPopulationMirrors(map, suitability.manualCells, preservePopulation ? map.regenerationLocks?.entries : undefined);
+  if (markStale) markSuitabilityStale(map);
+  return summary;
+}
+
+// 资源加成和显式锁合并都晚于初次人口分布。按最终事实刷新，不能再从适居度推算玩家的人口。
+export function refreshResourcePopulation(map, preserved) {
+  if (!map.pack?.cells?.g?.length || !map.grid?.cells) return;
+  invalidateSuitabilityStats(map);
+  let manualCells = 0;
+  for (const value of map.pack.cells.suitabilityOverride || []) if (value >= 0) manualCells++;
+  refreshPopulationMirrors(map, manualCells, map.regenerationLocks?.entries, preserved);
+  if (!map.settlements?.metadata || !map.grid.points || !map.features) return;
+  const points = buildPopulationPoints(map.grid, map.features, map.grid.cells.pop);
+  map.settlements.populationPoints = points;
+  map.settlements.metadata.ruralPopulationPoints = points.length;
+}
+
+function refreshPopulationMirrors(map, manualCells, locks, preserved) {
   mirrorSuitabilityPopulationToGrid(map.grid, map.pack);
   const packSuitability = map.pack.cells.s || [];
   const packPopulation = map.pack.cells.pop || [];
   const summary = {
-    manualCells: suitability.manualCells,
+    manualCells,
     positiveSuitabilityCells: countPositive(packSuitability),
     positivePopulationCells: countPositive(packPopulation),
     maxSuitability: maxValue(packSuitability),
@@ -209,8 +229,7 @@ export function refreshSuitabilityDerived(map, {markStale = true, preservePopula
   map.climate ||= {};
   map.climate.metadata = {...(map.climate.metadata || {}), ...summary, manualSuitabilityCells: summary.manualCells};
   if (map.settlements?.metadata) map.settlements.metadata.populationCells = countPositive(map.grid.cells.pop);
-  refreshRuralPopulationStores(map, preservePopulation ? map.regenerationLocks?.entries : undefined);
-  if (markStale) markSuitabilityStale(map);
+  refreshRuralPopulationStores(map, locks, preserved);
   return summary;
 }
 
@@ -329,7 +348,7 @@ export function refreshSuitabilityGridCell(map, gridCell) {
   map.grid.cells.pop[gridCell] = round(population, 3);
 }
 
-function refreshRuralPopulationStores(map, locks = []) {
+function refreshRuralPopulationStores(map, locks = [], bundle) {
   const configs = [
     {field: "state", stores: [map.politics?.states, map.pack?.states]},
     {field: "province", stores: [map.politics?.provinces, map.pack?.provinces]},
@@ -340,7 +359,7 @@ function refreshRuralPopulationStores(map, locks = []) {
     // 存档中的锁定对象保留已有统计。旧档缺失值仍从格子补全，显式编辑另走更新流程。
     const locked = locks.filter(ref => ref?.kind === config.field).map(ref => Number(ref.id));
     for (const store of uniqueArrays(config.stores)) {
-      const preserved = new Set(locked.filter(id => Number.isFinite(store[id]?.rural)));
+      const preserved = new Set(bundle ? bundle.ids(config.field).map(Number) : locked.filter(id => Number.isFinite(store[id]?.rural)));
       for (const item of store) {
         if (item && !item.removed && Number(item.i ?? item.id) >= 0 && !preserved.has(Number(item.i ?? item.id))) item.rural = 0;
       }

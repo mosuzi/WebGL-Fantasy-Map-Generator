@@ -14187,7 +14187,7 @@ async function regenerateMapAttributeViaWorker(state, documentRef, kind, options
 
 // 这些操作会在保留地图对象的情况下替换格子数据或调色板来源。
 const CELL_ATTRIBUTE_MUTATIONS = new Set([
-  "population", "states", "provinces", "religions", "rivers", "features", "diplomacy",
+  "population", "states", "provinces", "religions", "rivers", "features", "diplomacy", "markers",
   "culture-expansion", "religion-expansion", "climate-downstream", "ocean-current-world", "grid-topology"
 ]);
 
@@ -14420,7 +14420,7 @@ async function executeWorkerMapMutation(state, documentRef, mutation, operation 
         signal: operation?.signal,
         preserveRoutePicking: Boolean(mutation.preserveRoutePicking),
         populationSurface: renderRequest.surfaceTransferMode === "population-column",
-        replaceWorldGeometry: targetKind === "ocean-current-world" && renderRequest.surfaceComposition === "core",
+        replaceWorldGeometry: renderRequest.surfaceComposition === "core",
         // 局部高度更新按格提交，完整重建及其历史则可能替换整列归属和气候数据。
         refreshCellAttributes: CELL_ATTRIBUTE_MUTATIONS.has(targetKind)
           || (targetKind === "height-derived" && Boolean(output.preparedRender.layers?.surface)),
@@ -14973,8 +14973,8 @@ function createWorkerRegenerationRenderRequest(state, targetKind, binding, layer
   const renderer = state.renderer;
   const canvasSize = renderer?.canvasSize || {};
   let requestedLayers = Array.isArray(layers) ? [...layers] : renderPreparationLayersForRegeneration(targetKind);
-  // 仅完整世界替换及其历史沿用首次载图的紧凑网格。调试模式、局部操作与切换视图的补绘仍独立准备。
-  const compactWorld = sourceRevisionDelta === 1 && targetKind === "ocean-current-world"
+  // 完整派生和历史回放沿用载图时的紧凑网格，避免在撤销时改用另一套高度三角形。
+  const compactWorld = sourceRevisionDelta === 1 && ["ocean-current-world", "climate-downstream", "height-derived"].includes(targetKind)
     && renderer?.politicalMeshDebugMode === "none" && renderer.canPresentGpuResidentColorMode?.(renderer.colorMode)
     && RENDER_PREPARATION_LAYERS.every(layer => requestedLayers.includes(layer));
   if (compactWorld) requestedLayers = INITIAL_MAP_IMPORT_RENDER_LAYERS.filter(layer => layer !== "political");

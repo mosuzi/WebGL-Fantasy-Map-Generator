@@ -5,6 +5,7 @@ import {createPoliticalLabelGlyphLayout, placePoliticalGlyphs, restorePoliticalL
 // 只在默认高度图的近景调用。按整词的中位底色选一种墨色，避免逐字变色或向存档写入显示样式。
 export function provinceInkSampler(map, origin, rect, scale, viewOptions) {
   const {grid, metadata} = map;
+  const luminance = new Map();
   const sx = rect.width * scale / metadata.graphWidth, sy = rect.height * scale / metadata.graphHeight;
   const linear = c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
   return ({anchor, glyphs}) => {
@@ -15,8 +16,12 @@ export function provinceInkSampler(map, origin, rect, scale, viewOptions) {
       if (x < 0 || y < 0 || x > metadata.graphWidth || y > metadata.graphHeight) continue;
       const height = grid.cells.h?.[gridCellForLabel(grid, x, y, metadata)];
       if (!Number.isFinite(height)) continue;
-      const rgb = colorForHeight(height, map.layers || {}, viewOptions);
-      if (rgb) levels.push(0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2]));
+      if (!luminance.has(height)) {
+        const rgb = colorForHeight(height, map.layers || {}, viewOptions);
+        if (!rgb) continue;
+        luminance.set(height, 0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2]));
+      }
+      levels.push(luminance.get(height));
     }
     if (!levels.length) return null;
     levels.sort((a, b) => a - b);
@@ -42,7 +47,7 @@ function landSites(map, origin, rect, scale, owners, heightOptions, previousGrou
     const wx = (x - origin.x) / sx, wy = (y - origin.y) / sy;
     if (wx < 0 || wy < 0 || wx > metadata.graphWidth || wy > metadata.graphHeight) return -1;
     const i = gridCellForLabel(grid, wx, wy, metadata);
-    return i !== null && isLandCell(i, map) ? i : -1;
+    return i !== null && (owners ? owners[i] >= 0 : isLandCell(i, map)) ? i : -1;
   }
   function owner(x, y, site) {
     if (site?.owner !== undefined) return site.owner;
@@ -53,9 +58,15 @@ function landSites(map, origin, rect, scale, owners, heightOptions, previousGrou
     return cell < 0 ? -1 : ids[cell] || 0;
   }
   // 山地可能和字色相近。仅在高度视图为自动省名择位，不改变字色、描边或透明度。
+  const heightColors = new Map();
   function contrastCost(cell, ink) {
     if (!ink || cell < 0) return 0;
-    const color = colorForHeight(grid.cells.h[cell], map.layers || {}, heightOptions);
+    const height = grid.cells.h[cell];
+    let color = heightColors.get(height);
+    if (!color) {
+      color = colorForHeight(height, map.layers || {}, heightOptions);
+      heightColors.set(height, color);
+    }
     const delta = Math.max(Math.abs(color[0] - ink[0]), Math.abs(color[1] - ink[1]), Math.abs(color[2] - ink[2]));
     return Math.max(0, 0.18 - delta) * 65;
   }
@@ -75,10 +86,10 @@ function landSites(map, origin, rect, scale, owners, heightOptions, previousGrou
     }
     return out;
   }
-  function inset({x, y, ring}, visit) {
+  function inset({x, y, ring, cell}, visit) {
     for (const v of ring) {
       const p = grid.vertices.p[v];
-      visit(x * 0.1 + (origin.x + p[0] * sx) * 0.9, y * 0.1 + (origin.y + p[1] * sy) * 0.9);
+      visit(x * 0.1 + (origin.x + p[0] * sx) * 0.9, y * 0.1 + (origin.y + p[1] * sy) * 0.9, {cell});
     }
   }
   return {groups, owner, at, contrastCost, centers, inset};
@@ -221,11 +232,15 @@ function bestSite(row, sites, fixed, reserved) {
 // 同一张图的选中框与详情刷新可能连续触发多次绘制。仅在标签、投影、遮挡和实际陆格归属
 // 均未改变时复用上次排版。格子列会被画笔原地改写，不能只检查数组引用。
 const lastLayouts = new WeakMap();
+// 锁定后仍需复用排版，但不能覆盖撤销时要恢复的缩放落点。每份标签列表各保留一份。
+const lockedLayouts = new WeakMap();
 
 // 局部编辑会替换列表，但保留其余标签。让缓存跟随列表释放，避免整图历史长期持有旧 DOM。
 export function retainProvinceLayout(previous, next) {
-  const cached = lastLayouts.get(previous);
-  if (cached) lastLayouts.set(next, cached);
+  for (const layouts of [lastLayouts, lockedLayouts]) {
+    const cached = layouts.get(previous);
+    if (cached) layouts.set(next, cached);
+  }
 }
 
 function layoutInputs(items, origin, rect, scale, viewport, obstacles, states, padding) {
@@ -233,9 +248,9 @@ function layoutInputs(items, origin, rect, scale, viewport, obstacles, states, p
     viewport.left, viewport.right, viewport.top, viewport.bottom, obstacles.length, states.length];
   for (const item of items) {
     if (item.targetKind !== "province") continue;
-    if (item.manualPath || item.layout?.locked || item.rotation) return null;
+    if (item.manualPath || item.rotation) return null;
     const style = item.resolvedStyle;
-    values.push(item, item.text, item.targetId, item.x, item.y, item.minScale, style.color, style.opacity, style.fontSize,
+    values.push(item, item.text, item.targetId, item.x, item.y, item.minScale, Boolean(item.layout?.locked), style.italic, style.color, style.opacity, style.fontSize,
       style.letterSpacing, style.strokeWidth, style.shadowOffsetX, style.shadowOffsetY, style.shadowBlur);
   }
   for (const group of [obstacles, states]) for (const box of group) {
@@ -286,7 +301,8 @@ export function placeProvinceLabels({map, items, project, rect, scale, viewport,
   const projection = inputs && [origin.x, origin.y, rect.width, rect.height, scale, map.metadata.graphWidth, map.metadata.graphHeight,
     Boolean(height), heightOptions?.visualTheme, grid.cells.v, grid.vertices.p];
   if (inputs) inputs.push(...projection);
-  const cached = inputs && lastLayouts.get(cacheKey);
+  const layouts = inputs && items.some(item => item.targetKind === "province" && item.layout?.locked) ? lockedLayouts : lastLayouts;
+  const cached = inputs && layouts.get(cacheKey);
   if (holdPositions && cached?.grid === grid && equalInputs(cached.inputs, inputs)) return cached.result;
   const changed = cached?.grid === grid && Boolean(height) === Boolean(cached.heights)
     ? changedOwners(map, cached.owners, cached.heights) : null;
@@ -308,8 +324,9 @@ export function placeProvinceLabels({map, items, project, rect, scale, viewport,
     const near = {left: screen.x - reach, top: screen.y - reach, right: screen.x + reach, bottom: screen.y + reach};
     if (!overlaps(near, viewport)) continue;
     if (item.layout?.locked || item.manualPath || item.rotation) {
-      const position = fixedPlacement?.(item, screen);
+      const position = fixedPlacement?.(item, screen, obstacles, blockers.slice(obstacles.length));
       if (position) {
+        position.box.parts ??= position.glyphs.filter(g => g.character.trim()).map(g => g.box);
         result.set(item, position);
         blockers.push(position.box);
       }
@@ -348,7 +365,7 @@ export function placeProvinceLabels({map, items, project, rect, scale, viewport,
     Object.assign(row, {fixed, layouts});
     if (searches) {
       const style = item.resolvedStyle;
-      const signature = [item.targetId, item.text, row.screen.x, row.screen.y, size, style.color, style.letterSpacing,
+      const signature = [item.targetId, item.text, row.screen.x, row.screen.y, size, style.color, style.letterSpacing, style.italic,
         style.strokeWidth, style.shadowOffsetX, style.shadowOffsetY, style.shadowBlur];
       const prior = previous?.get(item);
       if (prior && !changed.has(item.targetId) && equalInputs(prior.signature, signature)) row.previous = prior;
@@ -416,6 +433,6 @@ export function placeProvinceLabels({map, items, project, rect, scale, viewport,
     row.position = saved;
     result.set(row.item, saved);
   }
-  if (inputs) lastLayouts.set(cacheKey, {inputs, projection, searches, grid, owners, groups: sites.groups, heights: sameLand ? cached.heights : height?.slice(), result});
+  if (inputs) layouts.set(cacheKey, {inputs, projection, searches, grid, owners, groups: sites.groups, heights: sameLand ? cached.heights : height?.slice(), result});
   return result;
 }

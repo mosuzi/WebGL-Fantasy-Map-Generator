@@ -69,7 +69,7 @@ async function generateAndPrepare(payload, context, terrain) {
   const handoffEncodeMs = adoption ? roundTaskMs(taskNow() - handoffStartedAt) : 0;
   const render = terrain ? {...payload.render, layers: payload.render.layers.filter(layer => !["shore", "shore-surface", "surface"].includes(layer)), lineComposition: "core"} : payload.render;
   const preparedRender = render
-    ? await executeRenderPreparationTask({...render, map}, context)
+    ? await executeRenderPreparationTask({...render, map}, terrain ? {...context, routeShoreSurface: terrain.routeShoreSurface} : context)
     : null;
   if (render?.surfaceTransferMode === "gpu-resident-compact") preparedRender.layers.cellAttributes = buildCellAttributeSnapshot(map, render.viewOptions);
   const terrainTimings = terrain ? await terrain.merge(preparedRender, map, context.renderCache) : null;

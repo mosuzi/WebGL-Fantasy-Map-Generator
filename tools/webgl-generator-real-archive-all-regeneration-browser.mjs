@@ -78,14 +78,17 @@ try {
       window.__webglGeneratorHealth?.clear?.();
       await settle();
       window.__webglGeneratorHealth?.clear?.();
+      const withResources = ["markers", "height-downstream", "height-all", "climate-downstream", "ocean-current-world", "seafloor-reset"].includes(currentEntry.kind);
       const before = snapshot();
+      const firstFrame = withResources && await captureFrame();
       const lockBefore = lockedCityBeforeImage();
       await settle();
       window.__webglGeneratorHealth?.clear?.();
       const startedAt = performance.now();
       const response = await run(currentEntry);
       await settle();
-      const after = snapshot();
+      const after = snapshot(withResources);
+      const appliedFrame = withResources && await captureFrame();
       await settle();
       const operationHealth = healthErrors();
       assertNoHealth(operationHealth, `${currentEntry.id}:operation`);
@@ -100,6 +103,7 @@ try {
       unwrap(await api.history.undo(), `${currentEntry.id}:undo`);
       await settle();
       const undone = snapshot();
+      if (withResources && firstFrame !== await captureFrame()) throw new Error(`${currentEntry.id} 撤销后的画布像素与操作前不同`);
       await settle();
       const undoHealth = healthErrors();
       assertNoHealth(undoHealth, `${currentEntry.id}:undo`);
@@ -111,7 +115,8 @@ try {
       window.__webglGeneratorHealth?.clear?.();
       unwrap(await api.history.redo(), `${currentEntry.id}:redo`);
       await settle();
-      const redone = snapshot();
+      const redone = snapshot(withResources);
+      if (withResources && appliedFrame !== await captureFrame()) throw new Error(`${currentEntry.id} 重做后的画布像素与提交后不同`);
       await settle();
       const redoHealth = healthErrors();
       assertNoHealth(redoHealth, `${currentEntry.id}:redo`);
@@ -159,17 +164,65 @@ try {
         throw new Error(`未知入口 ${item.id}`);
       }
 
-      function snapshot() {
+      async function captureFrame() {
+        const renderer = app.renderer, gl = renderer.gl;
+        const values = renderer.cellAttributeStore.snapshot.numeric;
+        for (let i = 0; i < app.map.grid.cells.pop.length; i++) {
+          if (Math.fround(app.map.grid.cells.pop[i]) !== values[i * 4]) throw new Error(`${currentEntry.id} 人口纹理与格子 #${i} 不一致`);
+        }
+        renderer.draw({updateOverlay: false});
+        const pixels = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
+        gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        if (gl.getError() !== gl.NO_ERROR) throw new Error(`${currentEntry.id} 画布读回异常`);
+        return [renderer.colorMode, gl.drawingBufferWidth, gl.drawingBufferHeight,
+          ...new Uint8Array(await crypto.subtle.digest("SHA-256", pixels))].join("/");
+      }
+
+      function checkResourcePopulation(map) {
+        const pack = map.pack.cells, grid = map.grid.cells, {populationPoints, metadata} = map.settlements;
+        const s = new Float64Array(grid.i.length), pop = new Float64Array(grid.i.length);
+        for (const cell of pack.i) {
+          const g = pack.g[cell];
+          s[g] = Math.max(s[g], pack.s[cell]);
+          pop[g] = Math.max(pop[g], Math.round(pack.pop[cell] * 1000) / 1000);
+        }
+        let count = 0;
+        for (const g of grid.i) {
+          if (s[g] !== grid.s[g] || pop[g] !== grid.pop[g]) throw new Error(`${currentEntry.id} 人口与适居度镜像偏离 #${g}`);
+          if (pop[g] > 0) count++;
+        }
+        if (count !== metadata.populationCells || metadata.ruralPopulationPoints !== populationPoints.length ||
+            populationPoints.some(row => row.population !== pop[row.cell])) throw new Error(`${currentEntry.id} 人口点或摘要与最终格不一致`);
+      }
+
+      function snapshot(checkPopulation = false) {
         const map = app.map;
         const active = rows => (rows || []).filter(item => item && !item.removed);
         const counts = {grid: map.grid.cells.i.length, pack: map.pack.cells.i.length, features: active(map.pack.features).length, cities: active(map.settlements.cities).length, states: active(map.politics.states).filter(value => Number(value.i) > 0).length, provinces: active(map.politics.provinces).filter(value => Number(value.i) > 0).length, routes: active(map.settlements.routes).length, rivers: active(map.rivers.rivers).length, markers: active(map.markers.markers).length, religions: active(map.society.religions).filter(value => Number(value.i) > 0).length, regiments: active(map.pack.states).flatMap(value => active(value.military)).length, zones: active(map.zones.zones).length, markets: active(map.pack.markets).filter(value => Number(value.i) > 0).length, deals: active(map.pack.deals).length, currents: active(map.oceanCurrents.currents).length};
         for (const [kind, count] of Object.entries(counts)) if (kind !== "regiments" && count <= 0) throw new Error(`地图结果 ${kind} 意外为空`);
         assertBasicPhysical(map);
+        if (checkPopulation) checkResourcePopulation(map);
         const fields = [map.grid.cells.h, map.pack.cells.h, map.pack.cells.state, map.pack.cells.province, map.pack.cells.burg, map.pack.cells.r, map.pack.cells.fl, map.pack.cells.culture, map.pack.cells.religion, map.pack.cells.market, map.pack.cells.biome];
         let hash = 2166136261;
         const add = value => { hash ^= Number(value) >>> 0; hash = Math.imul(hash, 16777619) >>> 0; };
         for (const field of fields) if (field) for (let index = 0; index < field.length; index++) add(Number(field[index]) || 0);
         const objectDigest = JSON.stringify({regeneration: map.metadata?.regeneration || {}, counts, features: active(map.pack.features).map(value => [value.i, value.cells, value.type]), cities: active(map.settlements.cities).map(value => [value.id, value.packCell, value.state, value.province]), routes: active(map.settlements.routes).map(value => [value.id, value.type, value.from, value.to, value.packCells?.length]), rivers: active(map.rivers.rivers).map(value => [value.id, value.parent, value.cells?.length]), states: active(map.politics.states).map(value => [value.i, value.center, value.cells]), provinces: active(map.politics.provinces).map(value => [value.i, value.state, value.center, value.cells]), religions: active(map.society.religions).map(value => [value.i, value.center, value.cells]), currents: active(map.oceanCurrents.currents).map(value => [value.id, value.path?.segments?.length || value.points?.length || 0])});
+        if (withResources) {
+          const numeric = new Float64Array(1), bits = new Uint32Array(numeric.buffer);
+          for (const cells of [map.grid.cells, map.pack.cells]) for (const field of ["s", "pop", "suitabilityOverride", "suitabilityBase", "goodSource", "goodSupply", "good"]) {
+            const column = cells[field];
+            if (!column) continue;
+            for (let index = 0; index < column.length; index++) {
+              numeric[0] = column[index];
+              add(bits[0]); add(bits[1]);
+            }
+          }
+          const stats = JSON.stringify([map.settlements.metadata.populationCells, map.settlements.metadata.ruralPopulationPoints,
+            map.settlements.populationPoints.map(row => [row.cell, row.population, ...row.point]),
+            ...[map.society.cultures, map.society.religions, map.politics.states, map.politics.provinces,
+              map.pack.cultures, map.pack.religions, map.pack.states, map.pack.provinces].map(rows => rows.map(row => row?.rural))]);
+          for (let index = 0; index < stats.length; index++) add(stats.charCodeAt(index));
+        }
         for (let index = 0; index < objectDigest.length; index++) add(objectDigest.charCodeAt(index));
         return {counts, fingerprint: `${hash.toString(16)}:${objectDigest.length}`};
       }

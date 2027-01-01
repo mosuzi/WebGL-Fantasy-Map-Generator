@@ -92,13 +92,28 @@ try {
       await verifyJsonExport(page, entry, seed, "生成后");
       const restored = await page.evaluate(async () => {
         const app = window.__webglGeneratorApp, api = window.webglGeneratorApi;
+        async function routeGeometry() {
+          const {gl, routeBuffer, objectPickingIndex} = app.renderer;
+          const previous = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+          gl.bindBuffer(gl.ARRAY_BUFFER, routeBuffer);
+          const bytes = new Uint8Array(gl.getBufferParameter(gl.ARRAY_BUFFER, gl.BUFFER_SIZE));
+          gl.getBufferSubData(gl.ARRAY_BUFFER, 0, bytes);
+          gl.bindBuffer(gl.ARRAY_BUFFER, previous);
+          const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+          return {bytes: bytes.length, hash, segments: objectPickingIndex.routeSegmentCount, gl: gl.getError()};
+        }
+        const generatedRoutes = await routeGeometry();
         const saved = await app.runtimeActions.data.exportCompressedAll({download: false, includeBlob: true, includeBase64: false});
         const imported = await app.runtimeActions.data.importMap(saved.blob, {confirm: true, toast: false});
         if (imported?.ok === false) throw new Error(imported.error?.message);
+        const reopenedRoutes = await routeGeometry();
         const changed = await api.layers.setViewMode(app.renderer.colorMode === "states" ? "height" : "states");
-        return {checksum: app.map.summary.checksum, cells: app.map.grid.cells.i.length, viewChanged: changed.ok};
+        return {checksum: app.map.summary.checksum, cells: app.map.grid.cells.i.length, viewChanged: changed.ok, generatedRoutes, reopenedRoutes};
       });
-      assert.deepEqual(restored, {checksum: report.checksum, cells: report.cells, viewChanged: true});
+      const {generatedRoutes, reopenedRoutes, ...restoredMap} = restored;
+      assert.deepEqual(restoredMap, {checksum: report.checksum, cells: report.cells, viewChanged: true});
+      assert.ok(generatedRoutes.bytes > 0 && generatedRoutes.segments > 0 && generatedRoutes.gl === 0);
+      assert.deepEqual(reopenedRoutes, generatedRoutes, "新图并行准备的道路顶点和拾取段数必须与压缩档导入一致");
       assert.deepEqual(await page.evaluate(() => window.__webglGeneratorApp.map.summary), summary);
       await verifyJsonExport(page, entry, seed, "回读后");
       assert.deepEqual(errors, []);

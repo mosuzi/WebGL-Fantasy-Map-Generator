@@ -441,6 +441,8 @@ function labelRefreshOptions(effects) {
     ...cityPointOptions(effects),
     ...(effects.derived.includes("object-name") && effects.derived.includes("city-role-labels")
       ? {cityIds: effects.affected.filter(item => item.kind === "city").map(item => Number(item.id))} : {}),
+    markerId: effects.derived.includes("marker-icons") && effects.affected.length === 1 && effects.affected[0].kind === "marker"
+      ? effects.affected[0].id : null,
     militaryOnly: effects.derived.includes("military-roster"),
     zonesOnly: effects.derived.includes("zone-labels"),
     cityRolesOnly: effects.derived.includes("city-role-labels"),

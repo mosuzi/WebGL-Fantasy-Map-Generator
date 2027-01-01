@@ -42,22 +42,33 @@ assert.throws(
   "删除真实 adopted 断言并把 token 放入同 helper 字符串后夹具仍通过"
 );
 
-for (const index of [0, 3]) {
-  const statement = outputValidationBoundary.statements[index];
+for (const [index, statement] of outputValidationBoundary.statements.entries()) {
   const mutated = `${appSource.slice(0, statement.start)}void 0;${appSource.slice(statement.end)}`;
   assert.throws(
     () => validateWorkerOutputValidationBoundary(mutated),
     /output validator yield boundary/u,
-    `删除 output validator ${index === 0 ? "前" : "后"} yield 后静态门仍通过`
+    `删除 output validator 第 ${index + 1} 条直接语句后静态门仍通过`
   );
 }
+
+const projection = outputValidationBoundary.statements[3];
+const projectIntoSource = replaceExactlyOnce(
+  appSource.slice(projection.start, projection.end),
+  "applyMainThreadMapProjectionAsync(output.replacementMap,",
+  "applyMainThreadMapProjectionAsync(sourceMap,"
+);
+assert.throws(
+  () => validateWorkerOutputValidationBoundary(appSource.slice(0, projection.start) + projectIntoSource + appSource.slice(projection.end)),
+  /output validator yield boundary 独立候选/u,
+  "错误展开当前地图时静态门仍通过"
+);
 
 console.log(JSON.stringify({
   ok: true,
   sessionBrowser: sessionEvidence,
   nodeExecution: {adoption: true, replicaQueue: true, checksumResync: true, cancelObsolete: true},
-  outputValidationYieldBoundary: {directStatements: outputValidationBoundary.statements.length, mutationCases: 2},
-  contractNegativeCases: 4,
+  outputValidationYieldBoundary: {directStatements: outputValidationBoundary.statements.length, mutationCases: 7},
+  contractNegativeCases: 9,
   browserRuns: 0
 }, null, 2));
 
@@ -83,7 +94,7 @@ function validateWorkerOutputValidationBoundary(source) {
   const body = guards[0].consequent;
   assert.equal(body?.type, "BlockStatement", "output validator yield boundary guard 必须是直接 block");
   const statements = body.body;
-  assert.equal(statements.length, 5, "output validator yield boundary 必须恰有五条直接语句");
+  assert.equal(statements.length, 6, "output validator yield boundary 必须恰有六条直接语句");
   assertAwaitCall(statements[0], "yieldToBrowser", ["documentRef"], "output validator yield boundary 前置 yield");
   assertDirectCall(statements[1], "assertWorkerRegenerationOutputCurrent", ["state", "binding", "output", "operation"], "output validator yield boundary 前置恢复复核");
   assertAwaitCall(statements[2], "mutation.assertOutput", null, "output validator yield boundary 完整 validator");
@@ -100,8 +111,21 @@ function validateWorkerOutputValidationBoundary(source) {
     output: "output",
     operation: "operation"
   }, "output validator yield boundary validator 输入字段漂移");
-  assertAwaitCall(statements[3], "yieldToBrowser", ["documentRef"], "output validator yield boundary 后置 yield");
-  assertDirectCall(statements[4], "assertWorkerRegenerationOutputCurrent", ["state", "binding", "output", "operation"], "output validator yield boundary 后置恢复复核");
+  // 整图替换只可在校验后展开独立候选，必须保留分片让步、取消信号和最后的绑定复核。
+  const expectedProjection = `if (output.replacementMap && output.replacementMap !== sourceMap && isEditableMap(sourceMap)) {
+    await applyMainThreadMapProjectionAsync(output.replacementMap, {
+      yieldToMain: () => yieldMapHandoffDecode(documentRef), signal: operation?.signal
+    });
+  }`;
+  const projection = statements[3];
+  assert.equal(projection.type, "IfStatement", "output validator yield boundary 缺少独立候选条件");
+  assert.deepEqual(
+    executableTokens(source.slice(projection.start, projection.end)).map(token => token.text),
+    executableTokens(expectedProjection).map(token => token.text),
+    "output validator yield boundary 独立候选展开条件、目标或调度参数漂移"
+  );
+  assertAwaitCall(statements[4], "yieldToBrowser", ["documentRef"], "output validator yield boundary 后置 yield");
+  assertDirectCall(statements[5], "assertWorkerRegenerationOutputCurrent", ["state", "binding", "output", "operation"], "output validator yield boundary 后置恢复复核");
   return {statements};
 }
 

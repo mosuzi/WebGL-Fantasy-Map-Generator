@@ -220,25 +220,54 @@ try {
   await contextPage.close();
 
   const preflight = [];
-  for (const mode of ["unavailable", "timeout", "before-program"]) {
+  for (const mode of ["unavailable", "inline-blocked", "timeout", "before-program", "hidden-during-handoff"]) {
     const page = await preparePage();
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.addInitScript(mode => {
       const events = window.__startupPreflight = [];
+      const attempts = window.__warmupAttempts = [];
+      const paused = new Set();
+      if (mode === "hidden-during-handoff") {
+        const pause = Animation.prototype.pause;
+        Animation.prototype.pause = function() {
+          if (this.effect?.target?.closest("#app-loading-screen")) {
+            if (!paused.size) queueMicrotask(() => {
+              Object.defineProperty(document, "visibilityState", {value: "hidden", configurable: true});
+              document.dispatchEvent(new Event("visibilitychange"));
+              events.push("hidden");
+            });
+            paused.add(this);
+          }
+          return pause.call(this);
+        };
+      }
       const Base = window.Worker;
       window.Worker = class extends Base {
         constructor(url, options) {
-          if (!events.length && String(url).startsWith("blob:")) {
-            events.push("warmup");
-            if (mode === "unavailable") throw new Error("离屏预热不可用");
-            super(url, options);
-            if (mode === "timeout") this.addEventListener("message", event => event.stopImmediatePropagation(), {once: true});
-          } else super(url, options);
+          const path = new URL(url, location.href);
+          const inline = path.protocol === "blob:" || path.protocol === "data:";
+          const file = path.origin === location.origin && /\/webgl-startup-worker-[\w-]+\.js$/.test(path.pathname);
+          const startup = !events.includes("created") && (inline || file);
+          if (startup) {
+            if (!events.length) events.push("warmup");
+            attempts.push(file ? "file" : path.protocol);
+            if (mode === "unavailable" || (mode === "inline-blocked" && inline)) throw new Error("离屏预热不可用");
+          }
+          super(url, options);
+          if (startup) this.addEventListener("message", event => {
+            if (mode === "timeout") event.stopImmediatePropagation();
+            if (mode === "inline-blocked" && file && event.data.ready) events.push("file-ready");
+            if (mode === "hidden-during-handoff") event.data.slowReadback = true;
+          }, {once: true});
         }
       };
       const get = HTMLCanvasElement.prototype.getContext;
       HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+        if (mode === "hidden-during-handoff" && this.id === "map-canvas" && type === "webgl2" && !events.includes("created")) {
+          if (document.visibilityState === "hidden" && paused.size && [...paused].every(a => a.playState === "running")) events.push("resumed");
+          delete document.visibilityState;
+        }
         const gl = get.call(this, type, ...args);
         if (type !== "webgl2" || this.id !== "map-canvas" || events.includes("created")) return gl;
         events.push("created");
@@ -270,10 +299,14 @@ try {
       };
     });
     assert.equal(loaded.state, "ready");
-    const expected = mode === "before-program" ? ["warmup", "created", "lost", "restored", "program"] : ["warmup", "created"];
+    const expected = mode === "before-program" ? ["warmup", "created", "lost", "restored", "program"]
+      : mode === "inline-blocked" ? ["warmup", "file-ready", "created"]
+      : mode === "hidden-during-handoff" ? ["warmup", "hidden", "resumed", "created"] : ["warmup", "created"];
+    const attempts = await page.evaluate(() => window.__warmupAttempts);
+    assert.deepEqual(attempts, ["unavailable", "inline-blocked"].includes(mode) ? ["blob:", "data:", "file"] : ["blob:"], mode);
     assert.deepEqual(result, {events: expected, state: "ready", size: [1192, 786], lost: false, glError: 0});
     assert.deepEqual(errors, []);
-    preflight.push({mode, ...result, longTasks: loaded.longTasks});
+    preflight.push({mode, attempts, ...result, longTasks: loaded.longTasks});
     await page.close();
   }
 

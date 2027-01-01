@@ -1,5 +1,6 @@
 import {createGenerationSummary} from "../generator/index.js";
 import {executeRenderPreparationTask} from "../renderer/render-preparation.js";
+import {mergeRegeneratedGridSurface} from "./generated-map-geometry-handoff.js";
 import {
   climateDownstreamRegenerationSalt,
   inspectClimateDownstreamRebuild
@@ -101,6 +102,7 @@ export async function runClimateDownstreamWorkerTask(payload, context = {}) {
         binding: payload.render.binding || context.binding || null
       }, context)
     : null;
+  mergeRegeneratedGridSurface(payload.render, preparedRender);
   return {
     kind: "climate-downstream",
     binding: context.binding || null,

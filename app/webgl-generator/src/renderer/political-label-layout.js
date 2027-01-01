@@ -482,7 +482,10 @@ export function resolvePoliticalLabelPlacement({item, screen, obstacles = [], pe
   const rotation = finite(item?.rotation);
   const candidates = politicalCandidateSpecs(fontSize, rotation, locked);
   const autoProvince = targetKind === "province" && !locked;
-  const vertical = autoProvince && !rotation && /^[\p{Script=Han}]+$/u.test(item?.text);
+  const vertical = targetKind === "province" && !rotation && !item?.manualPath && /^[\p{Script=Han}]+$/u.test(item?.text);
+  // 位置锁只固定世界锚点。纯汉字仍可在同一点竖排，不能因此压住已有的城名。
+  if (locked && vertical) candidates.push({x: 0, y: 0, bend: 0, upright: true});
+  const compareInk = autoProvince || vertical;
   let reserved = [];
   if (autoProvince) {
     const reach = provinceCandidateReach(item);
@@ -532,10 +535,10 @@ export function resolvePoliticalLabelPlacement({item, screen, obstacles = [], pe
     const box = translateBox(layout.box, anchor.x, anchor.y);
     const limit = autoProvince && best && !retainPreferred ? best.score : Infinity;
     // 只要已有遮挡超过最佳得分就无需再采样地块或分配整套字形。
-    const obstacleOverlap = overlapSummary(layout.glyphs, box, obstacles, padding, autoProvince, anchor, limit / 4);
+    const obstacleOverlap = overlapSummary(layout.glyphs, box, obstacles, padding, compareInk, anchor, limit / 4);
     const cityCost = obstacleOverlap.ink * 4;
     if (cityCost >= limit) continue;
-    const peerOverlap = overlapSummary(layout.glyphs, box, peers, padding, autoProvince, anchor, (limit - cityCost) / 1.5);
+    const peerOverlap = overlapSummary(layout.glyphs, box, peers, padding, compareInk, anchor, (limit - cityCost) / 1.5);
     const inkCost = cityCost + peerOverlap.ink * 1.5;
     if (inkCost >= limit) continue;
     const overflow = viewportOverflow(box, viewport, 8);
@@ -547,7 +550,7 @@ export function resolvePoliticalLabelPlacement({item, screen, obstacles = [], pe
     const glyphs = layout.glyphs.map(glyph => ({...glyph, box: translateBox(glyph.box, anchor.x, anchor.y)}));
     const location = autoProvince && provinceAnchorRank ? provinceAnchorRank(box, glyphs) : 0;
     // 省名必须保留。避让无解时优先减少字形实际遮挡，不能只数碰到了几个外框。
-    const score = autoProvince
+    const score = compareInk
       ? location * fontSize ** 2 + overlapCost
       : (obstacleOverlap.count + peerOverlap.count) * 1e7 + (obstacleOverlap.area + peerOverlap.area) * 100 + overflow * 1000 + index;
     const candidate = {

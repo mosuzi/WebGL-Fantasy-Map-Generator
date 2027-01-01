@@ -1,6 +1,7 @@
 import {createDomainPatch, createDomainPatchCommand} from "./domain-patch.js";
 import {editedHeightPatchPolicy, reconcileEditedHeight} from "./edited-height-impact.js";
 import {executeRenderPreparationTask} from "../renderer/render-preparation.js";
+import {mergeRegeneratedGridSurface} from "./generated-map-geometry-handoff.js";
 import {
   HEIGHT_BASE_REBUILD_STEPS,
   HEIGHT_DOWNSTREAM_REBUILD_STEPS,
@@ -123,6 +124,7 @@ export async function runHeightDerivedWorkerTask(payload, context = {}) {
         binding: payload.render.binding || context.binding || null
       }, context)
     : null;
+  mergeRegeneratedGridSurface(payload.render, preparedRender);
   return {
     kind: "height-derived",
     scope,

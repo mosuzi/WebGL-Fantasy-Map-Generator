@@ -1,7 +1,7 @@
 import {createRandom} from "./random.js";
 import {cityDevelopmentEffects} from "./city-development.js";
 import {cityPowerContribution, collectCityPower} from "./city-power.js";
-import {applySuitabilityOverrides, captureSuitabilityBase, restoreSuitabilityBase} from "./suitability.js";
+import {applySuitabilityOverrides, captureSuitabilityBase, ensureSuitabilityStores, populationForSuitability, restoreSuitabilityBase} from "./suitability.js";
 import {getGovernmentEffects} from "./governments.js";
 import {defaultGoodDisplayProperties, defaultMarketDisplayProperties} from "./economy-display-properties.js";
 
@@ -128,11 +128,13 @@ export function prepareInitialGoods(pack, options = {}) {
   return assignment.metadata;
 }
 
-function calculateEconomyResources(pack, rawGoods, random) {
-  const assignment = assignResourceGoods(pack, rawGoods, random, {includeMarkers: true, preserveExisting: true});
+function calculateEconomyResources(pack, rawGoods, random, replaceMarkers = false) {
+  const previous = replaceMarkers ? {...pack, cells: {...pack.cells}} : null;
+  const assignment = assignResourceGoods(pack, rawGoods, random, {replaceMarkers});
   writeResourceGoods(pack, assignment);
+  if (previous) return applyResourcePopulationBonus(pack, previous);
   restoreSuitabilityBase(pack);
-  const resourcePopulation = applyResourcePopulationBonus(pack, {markerOnly: true});
+  const resourcePopulation = applyResourcePopulationBonus(pack);
   captureSuitabilityBase(pack);
   applySuitabilityOverrides(pack);
   return resourcePopulation;
@@ -169,7 +171,7 @@ export function buildEconomy(pack, options = {}, prepared = null) {
     Object.assign(pack.cells, prepared.columns);
     pack.metadata.resourceGoods = prepared.resourceGoods;
   }
-  const resourcePopulation = prepared?.resourcePopulation ?? calculateEconomyResources(pack, rawGoods, random);
+  const resourcePopulation = prepared?.resourcePopulation ?? calculateEconomyResources(pack, rawGoods, random, options.replaceMarkerResources);
   syncPoliticalPopulationStats(pack, {protectedStateIds, protectedProvinceIds});
   pack.markets = createMarkets(pack, aliveBurgs, goods, random, {...options, economyLocks: locks});
   pack.cells.market = assignMarketsToCells(pack, pack.markets, locks);
@@ -598,30 +600,45 @@ function createGoods() {
   return goods;
 }
 
-function applyResourcePopulationBonus(pack, {markerOnly = false} = {}) {
+function markerPopulationBonus(pack, cell, neighbors) {
+  const {cells} = pack;
+  if (!isMarkerResourceNeighborhood(cells, cell, neighbors)) return 0;
+  if (!cells.good?.[cell] && !neighbors.some(neighbor => cells.good?.[neighbor])) return 0;
+  const cellRes = getResourceValue(pack, cell);
+  const neighborRes = average(neighbors.map(neighbor => getResourceValue(pack, neighbor)));
+  return ((cellRes ? cellRes + 10 : 0) + neighborRes) * 0.32 + Number(cells.goodSupply?.[cell] || 1);
+}
+
+function applyResourcePopulationBonus(pack, previous = null) {
   const {cells} = pack;
   if (!cells.good || !cells.s || !cells.pop) return {cells: 0, total: 0};
   const meanArea = average(Array.from(cells.area || [])) || 1;
+  const stores = previous && ensureSuitabilityStores(pack);
+  // 初次加成先写入 s 再截取整数基值。旧档可能使用普通数组。
+  const integerBonus = cells.s instanceof Int16Array ? Math.trunc : Math.round;
   let affected = 0;
   let total = 0;
-
   for (const cell of cells.i) {
     if ((cells.h[cell] || 0) < 20) continue;
-    const neighborCells = cells.c?.[cell] || [];
-    const hasResource = cells.good[cell] || neighborCells.some(neighbor => cells.good[neighbor]);
-    if (!hasResource) continue;
-    if (markerOnly && !isMarkerResourceNeighborhood(cells, cell, neighborCells)) continue;
-    const cellRes = getResourceValue(pack, cell);
-    const neighborRes = average((cells.c?.[cell] || []).map(neighbor => getResourceValue(pack, neighbor)));
-    const supply = Number(cells.goodSupply?.[cell] || 1);
-    const bonus = ((cellRes ? cellRes + 10 : 0) + neighborRes) * (markerOnly ? 0.32 : 1) + supply;
-    if (bonus <= 0) continue;
-    cells.s[cell] += bonus;
-    cells.pop[cell] = cells.s[cell] > 0 ? (cells.s[cell] * cells.area[cell]) / meanArea : 0;
-    affected++;
-    total += bonus;
+    const neighbors = cells.c?.[cell] || [];
+    const bonus = markerPopulationBonus(pack, cell, neighbors);
+    if (bonus > 0) {
+      affected++;
+      total += bonus;
+    }
+    if (previous) {
+      // 旧基值已含上次标记收益。只结算变动，不覆盖未受影响或手调格的人口。
+      const delta = integerBonus(bonus) - integerBonus(markerPopulationBonus(previous, cell, neighbors));
+      if (!delta) continue;
+      stores.base[cell] = clamp(stores.base[cell] + delta, 0, 32767);
+      if (stores.overrides[cell] >= 0) continue;
+      cells.s[cell] = stores.base[cell];
+    } else {
+      if (bonus <= 0) continue;
+      cells.s[cell] += bonus;
+    }
+    cells.pop[cell] = populationForSuitability(cells, cell, cells.s[cell], meanArea);
   }
-
   return {cells: affected, total: round(total)};
 }
 
@@ -721,11 +738,17 @@ function writeResourceGoods(pack, assignment) {
   pack.metadata.resourceGoods = assignment.metadata;
 }
 
-function assignResourceGoods(pack, rawGoods, random, {includeMarkers = true, preserveExisting = true} = {}) {
+function assignResourceGoods(pack, rawGoods, random, {includeMarkers = true, preserveExisting = true, replaceMarkers = false} = {}) {
   const {cells} = pack;
   const resource = preserveExisting && cells.good ? new Uint16Array(cells.good) : new Uint16Array(cells.i.length);
   const supply = preserveExisting && cells.goodSupply ? new Float32Array(cells.goodSupply) : new Float32Array(cells.i.length);
   const source = preserveExisting && cells.goodSource ? new Uint8Array(cells.goodSource) : new Uint8Array(cells.i.length);
+  if (replaceMarkers) {
+    for (const cell of cells.i) {
+      if (source[cell] !== GOOD_SOURCE_MARKER) continue;
+      resource[cell] = supply[cell] = source[cell] = 0;
+    }
+  }
   const metadata = {
     naturalCells: countPositive(resource),
     markerCells: 0,
@@ -734,7 +757,7 @@ function assignResourceGoods(pack, rawGoods, random, {includeMarkers = true, pre
     markerGoods: {}
   };
 
-  if (!metadata.naturalCells) {
+  if (!metadata.naturalCells && !(replaceMarkers && cells.good)) {
     metadata.naturalCells = assignNaturalResourceGoods(pack, rawGoods, random, resource, supply, source);
   }
 

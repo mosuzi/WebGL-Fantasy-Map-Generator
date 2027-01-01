@@ -36,6 +36,9 @@ export function startGenerationTerrainPreparation(render) {
       }, rivers: {rivers: rivers.rivers.map(river => river && {points: river.points})}});
     },
     finish(layers) { worker.postMessage({stage: "finish", sentAt: Date.now(), layers}); },
+    async routeShoreSurface() {
+      return (await result).layers.shoreSurface;
+    },
     async merge(prepared, map, cache) {
       const {layers: terrain, durations} = await result;
       const {shoreVertices, gpuResidentSmoothShoreVertices, gpuResidentHardShoreVertices, shorePathCache} = terrain.line;
